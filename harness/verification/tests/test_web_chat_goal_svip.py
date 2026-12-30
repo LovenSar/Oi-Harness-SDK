@@ -754,6 +754,113 @@ class GoalWebContractTests(unittest.TestCase):
         )
         return GoalContractBundle(intent, envelope)
 
+    def _bundle_with_pending_handoff(self) -> GoalContractBundle:
+        base = self._bundle()
+        digest_text = "[COMPACTED CONTEXT]\n- pending handoff"
+        handoff = ContextHandoff(
+            handoff_id="handoff-web-resume",
+            source_provider="openai", source_model_id="offline-model",
+            target_provider="openai", target_model_id="offline-model",
+            source_generation=base.intent_slice.generation,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256=hashlib.sha256(
+                digest_text.encode("utf-8")).hexdigest(),
+            handoff_mode="replay_prefix", context_window_tokens=2048,
+            observed_ratio=0.8, threshold_ratio=0.8,
+            reason="pending test handoff",
+            context_digest_text=digest_text,
+        )
+        return GoalContractBundle(
+            base.intent_slice, base.engineer_envelope, handoff)
+
+    def test_resume_confirms_pending_handoff_before_starting_runtime(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            bundle = self._bundle_with_pending_handoff()
+            session.goal_contract_bundle = bundle
+            session._goal = {
+                "goal_id": bundle.intent_slice.parent_goal_id,
+                "objective": bundle.intent_slice.objective,
+                "acceptance": bundle.intent_slice.acceptance,
+                "status": "paused", "phase": "context_handoff",
+                "next_action": "takeover", "generation": 1,
+                "can_resume": True, "contract_bound": True,
+                "intent_hash": bundle.intent_hash,
+                "envelope_hash": bundle.envelope_hash,
+                "handoff_id": bundle.handoff_id,
+                "execution": {"budget": {"max_tokens": 100}},
+            }
+            state = SimpleNamespace(phase="context_handoff",
+                                    handoff_confirmed=False)
+            calls = []
+            try:
+                def confirm(*, handoff_id, generation, intent_hash,
+                            envelope_hash):
+                    calls.append((handoff_id, generation, intent_hash,
+                                  envelope_hash))
+                    state.handoff_confirmed = True
+                    state.phase = "takeover_confirmed"
+
+                with patch.object(session, "_rebind_persisted_handoff_locked"), \
+                        patch("harness.tools.web_chat.server.GoalController.load_state",
+                              return_value=state), \
+                        patch("harness.tools.web_chat.server.GoalController.confirm_handoff",
+                              side_effect=confirm), \
+                        patch("harness.tools.web_chat.server.GoalController.run_durable",
+                              return_value={"status": "completed", "phase": "done",
+                                             "reason": "verified", "next_action": ""}) as run:
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                    self.assertTrue(accepted)
+                    self.assertEqual(error, "")
+                    _wait_idle(session)
+                self.assertEqual(calls, [(
+                    bundle.handoff_id, bundle.intent_slice.generation,
+                    bundle.intent_hash, bundle.envelope_hash)])
+                self.assertTrue(state.handoff_confirmed)
+                self.assertEqual(state.phase, "takeover_confirmed")
+                run.assert_called_once()
+            finally:
+                session.close()
+
+    def test_resume_handoff_binding_failure_does_not_start_runtime(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            session.goal_contract_bundle = self._bundle_with_pending_handoff()
+            bundle = session.goal_contract_bundle
+            session._goal = {
+                "goal_id": bundle.intent_slice.parent_goal_id,
+                "objective": bundle.intent_slice.objective,
+                "acceptance": bundle.intent_slice.acceptance,
+                "status": "paused", "phase": "context_handoff",
+                "next_action": "takeover", "generation": 1,
+                "can_resume": True, "contract_bound": True,
+                "intent_hash": bundle.intent_hash,
+                "envelope_hash": bundle.envelope_hash,
+                "handoff_id": bundle.handoff_id,
+                "execution": {"budget": {"max_tokens": 100}},
+            }
+            try:
+                with patch.object(session, "_rebind_persisted_handoff_locked"), \
+                        patch("harness.tools.web_chat.server.GoalController.load_state",
+                              return_value=SimpleNamespace(
+                                  phase="context_handoff",
+                                  handoff_confirmed=False)), \
+                        patch("harness.tools.web_chat.server.GoalController.confirm_handoff",
+                              side_effect=ValueError("handoff confirmation mismatch")), \
+                        patch("harness.tools.web_chat.server.GoalController.run_durable") as run:
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                self.assertFalse(accepted)
+                self.assertIn("confirmation failed", error)
+                run.assert_not_called()
+            finally:
+                session.close()
+
     @staticmethod
     def _advisor_profile(model: str = "deepseek-v4.1-flash-1214") -> PromptProfile:
         profile = get_builtin_prompt_profile("model_prompt.deepseek.structured")

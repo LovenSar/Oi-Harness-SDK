@@ -3668,6 +3668,50 @@ class ChatSession:
             controller = GoalController(
                 self.journal_dir / "goal-state.json", spec, bridge,
                 cancel_event=self.cancel_event)
+            if resume and self.goal_contract_bundle is not None:
+                pending_state_phase = ""
+                pending_handoff_confirmed = False
+                try:
+                    pending_state = controller.load_state()
+                except Exception as exc:
+                    if str(self._goal.get("phase") or "") == "context_handoff":
+                        return False, f"context handoff state is invalid: {exc}"
+                else:
+                    pending_state_phase = str(getattr(
+                        pending_state, "phase", "") or "")
+                    pending_handoff_confirmed = bool(getattr(
+                        pending_state, "handoff_confirmed", False))
+                pending_handoff = self.goal_contract_bundle.context_handoff
+                if (pending_state_phase == "context_handoff"
+                        and not pending_handoff_confirmed):
+                    if pending_handoff is None:
+                        return False, "context handoff contract is missing"
+                    try:
+                        confirmed_state = controller.confirm_handoff(
+                            handoff_id=pending_handoff.handoff_id,
+                            generation=self.goal_contract_bundle.intent_slice.generation,
+                            intent_hash=self.goal_contract_bundle.intent_hash,
+                            envelope_hash=self.goal_contract_bundle.envelope_hash,
+                        )
+                        persist_snapshot = getattr(
+                            self.store, "commit_task_turn_with_goal_snapshot", None)
+                        get_task = getattr(self.store, "get_task", None)
+                        if callable(persist_snapshot) and callable(get_task):
+                            task = get_task(bridge.task_id)
+                            if task is not None:
+                                if not persist_snapshot(
+                                        bridge.task_id,
+                                        int(task["generation"]),
+                                        str(task["status"]),
+                                        str(task.get("checkpoint_ref") or ""),
+                                        confirmed_state.to_dict()):
+                                    return False, (
+                                        "context handoff confirmation snapshot "
+                                        "could not be persisted")
+                    except Exception as exc:
+                        return False, (
+                            "context handoff confirmation failed: "
+                            f"{type(exc).__name__}: {exc}")
             self._goal_controller = controller
             self._goal_adapter = bridge
             # Goal batches use the adapter request id as their durable parent

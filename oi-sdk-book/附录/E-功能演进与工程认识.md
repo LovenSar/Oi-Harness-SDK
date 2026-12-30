@@ -4134,3 +4134,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　已持久化handoff合同不等于达到自动切换边界。当前夹具在预算耗尽前未跨过可触发接管的运行时事件，不能把它写成DeepSeek→Astra接管成功或失败率样本。
 - **设计决策**　保留当前失败边界，不通过改写任务、伪造压缩事件或提高预算把样本包装成成功。下一步需要让真实运行先产生可观察的`context_compacted`事件，再验证旧模型停止、目标模型启动和Goal继续完成三个条件。
 - **适用边界**　本样本只证明接管合同的真实持久化和预算终止可观察，不能证明Provider缓存迁移或自动跨模型接管。
+
+### 2026-12-30　恢复前确认待接管合同并持久化确认状态
+
+定位　`harness/tools/web_chat/server.py` 的 `_start_durable_goal`，以及 `test_resume_confirms_pending_handoff_before_starting_runtime`、`test_resume_handoff_binding_failure_does_not_start_runtime`。
+
+- **原始问题**　真实低窗口运行已经生成了上下文接管合同，但恢复路径直接启动Goal运行时，没有先用现有 `GoalController.confirm_handoff` 校验代次、意图哈希和工程师Envelope哈希，也没有把确认后的Goal状态写回SQLite快照。这样进程中断后可能出现“合同存在、运行已启动、确认状态未落账”的不一致。
+- **最小方案**　复用现有 `GoalController.confirm_handoff` 和 `commit_task_turn_with_goal_snapshot`。仅在恢复且持久状态仍为 `context_handoff`、尚未确认时执行绑定校验，成功后再启动运行时，失败则不创建运行时并返回恢复错误。没有新增账本、循环或第二套接管协议。
+- **消融证据**　恢复确认与绑定失败回归均通过。Goal接管/压缩相关测试`22 passed`，跨进程SSE定向测试`8 passed`，工程师Prompt profile定向测试`5 passed`。这证明了恢复前确认顺序和失败闭锁，不能外推真实任务已完成接管后的长程完成率。
+- **设计决策**　保留既有后续压缩可再次生成接管合同的语义，不把一次确认误认为整个工程生命周期的永久确认。跨进程SSE和工程师Prompt profile继续复用现有SQLite序号、EventHub轮询和Envelope绑定，不重复造实现。
+- **适用边界**　本修复未实现Provider内部KV Cache跨模型迁移，也未证明真实SVIP长任务在多次接管后必然完成。Goal JSON与SQLite仍是可恢复对账关系，不宣称跨文件物理原子事务。
