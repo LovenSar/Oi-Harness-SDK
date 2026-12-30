@@ -3247,3 +3247,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验条件**　两个工程师使用同一个DeepSeek SVIP模型、同一父运行和两个不同授权文件，分别配置`max_model_tokens=1111`与`2222`，其余工具、Prompt profile和执行入口一致。
 - **真实结果**　两个Child均产生真实`subagent_dispatched`、`subagent_granted`和模型工具事件。Journal分别记录`max_model_tokens/tokens=1111`和`2222`，实际消耗约995与1003Token，均在自身预算门停止，未共享或覆盖对方预算。
 - **结论与边界**　独立预算已经在真实SVIP调用链生效。本次两个任务都因预算不足以完成后续闭环而`budget_exceeded`，不能计为成功率提升或工具任务完成证据；下一步需要在固定足够预算的真实任务上验证单个Child耗尽不会阻塞其他Child，并记录总Goal预算消耗。
+### 2026-12-30　独立预算实验参数校正与真实完成对照
+
+定位　`_temp/real-svip-parallel-engineers-child-budget-20261230-100812/summary.json`
+
+- **原始误判**　前一轮把两个工程师的`max_request_attempts`都设为1。工具调用后还需要第二次模型请求，因此两者被请求次数门停止，不能据此判断Token预算提前耗尽。
+- **校正条件**　保持同一个DeepSeek SVIP模型和同一类只读任务，工程师A使用`max_model_tokens=6000,max_request_attempts=3`，工程师B使用`max_model_tokens=700,max_request_attempts=1`。
+- **真实结果**　A完成2轮模型请求，消耗约2151Token，读取并报告`workspace/a.txt`，Receipt为`completed`。B在自己的请求次数上限处停止，未影响A，Receipt为`budget_exceeded`。Journal保留两个Child各自的预算与事件。
+- **结论**　独立Token预算和独立请求次数预算均按Child生效，之前的失败属于夹具参数问题，不是生产预算计算缺陷。本次只证明预算隔离和一个Child完成时另一个Child独立停止，未证明不同预算对整体正确率或长任务效率的提升。
