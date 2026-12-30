@@ -4245,3 +4245,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　父侧验证器已经能在真实副作用上提供可复算证据，批次完整性和失败闭锁也在工作。真实SVIP中的工程师执行仍有波动，不能把部分子任务通过写成批次完成率100%。
 - **设计决策**　保留“所有子任务通过且批次完整才完成”的门禁，不通过预置文件、模型自述或自动忽略失败子任务来提高成功率。下一步应单独研究`needs_reconciliation`子任务的确定性恢复和批次重试，不修改当前验收门。
 - **适用边界**　本次没有证明批次重试后的最终完成率，也没有验证并行写冲突、回滚和跨进程恢复。实验只使用当前SVIP模型组合和本地临时工作区。
+
+### 2026-12-30　从SQLite工具账本补回工程师终态证据
+
+定位　`harness/tools/web_chat/subagents.py`中的`WebSubagentBridge._record_receipt`及新增`_durable_engineer_tool_evidence`，测试`test_engineer_receipt_recovers_tool_evidence_from_durable_ledger`。
+
+- **原始问题**　真实并行写批次出现文件已经写入、SQLite事件已有`tool_completed`，但父进程内存回调晚于工程师终态回执，导致Grade缺少`tool_success`和`path_allowlist`，把可复算成功误归为拒绝或对账。
+- **最小方案**　复用现有`RuntimeStore.list_tool_invocations(run_id)`。终态回执生成Grade前，按同一`run_id`读取状态为`completed`的工具调用，重建受限`ToolCall`和`ToolResult`，再次经过既有`tool_evidence_refs`和Envelope路径Allowlist。读取失败、字段异常或非完成状态均返回空证据。
+- **消融证据**　新增回归使仅有持久化工具账本、没有内存回调时仍能得到`accepted`和`tool_success`。Web子代理测试`24 passed`，工程师批次与Prompt profile定向测试`33 passed`、24个子测试通过，`arch_guard.py`通过，`git diff --check`通过。
+- **设计决策**　保留内存回调作为实时路径，SQLite账本作为同一回执的补读路径。补读不能制造工具结果，也不能改变Envelope、权限、Prompt profile或Rubric。
+- **适用边界**　本次只覆盖成功工具调用的证据补读，尚未验证真实SVIP复跑后的批次完成率、失败工具对账和跨进程账本延迟。

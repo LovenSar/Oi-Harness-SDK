@@ -280,6 +280,28 @@ def test_engineer_batch_verifier_rejects_unbound_evidence():
     assert "grade" not in bridge.records["child-unbound"]
 
 
+def test_engineer_receipt_recovers_tool_evidence_from_durable_ledger(tmp_path):
+    session = _Session()
+    session.workspace = str(tmp_path)
+    session.store = SimpleNamespace(list_tool_invocations=lambda run_id: ([{
+        "call_id": "durable-call", "ordinal": 0, "name": "read_file",
+        "arguments": {"path": "workspace/a.txt"}, "state": "completed",
+        "result": {"output": "durable content", "status": "completed",
+                   "error": "", "side_effect_unknown": False,
+                   "artifact_uri": "", "exit_code": None},
+    }] if run_id == "durable-run" else []))
+    bundle = _engineer_bundle()
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    bridge._engineer_envelopes["child-durable"] = bundle.engineer_envelope
+
+    receipt = replace(_receipt_for_verifier("child-durable"), run_id="durable-run")
+    bridge._record_receipt(receipt)
+
+    grade = bridge.records["child-durable"]["grade"]
+    assert grade["status"] == "accepted"
+    assert "tool_success" in grade["evidence_refs"]
+
+
 def test_control_plane_rejects_bound_engineer_without_prompt_profile_before_child_start():
     base = _engineer_bundle()
     envelope = replace(base.engineer_envelope, envelope_hash="",

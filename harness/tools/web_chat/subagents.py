@@ -519,6 +519,60 @@ class WebSubagentBridge:
             accepted.add(candidate)
         return accepted
 
+    def _durable_engineer_tool_evidence(
+            self, envelope: EngineerTaskEnvelope, run_id: str) -> set[str]:
+        """Recover successful tool evidence from the child run ledger.
+
+        The process-worker callback can arrive after the terminal receipt.  The
+        SQLite invocation row is the durable source for the same run and keeps
+        this fallback bounded by the approved envelope.
+        """
+        store = getattr(self.session, "store", None)
+        list_invocations = getattr(store, "list_tool_invocations", None)
+        if not callable(list_invocations) or not isinstance(run_id, str) or not run_id.strip():
+            return set()
+        try:
+            invocations = list_invocations(run_id)
+        except Exception:
+            return set()
+        if not isinstance(invocations, (list, tuple)):
+            return set()
+        evidence_refs: set[str] = set()
+        for invocation in invocations:
+            if not isinstance(invocation, Mapping):
+                continue
+            if invocation.get("state") != "completed":
+                continue
+            call_id = invocation.get("call_id")
+            name = invocation.get("name")
+            arguments = invocation.get("arguments")
+            payload = invocation.get("result")
+            if (not isinstance(call_id, str) or not isinstance(name, str)
+                    or not isinstance(arguments, Mapping)
+                    or not isinstance(payload, Mapping)):
+                continue
+            try:
+                call = ToolCall(
+                    id=call_id, name=name, arguments=arguments,
+                    ordinal=(invocation.get("ordinal", 0)
+                              if type(invocation.get("ordinal", 0)) is int else 0),
+                )
+                result = ToolResult(
+                    call_id=call_id, name=name,
+                    output=str(payload.get("output", "") or ""),
+                    status=str(payload.get("status", "completed") or "completed"),
+                    error=str(payload.get("error", "") or ""),
+                    side_effect_unknown=bool(payload.get("side_effect_unknown", False)),
+                    artifact_uri=str(payload.get("artifact_uri", "") or ""),
+                    exit_code=(payload.get("exit_code")
+                               if type(payload.get("exit_code")) is int else None),
+                )
+                evidence_refs.update(
+                    tool_evidence_refs(envelope, call, result, self.session.workspace))
+            except Exception:
+                continue
+        return evidence_refs
+
     def _observe_engineer_tool_result(self, child_id: str,
                                       envelope: EngineerTaskEnvelope,
                                       call: ToolCall, result: ToolResult) -> None:
@@ -558,6 +612,8 @@ class WebSubagentBridge:
         # in the parent.  The receipt status is part of the acceptance gate.
         if (str(getattr(receipt, "status", "") or "") == "completed"
                 and envelope is not None):
+            evidence_refs.update(
+                self._durable_engineer_tool_evidence(envelope, receipt.run_id))
             evidence_refs.update(
                 self._engineer_verified_evidence(envelope, receipt.child_id))
             tool_seen = tool_seen or bool(evidence_refs)
