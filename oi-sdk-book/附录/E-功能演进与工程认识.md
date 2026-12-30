@@ -3295,3 +3295,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 
 补充验证　将验收条件收敛为“使用只读工具确认授权文件存在，证据包含`tool_success`和`path_allowlist`”，避免把工具未提供的SHA-256要求混入批次保活验证。真实SVIP正式入口连续5次均为`plan_ok=true`、`batch_ok=true`、批次`completed`，每次两个Child均`completed`、Grade均`accepted`、Receipt authority均为`oi_supervisor`。原始证据目录为`_temp/real-svip-advisor-parallel-v5-20261230-105406`、`105436`、`105457`、`105520`和`105547`。此前SHA-256任务中出现的`needs_reconciliation`保留为工具能力与验收不匹配的边界，不计入本组稳定性成功率。
 
+
+### 2026-12-30　完成态投影写入失败后的即时收敛
+
+定位　`harness/tools/web_chat/server.py` 的`_goal_runner_finished`与`harness/verification/tests/test_web_goal_persistence.py`
+
+- **原始问题**　真实跨模型接管夹具出现过权威`journal/goal-state.json`已为`completed`，但Web外层`goal.json`仍停在`needs_reconciliation`的情况。原有新会话启动时可以修复投影，但当前进程结束回调不会再次复用该校验。
+- **最小方案**　复用已有`_reconcile_goal_projection`，仅在运行回调返回`needs_reconciliation`时执行一次。只有权威状态、任务记录和既有绑定检查一致时才会把投影收敛到完成态，其他真实对账状态继续保持闭锁。
+- **消融证据**　A为原逻辑，模拟权威完成与投影写失败后，回调结束仍保留`needs_reconciliation`。B为单因素调用已有投影校验，新增回归确认`status=completed`、`phase=done`和任务终态均被恢复。相关Web Goal、持久化和子代理回归171项/63个子测试通过，`arch_guard` 7/7通过。
+- **适用边界**　该修复只处理同一进程结束回调中的投影滞后，不宣称两个文件系统边界具备物理原子性。权威状态缺失、任务绑定不一致、Grade无效或批次仍需对账时仍保持`needs_reconciliation`。

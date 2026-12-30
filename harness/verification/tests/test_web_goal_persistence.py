@@ -720,6 +720,77 @@ class WebGoalPersistenceTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_runner_finish_repairs_stale_projection_after_durable_completion(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            session = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                task_id = "web-goal-task:web-chat:goal-finish-repair"
+                request_id = "web-goal-request:web-chat:goal-finish-repair"
+                session._goal = {
+                    "goal_id": "goal-finish-repair",
+                    "objective": "repair finished projection",
+                    "acceptance": "durable completion is reflected",
+                    "status": "needs_reconciliation",
+                    "phase": "reconciliation",
+                    "next_action": "reconcile",
+                    "beat_count": 1,
+                    "generation": 1,
+                    "checkpoint_ref": "cp-finish",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-finish",
+                    "reason": "goal_state_write_failed",
+                    "can_resume": True,
+                    "execution": {},
+                    "task_id": task_id,
+                    "task_status": "needs_reconciliation",
+                    "task_generation": 1,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                session._publish_goal_state()
+                session.store.create_task(
+                    session.session_id, task_id, request_id, {},
+                    status="completed", checkpoint_ref="cp-finish",
+                )
+                durable = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                durable.update({
+                    "status": "completed",
+                    "phase": "done",
+                    "next_action": "",
+                    "reason": "verified",
+                    "task_id": task_id,
+                    "task_status": "completed",
+                    "task_generation": 1,
+                })
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+
+                session._goal_runner_finished({
+                    "status": "needs_reconciliation",
+                    "reason": "goal_state_write_failed",
+                    "task_id": task_id,
+                    "task_status": "needs_reconciliation",
+                    "generation": 1,
+                    "run_id": "run-finish",
+                })
+
+                projection = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                self.assertEqual(projection["status"], "completed")
+                self.assertEqual(projection["phase"], "done")
+                self.assertEqual(projection["task_status"], "completed")
+            finally:
+                session.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3617,6 +3617,13 @@ class ChatSession:
                     "budget_enforced": bool(self._goal.get("execution", {}).get(
                         "budget_enforced", False)),
                 }
+        # A conditional Goal commit can finish in the durable journal while
+        # the worker returns a reconciliation result after a transient
+        # projection write failure.  Reuse the existing reconciliation gate
+        # so an authoritative completed snapshot repairs the Web projection,
+        # while genuine non-terminal reconciliation states remain untouched.
+        if status == "needs_reconciliation":
+            self._reconcile_goal_projection()
         goal_snapshot = self.goal_snapshot().get("goal")
         published_usage = (
             goal_snapshot.get("execution", {}).get("usage")
