@@ -3490,3 +3490,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **验证方法**　启动真实Web HTTP服务和SQLite Journal，使用真实Chromium访问服务首页。服务端通过`EventHub.publish`发布`engineer_batch_started`与`engineer_batch_reconciled`，浏览器通过实际`EventSource`连接接收事件。
 - **结果**　浏览器事件面板读取到两个事件及`backend-batch`、`recovery_required`和`MISSING_AUTHORIZATION`字段，结果为`backend_sse_to_browser=true`。这证明页面投影、SSE入口、EventHub和服务端事件发布在同一真实联调链路中连通。
 - **适用边界**　本次使用FakeModel和本地服务，只验证事件传输与页面显示，不代表真实SVIP模型请求、代理断线、长连接重连和多进程服务部署已经通过。
+
+### 2026-12-30　真实SVIP Web Goal与工程师Prompt profile契约验收
+
+定位　`_temp/real-web-goal-svip-http-20261230-130258/summary.json`、`_temp/real_web_goal_svip_http_runner.py`及`harness/verification/tests/test_web_chat_goal_svip.py`。
+
+- **原始问题**　此前已有本地FakeModel和页面级SSE证据，但真实Web入口在SVIP配置下的Goal请求、SSE连接、完成状态与模型标识还缺少同一批次的可复核证据。工程师Prompt profile契约已有实现，需要确认其版本、模型标识、模板哈希和Envelope绑定仍受定向回归保护。
+- **验证方法**　仅从`SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`加载配置，复用现有`ChatSession`、Web `serve`、HTTP Goal入口和SSE入口，固定同一授权读取任务连续运行5次。每次记录HTTP plan/approve/start状态、SSE连接、事件ID单调性、Goal终态和模型标识。Prompt profile运行`test_web_chat_goal_svip.py -k 'prompt_profile or engineer_prompt'`。
+- **结果**　5/5次使用`deepseek-v4.1-flash-1214`。plan、approve、start均为5/5成功，SSE建立5/5，事件ID严格单调5/5，Goal `completed`且`verified`为5/5。Prompt profile定向测试`5 passed`。未输出或落盘凭据。
+- **设计决策**　继续复用现有Web服务、EventHub、SSE和Prompt profile注册表，不新增第二套服务循环或模型提示词系统。不同模型仍通过各自profile记录`prompt_id`、版本、模型标识和模板哈希，工程师Envelope哈希绑定profile内容。
+- **适用边界**　本批次证明真实SVIP配置下的单服务Web入口与SSE链路，不等于Provider缓存句柄跨模型迁移已实现，也不覆盖真实多进程部署下的网络重连。跨进程事件轮询仍以SQLite轮询和既有双进程回归为边界，未宣称跨文件事务原子性。
