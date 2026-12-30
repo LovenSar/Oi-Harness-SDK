@@ -4144,3 +4144,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　恢复确认与绑定失败回归均通过。Goal接管/压缩相关测试`22 passed`，跨进程SSE定向测试`8 passed`，工程师Prompt profile定向测试`5 passed`。这证明了恢复前确认顺序和失败闭锁，不能外推真实任务已完成接管后的长程完成率。
 - **设计决策**　保留既有后续压缩可再次生成接管合同的语义，不把一次确认误认为整个工程生命周期的永久确认。跨进程SSE和工程师Prompt profile继续复用现有SQLite序号、EventHub轮询和Envelope绑定，不重复造实现。
 - **适用边界**　本修复未实现Provider内部KV Cache跨模型迁移，也未证明真实SVIP长任务在多次接管后必然完成。Goal JSON与SQLite仍是可恢复对账关系，不宣称跨文件物理原子事务。
+
+### 2026-12-30　真实SVIP接管复测确认目标模型已运行但仍未完成长程确认
+
+定位　真实夹具`_temp/real_svip_durable_handoff_probe_next.py`及运行目录`_temp/real-durable-handoff-probe-next-20261230/`的`journal/goal-state.json`和EventHub快照。
+
+- **消融条件**　固定DeepSeek顾问、Astra工程师Prompt profile、同一授权文件夹具、同一IntentSlice、同一EngineerTaskEnvelope和同一1200Token上下文窗口，使用当前恢复确认代码运行一次真实SVIP任务。
+- **真实证据**　Goal状态落下`context_handoff`，`handoff_mode=replay_prefix`，`observed_ratio=1.0`，接管摘要及哈希持久化。适配器记录显示目标模型为`gpt-6.3-astra`，请求中包含`[COMPACTED CONTEXT]`标记。最终状态为`budget_exhausted/model_tokens`，`handoff_confirmed=false`，没有形成完成证据。
+- **新增认识**　目标模型已被真实调用只能证明接管请求发生，不能证明接管确认、目标继续执行和Goal完成。当前自动接管后若再次触发压缩，仍可能生成新的待确认合同，长程闭环尚未收敛。
+- **设计决策**　保留该样本为部分证据，不通过提高预算、伪造事件或改写任务把它计为成功。下一步应单独处理“目标模型代次内压缩”和“接管确认生命周期”的契约，再做新的真实SVIP复测。
+- **适用边界**　本样本不证明Provider内部KV Cache迁移、不证明多次接管成功率，也不改变跨进程SSE和工程师Prompt profile已通过离线及双进程定向测试的结论。
