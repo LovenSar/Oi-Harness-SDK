@@ -3153,3 +3153,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验结果**　在真实SVIP批次上补齐Envelope绑定的权威失败Receipt后，正式`recover`入口返回`ok=true`，Goal generation从3递增到4，说明`needs_reconciliation`不再阻断合法恢复。
 - **证据边界**　恢复入口和代次切换来自真实运行记录，后续模型运行继承了原实验批次的已取消父运行状态，最终状态为`cancelled`。因此本次不把模型完成率计为成功，只确认恢复门和代次隔离已经真实生效。
 - **下一步**　使用全新、无历史取消状态的真实Goal目录重复一次恢复，单独测量新代次模型请求的完成状态和Token。
+
+### 2026-12-30　全新工作区真实Receipt恢复与新代次入口验证
+
+定位　`_temp/real-svip-recovery-new-generation-20261230-091131/summary.json` 和 `workspace/journal/runtime.db`
+
+- **实验结果**　在全新工作区构造完整Receipt后，真实SVIP恢复入口返回`recover_ok=true`，Goal generation从1递增到2，状态进入新代次运行入口。
+- **证据边界**　SQLite事件证明新代次在`build_runtime`阶段触发`task_driver_error`并返回`adapter_error`，没有形成有效模型请求。因此本次证明了Receipt恢复门和代次递增，不能证明新代次模型执行成功。
+- **下一步**　补齐真实Goal实验的TaskAdapter装配，使新代次能够真正发送DeepSeek请求，再测恢复后的模型请求、耗时和终态。
