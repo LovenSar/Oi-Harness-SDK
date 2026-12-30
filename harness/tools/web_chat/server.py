@@ -4698,57 +4698,58 @@ class ChatSession:
         owner = str(payload.get("owner") or "recovery").strip() or "recovery"
         self._promote_engineer_terminal_markers()
 
+        def has_valid_receipts(batch: Mapping[str, Any]) -> bool:
+            """Accept recovery only when every persisted child has an OI receipt."""
+            batch_id = batch.get("batch_id")
+            goal_id = batch.get("goal_id")
+            children = batch.get("children")
+            if (not isinstance(batch_id, str) or not batch_id.strip()
+                    or not isinstance(goal_id, str) or not goal_id.strip()
+                    or not isinstance(children, (list, tuple)) or not children):
+                return False
+            for child in children:
+                if not isinstance(child, Mapping):
+                    return False
+                grade = child.get("grade")
+                if grade is not None and not isinstance(grade, Mapping):
+                    return False
+                evidence_refs = (
+                    grade.get("evidence_refs", ())
+                    if isinstance(grade, Mapping) else ())
+                if not isinstance(evidence_refs, (list, tuple)):
+                    return False
+                receipt_data = {
+                    "batch_id": batch_id,
+                    "child_id": child.get("child_id"),
+                    "goal_id": goal_id,
+                    "generation": child.get("generation"),
+                    "task_id": child.get("task_id"),
+                    "envelope_hash": child.get("envelope_hash"),
+                    "status": child.get("status"),
+                    "authority": child.get("receipt_authority"),
+                    "evidence_refs": list(evidence_refs),
+                    "grade": grade,
+                    "receipt_version": 1,
+                    "receipt_hash": child.get("receipt_hash"),
+                }
+                try:
+                    receipt = EngineerReceipt.from_dict(receipt_data)
+                except Exception:
+                    return False
+                if (receipt.batch_id != batch_id
+                        or receipt.goal_id != goal_id
+                        or receipt.child_id != child.get("child_id")
+                        or receipt.task_id != child.get("task_id")
+                        or receipt.envelope_hash != child.get("envelope_hash")
+                        or receipt.generation != child.get("generation")
+                        or receipt.status != child.get("status")
+                        or receipt.receipt_hash != child.get("receipt_hash")
+                        or receipt.authority != child.get("receipt_authority")):
+                    return False
+            return True
+
         def has_engineer_batch_recovery(
                 batches: list[dict[str, Any]]) -> bool:
-            def has_valid_receipts(batch: Mapping[str, Any]) -> bool:
-                """Accept recovery only when every persisted child has an OI receipt."""
-                batch_id = batch.get("batch_id")
-                goal_id = batch.get("goal_id")
-                children = batch.get("children")
-                if (not isinstance(batch_id, str) or not batch_id.strip()
-                        or not isinstance(goal_id, str) or not goal_id.strip()
-                        or not isinstance(children, (list, tuple)) or not children):
-                    return False
-                for child in children:
-                    if not isinstance(child, Mapping):
-                        return False
-                    grade = child.get("grade")
-                    if grade is not None and not isinstance(grade, Mapping):
-                        return False
-                    evidence_refs = (
-                        grade.get("evidence_refs", ())
-                        if isinstance(grade, Mapping) else ())
-                    if not isinstance(evidence_refs, (list, tuple)):
-                        return False
-                    receipt_data = {
-                        "batch_id": batch_id,
-                        "child_id": child.get("child_id"),
-                        "goal_id": goal_id,
-                        "generation": child.get("generation"),
-                        "task_id": child.get("task_id"),
-                        "envelope_hash": child.get("envelope_hash"),
-                        "status": child.get("status"),
-                        "authority": child.get("receipt_authority"),
-                        "evidence_refs": list(evidence_refs),
-                        "grade": grade,
-                        "receipt_version": 1,
-                        "receipt_hash": child.get("receipt_hash"),
-                    }
-                    try:
-                        receipt = EngineerReceipt.from_dict(receipt_data)
-                    except Exception:
-                        return False
-                    if (receipt.batch_id != batch_id
-                            or receipt.goal_id != goal_id
-                            or receipt.child_id != child.get("child_id")
-                            or receipt.task_id != child.get("task_id")
-                            or receipt.envelope_hash != child.get("envelope_hash")
-                            or receipt.generation != child.get("generation")
-                            or receipt.status != child.get("status")
-                            or receipt.receipt_hash != child.get("receipt_hash")
-                            or receipt.authority != child.get("receipt_authority")):
-                        return False
-                return True
 
             return any(
                 isinstance(batch, Mapping)
@@ -4782,6 +4783,20 @@ class ChatSession:
                 error="engineer batch recovery requires an authoritative receipt",
                 error_code="engineer_batch_recovery_required",
                 recovery_blocked="engineer_batch_recovery_required",
+            )
+        has_completed_receipt = any(
+            isinstance(batch, Mapping)
+            and batch.get("status") == "completed"
+            and has_valid_receipts(batch)
+            for batch in engineer_batches
+        )
+        if (has_completed_receipt
+                and not callable(getattr(self, "engineer_batch_verifier", None))):
+            return self._block_goal_recovery_for_engineer_batch(
+                owner, engineer_batches,
+                error="completed engineer batch requires a parent Goal verifier",
+                error_code="engineer_batch_verifier_required",
+                recovery_blocked="engineer_batch_verifier_required",
             )
         completed_snapshot = self._recover_completed_goal_snapshot(owner)
         if completed_snapshot is not None:

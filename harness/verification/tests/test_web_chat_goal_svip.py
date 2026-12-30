@@ -6355,6 +6355,58 @@ class GoalWebContractTests(unittest.TestCase):
                 if first is not None:
                     first.close()
 
+    def test_goal_recover_blocks_completed_receipt_without_parent_verifier(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle("batch-recover-completed-no-verifier",
+                                  self._engineer_profile())
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                receipt = EngineerReceipt.issue(
+                    batch_id="batch-completed-no-verifier", child_id="child-1",
+                    envelope=bundle.engineer_envelope, status="completed")
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": bundle.engineer_envelope.generation,
+                    "contract_bound": True, "status": "needs_reconciliation",
+                    "phase": "reconciliation", "next_action": "reconcile",
+                    "can_resume": False, "reason": "task_generation_mismatch",
+                    "objective": "recover completed receipt",
+                    "acceptance": "parent verifier required",
+                }
+                batch = {
+                    "batch_id": "batch-completed-no-verifier",
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "status": "completed",
+                    "children": [{
+                        "child_id": "child-1",
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "generation": bundle.engineer_envelope.generation,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "status": "completed",
+                        "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                    }],
+                }
+                with patch.object(session, "_engineer_batches_projection",
+                                  return_value=[batch]), \
+                     patch.object(session, "recover_session") as recover, \
+                     patch.object(session, "_start_durable_goal") as start:
+                    result = session.goal_action({
+                        "action": "recover", "owner": "receipt-test",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"],
+                                 "engineer_batch_verifier_required")
+                self.assertEqual(result["goal"]["status"],
+                                 "needs_reconciliation")
+                recover.assert_not_called()
+                start.assert_not_called()
+            finally:
+                session.close()
+
     def test_goal_recover_allows_recovery_with_bound_engineer_receipt(self):
         with TemporaryDirectory() as tmp:
             bundle = self._bundle("batch-recover-receipt", self._engineer_profile())

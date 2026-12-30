@@ -4674,3 +4674,17 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：`real-goal-parallel-fixed-52`的父Goal进入`needs_reconciliation`，工程师批次进入`recovery_required`，恢复原因是`restarted_before_engineer_recovery`。子任务没有被自动重新执行，父Goal没有伪造完成证据。
 - 结论：当前实现具备真实强杀后的失败闭锁和可审计恢复门，能避免未知执行状态被误判为成功。
 - 未验证范围：带有权威Receipt的自动恢复、强杀后继续同一Goal闭环、跨进程批次接管和多批次并行恢复。
+
+### 2026-12-30　强杀后已有Receipt但缺少父Verifier时禁止重复执行
+
+- 原始问题：真实强杀样本中，工程师批次已经完成并有有效Receipt，但新Session没有原进程注入的父Goal verifier。原恢复路径可能继续增加代次并重新启动模型。
+- 设计决策：恢复前识别已完成且Receipt完整的工程师批次。若当前Session没有父Goal verifier，返回`engineer_batch_verifier_required`并保持`needs_reconciliation`，不自动重启模型。
+- 消融证据：离线回归`test_goal_recover_blocks_completed_receipt_without_parent_verifier`通过，恢复入口没有调用`recover_session`或`_start_durable_goal`。真实样本`real-goal-parallel-fixed-53`确认Receipt可读，但恢复必须等待顾问侧Verifier。
+- 适用边界：尚未实现跨进程注入可复现的父Verifier，也没有把Receipt直接等价为顾问最终解释。
+
+### 2026-12-30　Receipt存在但缺少父级验证器时禁止重复恢复
+
+- 原始问题：真实强杀样本中，工程师批次已经`completed`并带有有效Receipt，但新Session没有原进程注入的父Goal verifier。旧恢复路径会直接增加代次并重新启动模型，造成不必要的模型往返。
+- 设计决策：恢复前识别“已完成且Receipt完整”的工程师批次。缺少可调用父Goal verifier时，Goal保持`needs_reconciliation`并返回`engineer_batch_verifier_required`，不调用`recover_session`，不启动新代次。
+- 消融证据：新增回归验证有效Receipt无verifier时`recover`被阻断，`_start_durable_goal`和`recover_session`均未调用。无Receipt的原有恢复闭锁回归保持通过。
+- 适用边界：带有可复现父Goal verifier的跨进程自动完成仍需单独接入和真实SVIP验证。
