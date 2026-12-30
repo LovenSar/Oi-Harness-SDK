@@ -3191,3 +3191,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A为修复前真实强杀批次，SQLite任务已完成但恢复后generation从1到2并出现第二次模型运行。B为修复后同口径批次，恢复返回`reconciled=true`，状态直接为`completed`，generation保持1，未调用`_start_durable_goal`。离线回归验证不完整快照和哈希不匹配不会进入该分支。
 - **设计决策**　完成的SQLite快照是任务与Goal逻辑原子配对的权威恢复源，不能因为旧JSON投影滞后而重放模型。只有完整绑定和确定性Grade证据都满足时才修复投影，任何证据缺失仍保持`needs_reconciliation`。
 - **适用边界与未验证范围**　本修复覆盖单Goal、单任务、真实SVIP请求完成后强杀的恢复，不等于跨文件物理事务，也不覆盖工具执行尚未返回、工程师批次缺Receipt、多个并行任务同时提交或Provider缓存迁移。
+
+### 2026-12-30　真实SVIP工具执行中强杀的未知副作用闭锁
+
+定位　`_temp/real-svip-goal-force-kill-20261230-093036/summary.json` 和 `workspace/journal/events.jsonl`
+
+- **实验条件**　真实DeepSeek SVIP工程师只允许读取一个授权文件。通过延迟工具执行返回，确认模型已经产生`read_file`调用后强杀子进程，再由新Web会话打开同一Journal并执行恢复。
+- **实测结果**　Journal保留了工具调用和`model_request_started`事件。恢复投影发现1条工具操作为`unknown`，最后结果为`process stopped during tool execution`，Goal最终保持`needs_reconciliation`，没有自动重放该工具，也没有把未知结果当作成功。
+- **设计决策**　模型请求中断和工具副作用未知必须分开记录。即使本次工具是只读操作，也不能由通用恢复逻辑推断所有工具都安全，继续使用现有人工对账闭锁。
+- **消融结论**　A为自动重放未返回的工具调用，可能造成写工具重复副作用。B为当前未知结果闭锁，要求人工确认后再继续。保留B作为通用安全策略。
+- **适用边界与未验证范围**　本次证明真实SVIP单工程师、单工具调用中的强杀安全边界，不证明人工对账后的自动继续、多工程师批次中的工具中断恢复或跨Provider缓存迁移。
