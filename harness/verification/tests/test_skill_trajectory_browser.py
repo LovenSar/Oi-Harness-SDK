@@ -404,3 +404,48 @@ def test_goal_events_survive_real_browser_process_restart(tmp_path, monkeypatch)
         server.server_close()
         worker.join(2)
         session.close()
+
+
+def test_model_outcome_classes_are_distinct_in_real_browser(tmp_path, monkeypatch):
+    """Verify refusal, provider filtering, and incomplete reasoning stay distinct."""
+    binary = os.getenv("OI_TEST_CHROMIUM")
+    if not binary:
+        pytest.skip("set OI_TEST_CHROMIUM to run the browser smoke test")
+    pw = pytest.importorskip("playwright.sync_api")
+    model = Script()
+    session = ChatSession(tmp_path, adapter=model, executor=Files())
+    server = serve(session, port=0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with pw.sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=binary, args=["--disable-gpu"])
+            page = browser.new_page(viewport={"width": 1280, "height": 844})
+            page.set_default_timeout(12000)
+            errors = []
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.goto(f"http://127.0.0.1:{server.server_address[1]}/",
+                      wait_until="domcontentloaded")
+            page.wait_for_timeout(500)
+            outcomes = (
+                ("model_refusal", "MODEL_REFUSAL", "class-refusal"),
+                ("provider_content_filter", "PROVIDER_CONTENT_FILTER", "class-filter"),
+                ("incomplete_reasoning", "INCOMPLETE_REASONING", "class-incomplete"),
+            )
+            for kind, classification, marker in outcomes:
+                session.hub.publish(kind, classification=classification, reason=marker)
+            events = page.locator("#event-list details.evt")
+            for kind, classification, marker in outcomes:
+                events.filter(has_text=kind).first.wait_for(state="attached")
+                events.filter(has_text=classification).first.wait_for(state="attached")
+                assert events.filter(has_text=marker).count() == 1
+            text = page.locator("#event-list").inner_text()
+            assert all(label in text for _, label, _ in outcomes)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        session.close()
