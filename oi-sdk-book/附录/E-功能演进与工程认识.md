@@ -3698,3 +3698,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　离线回归覆盖handoff续代可同步并通过绑定门，普通paused篡改仍返回`needs_reconciliation`且保留旧Goal代次。
 - **设计决策**　同步是恢复入口的窄例外，不改变TaskDriver条件提交和旧代次CAS；其他phase不获得自动修复权限。
 - **适用边界**　覆盖同进程SQLite续代与Goal JSON写入，不证明进程崩溃、并发续代冲突的全部组合。
+
+### 2026-12-30　真实SVIP工程师Prompt profile闭环验证
+
+定位　`harness/tools/web_chat/prompt_profiles.py`、`harness/tools/web_chat/goal_bridge.py`，以及真实夹具`_temp/real_svip_durable_handoff_profile.py`的独立运行工作区`_temp/real-durable-handoff-profile2-20261230/`。
+
+- **原始问题**　离线Prompt profile测试已经通过，但此前真实夹具没有绑定工程师档案，无法证明真实SVIP请求实际使用了目标模型和模板。
+- **最小方案**　只在真实夹具中绑定内置`model_prompt.astra.authorization_first`档案，保持同一授权文件、工具白名单、Binary Rubric和SVIP环境变量，不改生产逻辑。
+- **消融证据**　带档案的真实运行Goal终态为`completed/verified`，`beat_count=1`，证据为`tool_success:read_file`，`last_grade.authority=automated_check`且分数为1。运行时捕获到工程师模型`gpt-6.3-astra`请求，请求包含工程师稀疏上下文摘要。此前未绑定档案的夹具在启动阶段返回`adapter_error`，没有模型请求，因此不能把它当作能力失败。
+- **设计决策**　Prompt profile契约和真实模型调用继续复用现有`EngineerTaskEnvelope`、`GoalBridge`与内置注册表，不另造模型切换路径。
+- **适用边界**　本次真实运行未触发`context_compacted`，所以只验证真实Prompt profile注入、工具执行和Binary Grading，不证明真实Provider缓存句柄复用，也不证明80%上下文阈值下的跨模型接管成功。EventHub跨进程轮询仍以已有独立子进程SSE回归为证据。
