@@ -3998,6 +3998,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　不修改生产逻辑来迎合夹具，不把Astra首拍或预算耗尽写成接管成功。下一步沿已有`plan→approve_plan→start`真实路径，固定DeepSeek顾问和Astra工程师，再验证压缩接管。
 - **适用边界**　本样本只证明真实SVIP多工具压缩、handoff持久化和目标profile装配可观察，属于partial证据，不证明顾问到工程师的真实跨模型切换成功率、Provider缓存迁移或长程完成率。
 
+### 2026-12-30　真实Advisor→Engineer计划链路完成一次跨模型闭环
+
+定位　真实运行目录`_temp/real-plan-handoff-1738/journal/`及其Goal事件投影。
+
+- **原始问题**　直连Goal夹具可能在首拍就选择工程师模型，不能证明DeepSeek顾问先拆分，再把受控Envelope交给Astra工程师。
+- **最小方案**　复用现有Web `plan`、`approve_plan`和`start`动作，使用SVIP环境默认模型作为顾问，内置Astra `goal_engineer` profile作为已审批工程师合同，不新增调度器或第二套handoff状态机。
+- **真实证据**　真实SVIP计划请求成功返回1个工程师bundle，计划身份为`model_prompt.deepseek.structured`；审批后`start`成功，工程师运行产生两轮模型请求，工具事件只读取`allowed.txt`，最终Goal为`completed/done`、原因`verified`。工程师请求使用Astra profile并通过现有模板和路径白名单校验。
+- **设计决策**　顾问计划、人工审批和工程师执行保持三个边界。只把审批后的Envelope和ContextHandoff交给工程师，不把顾问原始回复正文写入工程师上下文或状态账本。
+- **适用边界**　这是一次真实SVIP成功样本，证明计划链路和模型身份分离可以工作，不代表跨模型接管的5次稳定率、Provider缓存迁移、长会话压缩后的自动切换或多工程师并行恢复。
+
 ### 2026-12-30　显式预算确认后的新代次为何仍会写入失败
 
 定位　`harness/src/oi_core/goal_durable.py`的`DurableGoalRunner.run`、`harness/verification/tests/test_goal_durable.py`的新代次回归，以及真实夹具`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`。
