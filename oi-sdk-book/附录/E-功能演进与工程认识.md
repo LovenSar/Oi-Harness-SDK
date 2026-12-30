@@ -3579,3 +3579,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　`max_attempts=1`时首轮后重试不再发起，适配器调用次数为1并返回`BUDGET_EXCEEDED`；`max_tokens`小于请求估算时适配器调用次数为0；缺少`max_output_tokens`时拒绝无法严格估算的Token预算。三项定向回归通过。
 - **设计决策**　预算不足是确定性阻断，不能降级成模型重试、改写任务或换模型。预算投影记录上限、已用尝试数、已用Token和`enforced`标记，便于审计。
 - **适用边界**　`max_tokens`需要同时提供`max_output_tokens`才能形成保守请求估算；Provider内部缓存折扣、排队费用和跨Provider账单不在本预算账本内。未声明`advisor_budget`的历史调用仍不受顾问累计Token强制限制。
+
+### 2026-12-30　真实SVIP顾问显式预算五次验证
+
+定位　原始批次`_temp/real-web-goal-svip-advisor-budget-20261230-135758/summary.json`。
+
+- **验证方法**　使用同一真实SVIP模型`deepseek-v4.1-flash-1214`、同一Web Goal夹具和同一授权任务连续运行5次。顾问预算固定为`advisor_budget.max_tokens=5000`、`advisor_budget.max_attempts=2`，工程师和SSE阶段沿用夹具既有设置。
+- **结果**　5次均建立SSE连接且事件序号单调，5次预算投影均为`enforced=true`。顾问计划4/5为`accepted`，1/5为`ADVISOR_PLAN_INVALID`并阻断，因此不能把本批次写成5/5全成功。4次接受计划均进入后续批准与启动，最终4/5达到`completed/verified`。
+- **预算证据**　5次计划响应都返回预算上限、`attempts_used`和`tokens_used`，其中失败样本也保留了预算投影和阻断事件，说明预算约束在失败路径仍可审计。
+- **设计决策**　保留真实Provider的结构化计划失败分类，不用换词、拆题或换模型绕过。该批次只证明显式预算投影、请求阻断和SSE观测在真实SVIP上的可用性，不把4/5计划接受率等同于端到端稳定完成率。
+- **适用边界**　仅覆盖该授权夹具、该模型和该次Provider状态。不能据此推断其他任务的预算消耗、计划稳定性或工程师完成率。
