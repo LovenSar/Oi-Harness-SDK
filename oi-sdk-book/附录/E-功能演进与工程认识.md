@@ -4098,3 +4098,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实证据**　SQLite`engineer_batches.status=completed`，5个子任务全部为`completed`，每个子任务均有`accepted`二值评分、`tool_success`证据、`receipt_hash`以及Astra profile版本2和模板哈希。5条`engineer_terminal_markers`均已落账，未发现遗留`running`子任务。
 - **设计决策**　保留从dispatcher读取有效父Run ID的最小修复，不增加批次超时或伪造终态逻辑。批次只有在子任务回执和账本终态都满足时才标记完成。
 - **适用边界**　本次证明父Run ID错配不再阻断该安全只读夹具的批次收敛，不代表高并发、写工具副作用、Provider缓存迁移或跨机器文件系统下的长程稳定性。
+
+### 2026-12-30　批次证据与父Goal评分边界复核
+
+定位　`_temp/real-plan-batch-1798624770/journal/runtime.db`、`goal-state.json`，以及`_goal_reconcile_engineer_batch`和`_finish_engineer_batch_parent_if_idle`。
+
+- **原始问题**　真实批次已记录5个工程师的终态和回执，但父Goal快照的`last_grade`只保留父Goal自身首个闭环，容易被误读为整个批次只有一份证据。
+- **新增认识**　批次级证据的权威来源是SQLite`engineer_batches.children`与`engineer_terminal_markers`，父Goal的`last_grade`只表达父任务自己的Rubric。父桥接在所有批次终态后释放，不会把多个子Rubric拼成一个父Rubric。
+- **设计决策**　保留父Goal与工程师批次的评分边界。报告统计时分别列出父Goal评分、子任务评分和批次终态，不通过追加字段把不同Rubric强行合并。
+- **适用边界**　当前证明的是证据分层和可复核性，不代表父Goal已经对所有子任务做了统一业务验收。若未来需要全局验收，应由顾问生成单独的聚合Rubric和确定性合并规则。
