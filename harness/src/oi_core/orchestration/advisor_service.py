@@ -341,6 +341,14 @@ class AdvisorPlanService:
             max_output_tokens=max_output_tokens, allow_tool_calls=False,
             response_format=response_format,
         )
+        def settle_budget(input_tokens: int | None,
+                          output_tokens: int | None) -> bool:
+            if request_budget is None or not budget_reserved:
+                return False
+            request_budget.settle_request(input_tokens, output_tokens)
+            return (request_budget.max_tokens is not None
+                    and request_budget.tokens_used > request_budget.max_tokens)
+
         response: ModelResponse | None = None
         try:
             response = self.adapter.complete_with_context(
@@ -348,8 +356,12 @@ class AdvisorPlanService:
                 request_context,
             )
         except ModelRequestError as exc:
-            if request_budget is not None and budget_reserved:
-                request_budget.settle_request(exc.input_tokens, exc.output_tokens)
+            over_budget = settle_budget(exc.input_tokens, exc.output_tokens)
+            if over_budget:
+                return self._failure(
+                    "BUDGET_EXCEEDED", started=started,
+                    reason="advisor actual usage exceeded budget", profile=profile,
+                    input_tokens=exc.input_tokens, output_tokens=exc.output_tokens)
             classification, reason = self._request_error_classification(exc)
             return self._failure(
                 classification, started=started, reason=reason,
@@ -358,15 +370,17 @@ class AdvisorPlanService:
                 profile=profile,
             )
         except Exception:
-            if request_budget is not None and budget_reserved:
-                request_budget.settle_request(None, None)
+            settle_budget(None, None)
             return self._failure("TRANSPORT_ERROR", started=started,
                                  reason="model request failed", profile=profile)
-        if request_budget is not None and budget_reserved:
-            request_budget.settle_request(
-                getattr(response, "input_tokens", None),
-                getattr(response, "output_tokens", None),
-            )
+        over_budget = settle_budget(
+            getattr(response, "input_tokens", None),
+            getattr(response, "output_tokens", None),
+        )
+        if over_budget:
+            return self._failure(
+                "BUDGET_EXCEEDED", started=started, response=response,
+                reason="advisor actual usage exceeded budget", profile=profile)
 
         if not isinstance(response, ModelResponse):
             return self._failure("ADVISOR_PLAN_INVALID", started=started,

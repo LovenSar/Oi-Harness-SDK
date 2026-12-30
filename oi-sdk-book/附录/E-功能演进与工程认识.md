@@ -3629,3 +3629,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增回归先写入显式预算提案，再从`goal.json`重建会话并核对摘要一致。另以删除`advisor_budget`字段的旧格式提案重载，确认兼容。原始模型响应和敏感字段不会进入持久化结构。
 - **设计决策**　预算摘要属于Goal提案的可审计控制面，和工程师Envelope一起持久化，但不改变批准、重试或执行语义。
 - **适用边界**　持久化的是OI账本摘要，不是Provider账单或内部缓存状态。字段只记录本次计划阶段已知的请求预算，不代表后续工程师执行预算。
+
+### 2026-12-30　顾问实际用量超预算闭锁
+
+定位　`harness/src/oi_core/orchestration/advisor_service.py` 的 `RequestAttemptBudget` 结算路径与 `test_web_chat_goal_svip.py` 的实际用量超限回归。
+
+- **原始问题**　显式 `advisor_budget.max_tokens` 先按估算值准入，再按Provider实际用量结算。若实际输入与输出Token总和超过上限，单靠账本记录不足以阻止不完整计划进入后续重试或proposal流程。
+- **最小方案**　复用现有预算结算，在每次顾问请求结束后比较 `tokens_used` 与 `max_tokens`。实际用量超限立即返回 `BUDGET_EXCEEDED`，不继续解析计划，不生成proposal，也不进入重试分支。未提供 `advisor_budget` 的调用保持原有语义。
+- **消融证据**　估算准入为16Token、实际Provider回报为200Token、预算上限为150Token的夹具中，结果分类为 `BUDGET_EXCEEDED`，proposal为空且没有retry字段。定向测试通过。
+- **适用边界**　该闭锁只覆盖OI能取得Provider输入/输出Token的顾问请求。未知用量仍按已有预留值保守结算，不声称可读取Provider内部账单或缓存折扣。

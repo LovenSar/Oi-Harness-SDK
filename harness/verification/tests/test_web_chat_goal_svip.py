@@ -124,6 +124,18 @@ class _AdvisorFakeModel(_FakeModel):
                                   finish_reason="stop")
 
 
+class _OverBudgetAdvisorFakeModel(_AdvisorFakeModel):
+    def complete_with_context(self, messages, request_context):
+        response = super().complete_with_context(messages, request_context)
+        return ModelResponse(
+            text=response.text,
+            history_items=response.history_items,
+            input_tokens=100,
+            output_tokens=100,
+            finish_reason=response.finish_reason,
+        )
+
+
 class _RetryAdvisorFakeModel(_AdvisorFakeModel):
     def __init__(self, first_kind: str = "incomplete"):
         super().__init__()
@@ -3638,6 +3650,34 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["error_code"], "invalid_advisor_budget")
                 self.assertEqual(adapter.calls, 0)
+            finally:
+                session.close()
+
+    def test_goal_plan_actual_usage_over_budget_blocks_without_retry(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _OverBudgetAdvisorFakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-budget-overrun",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                    "advisor_budget": {"max_tokens": 150, "max_attempts": 2},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["plan"]["classification"],
+                                 "BUDGET_EXCEEDED")
+                self.assertIsNone(session._goal_proposal)
+                self.assertNotIn("retry", result["plan"])
             finally:
                 session.close()
 
