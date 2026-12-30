@@ -2242,6 +2242,8 @@ function onEvent(event) {
       execution_started: data.execution_started ?? null,
       advisor_budget: data.advisor_budget ?? null,
       plan_retry: retryFields,
+      handoff_modes: Array.isArray(data.handoff_modes)
+        ? data.handoff_modes.slice() : null,
     };
     if (data.route_action === 'review_or_retry'
         || data.next_action === 'review_or_retry') {

@@ -4178,6 +4178,7 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(event["next_action"], "review_or_retry")
                 self.assertEqual(event["route_action"], "review_or_retry")
                 self.assertEqual(event["reason"], "plan_incomplete")
+                self.assertEqual(event["handoff_modes"], [])
                 self.assertNotIn("raw model text",
                                  json.dumps(result, ensure_ascii=False))
                 self.assertNotIn("raw model text",

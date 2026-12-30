@@ -3638,3 +3638,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　复用现有预算结算，在每次顾问请求结束后比较 `tokens_used` 与 `max_tokens`。实际用量超限立即返回 `BUDGET_EXCEEDED`，不继续解析计划，不生成proposal，也不进入重试分支。未提供 `advisor_budget` 的调用保持原有语义。
 - **消融证据**　估算准入为16Token、实际Provider回报为200Token、预算上限为150Token的夹具中，结果分类为 `BUDGET_EXCEEDED`，proposal为空且没有retry字段。定向测试通过。
 - **适用边界**　该闭锁只覆盖OI能取得Provider输入/输出Token的顾问请求。未知用量仍按已有预留值保守结算，不声称可读取Provider内部账单或缓存折扣。
+
+### 2026-12-30　Goal前端展示实际上下文交接模式
+
+定位　`harness/tools/web_chat/server.py` 的 `goal_plan_proposed` 事件、`harness/tools/web_chat/page.py` 的计划事件投影以及 `test_web_chat.py` 的页面回归。
+
+- **原始问题**　Goal事件此前没有展示每个工程师实际使用的交接模式，界面无法区分已验证的`sparse_projection`/`replay_prefix`与尚未具备真实Provider证据的`provider_cache`。
+- **最小方案**　从已生成的`ContextHandoff`对象提取去重排序后的`handoff_modes`，只发送模式名称。前端只展示该摘要，不读取或转发`context_digest_text`、`cache_handle`和原始模型响应。
+- **消融证据**　不增加该字段时，已有计划事件仍可工作但交接模式不可见。增加字段后，前端回归确认两种安全模式可见，并确认同一事件中的摘要正文和缓存句柄不会进入展示投影。
+- **设计决策**　这是观测层投影，不改变交接选择、缓存门控或回放路径。旧事件缺少该字段时前端保留`null`兼容行为。
+- **适用边界**　模式名称只说明OI选择的交接路径，不证明Provider内部KV Cache已经复用。真实Provider缓存句柄仍按未实现/未核定处理。

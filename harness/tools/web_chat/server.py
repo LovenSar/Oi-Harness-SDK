@@ -2085,6 +2085,7 @@ class ChatSession:
         except (TypeError, ValueError) as exc:
             return self._goal_error(str(exc), "invalid_plan_request")
         plan_retry: dict[str, Any] | None = None
+        planned_bundles: tuple[GoalContractBundle, ...] = ()
         if (
                 requested_max_output_tokens is not None
                 and requested_max_output_tokens > 0
@@ -2299,6 +2300,11 @@ class ChatSession:
             "classification": result.classification,
             "model": result.model,
             "response_sha256": result.response_sha256,
+            "handoff_modes": sorted({
+                bundle.context_handoff.handoff_mode
+                for bundle in planned_bundles
+                if isinstance(bundle.context_handoff, ContextHandoff)
+            }),
         }
         if advisor_budget is not None and request_budget is not None:
             event_fields["advisor_budget"] = {

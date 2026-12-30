@@ -573,6 +573,25 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_goal_plan_proposed_shows_safe_handoff_modes(self):
+        self._assert_page_action(r"""
+  onEvent({data: JSON.stringify({
+    kind: 'goal_plan_proposed', status: 'needs_review',
+    classification: 'accepted', review_required: true,
+    handoff_modes: ['replay_prefix', 'sparse_projection'],
+    context_digest_text: 'must not appear',
+    cache_handle: 'must not appear', ts: 104
+  })});
+  const text = eventsPane.textContent;
+  const expected = ['handoff_modes', 'replay_prefix', 'sparse_projection'];
+  if (expected.some((value) => !text.includes(value))) {
+    throw new Error('safe handoff modes were not visible in Goal event');
+  }
+  if (text.includes('context_digest_text') || text.includes('cache_handle')) {
+    throw new Error('handoff secrets leaked into Goal event');
+  }
+""")
+
     def test_page_projects_goal_block_and_close_deferred_events(self):
         self._assert_page_action(r"""
   onEvent({data: JSON.stringify({
