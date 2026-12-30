@@ -3255,3 +3255,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **校正条件**　保持同一个DeepSeek SVIP模型和同一类只读任务，工程师A使用`max_model_tokens=6000,max_request_attempts=3`，工程师B使用`max_model_tokens=700,max_request_attempts=1`。
 - **真实结果**　A完成2轮模型请求，消耗约2151Token，读取并报告`workspace/a.txt`，Receipt为`completed`。B在自己的请求次数上限处停止，未影响A，Receipt为`budget_exceeded`。Journal保留两个Child各自的预算与事件。
 - **结论**　独立Token预算和独立请求次数预算均按Child生效，之前的失败属于夹具参数问题，不是生产预算计算缺陷。本次只证明预算隔离和一个Child完成时另一个Child独立停止，未证明不同预算对整体正确率或长任务效率的提升。
+### 2026-12-30　重复上下文摘要接管熔断
+
+定位　`harness/src/oi_core/goal.py`、`harness/tools/web_chat/server.py` 与 `harness/verification/tests/test_goal.py`
+
+- **原始问题**　真实小窗口接管夹具在同一个`context_digest_sha256`反复出现时，Web会自动启动下一轮接管。请求内容没有实质变化，却会重复压缩、重复请求，直到总预算耗尽或进程被取消。
+- **最小方案**　复用现有`ContextHandoff`确认状态和摘要哈希。在一个已确认handoff后再次收到相同摘要时，Goal固定进入`paused/context_handoff/takeover`，记录`context_handoff_repeated_digest`并停止当前运行。Web入口对该原因不再自动resume，摘要变化时仍允许正常接管。
+- **消融证据**　离线回归覆盖首次接管、确认后同digest第二次事件和handoff id保持不变，Goal测试58项、Web Goal测试137项/63个子测试、`arch_guard` 7/7通过。修复前真实SVIP小窗口夹具连续触发多次`model_started/context_compacted`，修复后同口径运行已能观察到接管状态被固定，仍需继续完善真实进程结束态采集。
+- **设计决策**　选择摘要级熔断而不是按次数盲目重试。相同摘要意味着没有新的可交接事实，继续自动请求只会放大Token和延迟。用户可以在`takeover`状态补充新的上下文或显式恢复。
+- **适用边界**　本次不证明跨Provider缓存迁移、不同摘要的多代接管或真实Astra/Fable切换完成；熔断依赖可验证的摘要哈希，缺失或非法摘要仍按现有fail-closed路径处理。

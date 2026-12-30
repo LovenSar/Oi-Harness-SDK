@@ -3405,6 +3405,7 @@ class ChatSession:
                 auto_handoff = (
                     result.get("status") == "paused"
                     and result.get("phase") == "context_handoff"
+                    and result.get("reason") != "context_handoff_repeated_digest"
                 )
                 self._goal_runner_finished(result)
             except Exception as exc:

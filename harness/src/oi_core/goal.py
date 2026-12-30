@@ -771,6 +771,7 @@ class GoalController:
         self._cancel_callback_done = False
         self._handoff_failed = False
         self._handoff_triggered = False
+        self._handoff_repeat_blocked = False
         self._active_runtime: Any | None = None
 
     @property
@@ -1077,6 +1078,20 @@ class GoalController:
             if context_digest_text:
                 digest = hashlib.sha256(
                     context_digest_text.encode("utf-8")).hexdigest()
+            state = self._require_state()
+            prior_handoff = state.context_handoff
+            if (state.handoff_confirmed
+                    and isinstance(prior_handoff, ContextHandoff)
+                    and prior_handoff.context_digest_sha256 == digest):
+                state.status = "paused"
+                state.phase = "context_handoff"
+                state.next_action = "takeover"
+                state.reason = "context_handoff_repeated_digest"
+                self._handoff_repeat_blocked = True
+                self._handoff_triggered = True
+                self._write_state()
+                self._stop_runtime_after_handoff()
+                return
             if prior is None:
                 seed_hook = getattr(self.adapter, "seed_context_handoff", None)
                 profile = getattr(
@@ -1431,6 +1446,7 @@ class GoalController:
             state.beat_count += 1
             self._handoff_failed = False
             self._handoff_triggered = False
+            self._handoff_repeat_blocked = False
             try:
                 if self.contract_bundle is not None:
                     if not self._accepts_keyword(self.adapter, "engineer_context"):
@@ -1470,7 +1486,8 @@ class GoalController:
                     if self._handoff_triggered:
                         state = self._require_state()
                         state.status = "paused"
-                        state.reason = "context handoff requires takeover"
+                        if not self._handoff_repeat_blocked:
+                            state.reason = "context handoff requires takeover"
                         self._write_state()
                         return self._result()
                     decision = self.adapter.handle_result(result)

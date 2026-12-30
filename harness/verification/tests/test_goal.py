@@ -557,6 +557,33 @@ def test_two_sequential_context_handoffs_keep_one_intent_generation(
     assert controller.load_state().status == "recovery_required"
 
 
+def test_repeated_context_digest_blocks_automatic_handoff_loop(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _CompactionAdapter(_compact_payload())
+    controller = GoalController(
+        tmp_path / "repeated-handoff.json",
+        _spec(contract_bundle=bundle), adapter,
+    )
+
+    first = controller.run()
+    assert first["status"] == "paused"
+    first_handoff = controller.spec.contract_bundle.context_handoff
+    assert first_handoff is not None
+    controller.confirm_handoff(
+        handoff_id=first_handoff.handoff_id,
+        generation=first_handoff.source_generation,
+        intent_hash=bundle.intent_hash,
+        envelope_hash=bundle.engineer_envelope.envelope_hash,
+    )
+
+    second = controller.run()
+    assert second["status"] == "paused"
+    assert second["phase"] == "context_handoff"
+    assert second["next_action"] == "takeover"
+    assert second["reason"] == "context_handoff_repeated_digest"
+    assert controller.spec.contract_bundle.context_handoff.handoff_id == (
+        first_handoff.handoff_id)
+
 def test_model_started_event_confirms_pending_handoff(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     controller = GoalController(
