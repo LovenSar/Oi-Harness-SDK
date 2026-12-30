@@ -2049,6 +2049,8 @@ class ChatSession:
                     )
                 )
         ):
+            initial_input_tokens = result.input_tokens
+            initial_output_tokens = result.output_tokens
             retry_budget = 2048 - requested_max_output_tokens
             retry_max_output_tokens = min(
                 max(requested_max_output_tokens * 2,
@@ -2070,6 +2072,29 @@ class ChatSession:
                 engineer_prompt_profile=engineer_profile,
                 max_output_tokens=retry_max_output_tokens,
             )
+            retry_input_tokens = result.input_tokens
+            retry_output_tokens = result.output_tokens
+            usage_values = (
+                initial_input_tokens, initial_output_tokens,
+                retry_input_tokens, retry_output_tokens,
+            )
+            usage_complete = all(
+                type(value) is int and value >= 0 for value in usage_values)
+            plan_retry.update({
+                "initial_input_tokens": initial_input_tokens,
+                "initial_output_tokens": initial_output_tokens,
+                "retry_input_tokens": retry_input_tokens,
+                "retry_output_tokens": retry_output_tokens,
+                "usage_complete": usage_complete,
+                "cumulative_input_tokens": (
+                    initial_input_tokens + retry_input_tokens
+                    if usage_complete else None),
+                "cumulative_output_tokens": (
+                    initial_output_tokens + retry_output_tokens
+                    if usage_complete else None),
+                "cumulative_total_tokens": (
+                    sum(usage_values) if usage_complete else None),
+            })
         if result.accepted:
             if self.store is None:
                 return self._goal_error(

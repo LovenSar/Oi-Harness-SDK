@@ -162,6 +162,10 @@ class _RetryAdvisorFakeModel(_AdvisorFakeModel):
                 text="{}", input_tokens=10, output_tokens=8,
                 finish_reason="stop",
             )
+        if self.plan_calls == 1 and self.first_kind == "invalid_missing":
+            self.last_messages = list(messages)
+            self.last_context = request_context
+            return ModelResponse(text="{}", finish_reason="stop")
         if self.plan_calls == 1 and self.first_kind == "transport":
             self.last_messages = list(messages)
             self.last_context = request_context
@@ -3610,6 +3614,13 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(
                     result["plan"]["retry"]["retry_max_output_tokens"],
                     1024)
+                retry = result["plan"]["retry"]
+                self.assertTrue(retry["usage_complete"])
+                self.assertEqual(retry["initial_input_tokens"], 10)
+                self.assertEqual(retry["initial_output_tokens"], 8)
+                self.assertEqual(retry["retry_input_tokens"], 10)
+                self.assertEqual(retry["retry_output_tokens"], 20)
+                self.assertEqual(retry["cumulative_total_tokens"], 48)
             finally:
                 session.close()
 
@@ -3672,6 +3683,35 @@ class GoalWebContractTests(unittest.TestCase):
                         self.assertNotIn("retry", result["plan"])
                     finally:
                         session.close()
+
+    def test_goal_plan_retry_usage_is_incomplete_when_provider_omits_usage(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _RetryAdvisorFakeModel("invalid_missing")
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan-missing-usage",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(adapter.plan_calls, 2)
+                retry = result["plan"]["retry"]
+                self.assertFalse(retry["usage_complete"])
+                self.assertIsNone(retry["cumulative_input_tokens"])
+                self.assertIsNone(retry["cumulative_output_tokens"])
+                self.assertIsNone(retry["cumulative_total_tokens"])
+            finally:
+                session.close()
 
     def test_goal_plan_accepted_binds_advisor_handoff_and_safe_sse_projection(self):
         with TemporaryDirectory() as tmp:
