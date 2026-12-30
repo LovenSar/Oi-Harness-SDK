@@ -3220,3 +3220,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　A为普通工具对账后直接调用`recover`，真实SVIP记录显示Goal仍因`pending_task_start_requires_reconciliation`保持闭锁，没有重复模型或工具执行。B为显式继续入口，离线覆盖了`needs_reconciliation`任务和工具对账后已为`queued`任务两条路径，均要求绑定证据且不启动模型；Web Goal测试135项、Goal持久化109项和`arch_guard` 7/7通过。
 - **真实SVIP边界**　`_temp/real-svip-goal-force-kill-20261230-094136/summary.json` 证明真实DeepSeek工具强杀、unknown操作、人工工具对账均被记录，但由于强杀后的Goal启动意图投影缺失，显式继续返回`reconciliation_task_mismatch`。该拒绝是安全结果，不能从任务或工具结果猜测缺失的Goal绑定。尚未证明真实SVIP在保留完整`pending_task_start`的条件下执行显式继续后的下一次模型请求。
 - **工程边界**　SQLite条件提交和JSON投影仍是两个文件系统边界，不宣称跨文件物理原子事务；未知工具操作、批次恢复阻塞、代次或哈希不一致时继续保持fail-closed。
+### 2026-12-30　真实SVIP上下文压缩与接管触发复核
+
+定位　`_temp/real-durable-handoff-v12-20261230-022836/journal/events.jsonl` 与 `goal-state.json`
+
+- **实验条件**　使用真实DeepSeek SVIP、单个授权只读文件、3000 Token上下文窗口和2400 Token压缩预算，固定`sparse_projection`合同与工程师接管目标，重复运行已有长程接管夹具。
+- **真实结果**　Journal记录了第二轮`model_started`、`context_compacted`和`model_attempt`。压缩前估算请求Token为2886，压缩后为2816，`original_estimated_request_tokens/context_window_tokens=0.962`，Goal状态持久化了`replay_prefix`、接管哈希和`[COMPACTED CONTEXT]`摘要，说明80%阈值触发和接管元数据落盘确实发生。
+- **失败边界**　自动接管下一请求被取消，Goal最终为`failed`，原因链包含`goal_state_write_failed`/`adapter_error`。实验夹具声明目标模型为Astra，但当前真实会话仍由DeepSeek适配器执行，没有形成可证明的跨模型完成结果。
+- **设计决策**　保留当前provider/model一致性和接管确认校验，不为了让实验通过而把DeepSeek伪装成Astra，也不把压缩事件当作接管成功。真实Astra/Fable适配器与接管后完成态需要后续单独验证。
+- **适用边界**　本次证明真实SVIP的上下文压缩、稀疏摘要、接管状态和安全停机链路，不证明跨Provider缓存迁移、跨模型下一轮成功、长任务完成率或多工程师并行恢复。
