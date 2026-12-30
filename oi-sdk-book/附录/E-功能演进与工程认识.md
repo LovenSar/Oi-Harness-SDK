@@ -3598,3 +3598,24 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **预算证据**　5次计划响应都返回预算上限、`attempts_used`和`tokens_used`，其中失败样本也保留了预算投影和阻断事件，说明预算约束在失败路径仍可审计。
 - **设计决策**　保留真实Provider的结构化计划失败分类，不用换词、拆题或换模型绕过。该批次只证明显式预算投影、请求阻断和SSE观测在真实SVIP上的可用性，不把4/5计划接受率等同于端到端稳定完成率。
 - **适用边界**　仅覆盖该授权夹具、该模型和该次Provider状态。不能据此推断其他任务的预算消耗、计划稳定性或工程师完成率。
+
+### 2026-12-30　Goal前端显示顾问重试安全遥测
+
+定位　web_chat/page.py 的 goal_plan_proposed 事件投影与 test_web_chat.py。
+
+- **原始问题**　后端已经记录顾问初始请求与重试的Token、耗时和完整性标记，但前端事件日志无法直接核对重试是否发生以及累计成本。
+- **最小方案**　前端只从 plan_retry 对象复制固定白名单字段，包括预算上限、输入/输出Token、累计Token、阶段耗时和完整性标记。未知字段和原始模型响应不进入页面。
+- **消融证据**　新增页面事件夹具验证白名单字段可见，并注入一个敏感字段确认其不会展示。无 plan_retry 的旧事件仍沿用原有展示路径。
+- **设计决策**　把该字段作为事件详情中的安全摘要，不改变后端重试条件、拒答分类、预算结算或SSE顺序。
+- **适用边界**　页面展示的是后端已记录的请求边界遥测，不代表Provider内部排队、缓存折扣或首Token耗时，也不等同于完整原始响应。
+
+### 2026-12-30　Provider缓存接管能力的源码审计边界
+
+定位　`harness/src/oi_core/context_handoff.py` 的 `ContextHandoff.to_dict()`、`can_reuse_provider_cache()`，`harness/tools/web_chat/goal_bridge.py` 的缓存句柄门控，以及 `harness/verification/tests/test_web_chat_goal_svip.py` 的缓存接管测试。
+
+- **原始问题**　上下文接管契约包含`provider_cache`模式和`cache_handle`字段，容易把契约支持误写成已经具备真实Provider缓存复用。
+- **源码事实**　当前没有真实Provider返回或消费缓存句柄的适配器证据。`GoalBridge`只有在同一Provider、同一模型、存在非空句柄且适配器明确声明`supports_provider_cache_handoff=True`时，才把不透明句柄传入运行时。持久化时，`ContextHandoff.to_dict()`会把`provider_cache`改写为`replay_prefix`、清空句柄并把缓存Token转为未缓存Token，防止把供应商内部句柄写进Goal JSON或事件。
+- **测试证据**　现有缓存测试只使用fake adapter和`opaque-cache-handle`，证明了能力门控、同Provider/同模型约束和运行时传递路径。它没有证明任何真实Provider的缓存创建、跨进程恢复、计费折扣或跨模型KV迁移。
+- **真实SVIP证据**　本轮真实SVIP Goal使用的是`sparse_projection`或`replay_prefix`交接，未观察到真实Provider cache handle。因此真实Provider缓存复用当前应标记为“未实现/未核定”，不能计入已验证能力。
+- **设计决策**　保留`provider_cache`作为显式能力接口和fake门控测试，但把持久化恢复的安全降级固定为`replay_prefix`。只有取得真实Provider句柄生命周期、恢复和用量证据后，才允许把该项升级为真实可评分能力。
+- **适用边界**　当前结论只覆盖OI内部接管契约和SVIP实际观测，不推断供应商内部缓存机制，也不宣称Token成本因缓存而降低。

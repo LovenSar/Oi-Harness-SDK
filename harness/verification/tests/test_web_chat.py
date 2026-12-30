@@ -543,6 +543,36 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_goal_plan_proposed_shows_safe_retry_telemetry(self):
+        self._assert_page_action(r"""
+  onEvent({data: JSON.stringify({
+    kind: 'goal_plan_proposed', status: 'blocked',
+    classification: 'INCOMPLETE_REASONING', review_required: true,
+    plan_retry: {
+      attempted: true, reason: 'INCOMPLETE_REASONING',
+      initial_max_output_tokens: 512, retry_max_output_tokens: 1024,
+      initial_input_tokens: 100, initial_output_tokens: 512,
+      retry_input_tokens: 100, retry_output_tokens: 700,
+      cumulative_input_tokens: 200, cumulative_output_tokens: 1212,
+      cumulative_total_tokens: 1412,
+      initial_duration_seconds: 1.25, retry_duration_seconds: 2.5,
+      cumulative_duration_seconds: 3.75,
+      duration_complete: true, usage_complete: true,
+      secret_response_text: 'must not appear'
+    }, ts: 103
+  })});
+  const text = eventsPane.textContent;
+  const expected = ['plan_retry', 'attempted', 'retry_max_output_tokens',
+    '1024', 'cumulative_total_tokens', '1412',
+    'cumulative_duration_seconds', '3.75'];
+  if (expected.some((value) => !text.includes(value))) {
+    throw new Error('safe retry telemetry was not visible in Goal event');
+  }
+  if (text.includes('secret_response_text') || text.includes('must not appear')) {
+    throw new Error('raw retry response leaked into Goal event');
+  }
+""")
+
     def test_page_projects_goal_block_and_close_deferred_events(self):
         self._assert_page_action(r"""
   onEvent({data: JSON.stringify({

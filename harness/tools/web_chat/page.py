@@ -2212,6 +2212,25 @@ function onEvent(event) {
     }, data.ts);
   }
   else if (kind === 'goal_plan_proposed') {
+    const retrySource = data.plan_retry && typeof data.plan_retry === 'object'
+      ? data.plan_retry : null;
+    const retryFields = retrySource ? {} : null;
+    if (retrySource) {
+      [
+        'attempted', 'reason', 'initial_max_output_tokens',
+        'retry_max_output_tokens', 'initial_input_tokens',
+        'initial_output_tokens', 'retry_input_tokens',
+        'retry_output_tokens', 'cumulative_input_tokens',
+        'cumulative_output_tokens', 'cumulative_total_tokens',
+        'initial_duration_seconds', 'retry_duration_seconds',
+        'cumulative_duration_seconds', 'duration_complete',
+        'usage_complete',
+      ].forEach((field) => {
+        if (Object.prototype.hasOwnProperty.call(retrySource, field)) {
+          retryFields[field] = retrySource[field];
+        }
+      });
+    }
     const goalPlanFields = {
       status: data.status ?? null,
       classification: data.classification ?? null,
@@ -2222,6 +2241,7 @@ function onEvent(event) {
       review_required: data.review_required ?? null,
       execution_started: data.execution_started ?? null,
       advisor_budget: data.advisor_budget ?? null,
+      plan_retry: retryFields,
     };
     if (data.route_action === 'review_or_retry'
         || data.next_action === 'review_or_retry') {
