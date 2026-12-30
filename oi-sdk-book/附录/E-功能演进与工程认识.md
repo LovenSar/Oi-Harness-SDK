@@ -4235,3 +4235,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增验证器绑定证据和拒绝越界证据测试，相关Web子代理测试`23 passed`，工程师批次与Prompt profile定向测试`33 passed`、24个子测试通过，`arch_guard.py`通过，`git diff --check`通过。真实SVIP夹具已执行，现有任务Envelope未声明`verifier:*`证据，结果继续停在验证阶段，证明验证器不会越过原有Rubric。
 - **设计决策**　保留父侧验证器作为显式注入点，不把文件存在或模型自述升级为完成证据。真实批次要进入完成态，下一步必须在任务契约中明确可复算的`verifier:*`证据并验证冲突、失败和回滚边界。
 - **适用边界**　本次只验证回调契约和证据门，未证明多文件原子回滚、跨进程批次恢复或真实写冲突处理。
+
+### 2026-12-30　空工作区真实SVIP验证工程师批次证据门
+
+定位　真实夹具`_temp/real_svip_plan_batch_write_verified_empty.py`及运行目录`_temp/real-plan-batch-1798629301/`、`_temp/real-plan-batch-1798629350/`、`_temp/real-plan-batch-1798629392/`。
+
+- **消融条件**　固定DeepSeek顾问、Astra工程师Prompt profile、`write_file`工具、逐文件路径Allowlist和`verifier:marker_returned_N`验收证据。第一组从空工作区启动5个工程师，第二组启动完整6个bundle，第三组用5个bundle复测。所有文件在任务前均不存在，验证器同时检查文件存在、标记内容和Envelope已声明证据。
+- **真实证据**　第一组5个工程师均产生工具调用并通过`path_allowlist`、`tool_success`和`verifier:*`，但因计划有6个bundle而只提交后5个，批次保持`recovery_required`。第二组完整6个bundle中5个通过，1个被拒绝或进入`needs_reconciliation`，批次保持`recovery_required`。第三组5个bundle中3个通过，失败样本没有被升级为成功。
+- **新增认识**　父侧验证器已经能在真实副作用上提供可复算证据，批次完整性和失败闭锁也在工作。真实SVIP中的工程师执行仍有波动，不能把部分子任务通过写成批次完成率100%。
+- **设计决策**　保留“所有子任务通过且批次完整才完成”的门禁，不通过预置文件、模型自述或自动忽略失败子任务来提高成功率。下一步应单独研究`needs_reconciliation`子任务的确定性恢复和批次重试，不修改当前验收门。
+- **适用边界**　本次没有证明批次重试后的最终完成率，也没有验证并行写冲突、回滚和跨进程恢复。实验只使用当前SVIP模型组合和本地临时工作区。
