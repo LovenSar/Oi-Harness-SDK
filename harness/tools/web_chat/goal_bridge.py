@@ -580,6 +580,57 @@ class WebGoalTaskAdapter:
         except Exception:
             return None
 
+    def _automatic_engineer_batch_verdict(self) -> tuple[bool, tuple[str, ...]] | None:
+        """Verify a completed engineer batch before closing its parent Goal.
+
+        The durable batch ledger is the authority here.  A missing, rejected,
+        or incomplete child keeps the parent in verification and contributes no
+        completion claim.
+        """
+        store = getattr(self.session, "store", None)
+        list_batches = getattr(store, "list_engineer_batches", None)
+        if not callable(list_batches):
+            return None
+        try:
+            batches = list_batches(str(getattr(self.session, "session_id", "")))
+        except Exception:
+            return None
+        if not isinstance(batches, (list, tuple)):
+            return None
+        relevant = [
+            batch for batch in batches
+            if isinstance(batch, Mapping)
+            and batch.get("goal_id") == self.goal_id
+        ]
+        if not relevant:
+            return None
+        evidence: set[str] = set()
+        for batch in relevant:
+            batch_id = batch.get("batch_id")
+            children = batch.get("children")
+            task_ids = batch.get("task_ids")
+            if (batch.get("status") != "completed"
+                    or not isinstance(batch_id, str) or not batch_id.strip()
+                    or not isinstance(children, (list, tuple)) or not children
+                    or (isinstance(task_ids, (list, tuple))
+                        and len(children) != len(task_ids))):
+                return False, ()
+            for child in children:
+                if not isinstance(child, Mapping) or child.get("status") != "completed":
+                    return False, ()
+                grade = child.get("grade")
+                if (not isinstance(grade, Mapping)
+                        or grade.get("status") != "accepted"):
+                    return False, ()
+                refs = grade.get("evidence_refs")
+                if (not isinstance(refs, (list, tuple))
+                        or any(not isinstance(ref, str) or not ref.strip()
+                               for ref in refs)):
+                    return False, ()
+                evidence.update(refs)
+            evidence.add(f"engineer_batch:{batch_id}")
+        return True, tuple(sorted(evidence))
+
     def handle_result(self, result: Any) -> GoalDecision:
         status = getattr(getattr(result, "status", ""), "value", result.status)
         status = str(status or "failed")
@@ -641,6 +692,16 @@ class WebGoalTaskAdapter:
         if status == RunStatus.COMPLETED.value:
             verifier = getattr(self.session, "goal_verifier", None)
             if self.contract_bundle is not None and not callable(verifier):
+                batch_verdict = self._automatic_engineer_batch_verdict()
+                if batch_verdict is not None:
+                    batch_verified, batch_evidence = batch_verdict
+                    if batch_verified and batch_evidence:
+                        return GoalDecision(
+                            stop=True, status="completed", phase="done",
+                            next_action="", reason="verified", progress=turns > 0,
+                            verified=True, evidence_refs=batch_evidence,
+                            binary_grade=None,
+                        )
                 binary_grade = self._automatic_binary_grade(result)
                 if binary_grade is not None and binary_grade.status == "accepted":
                     return GoalDecision(

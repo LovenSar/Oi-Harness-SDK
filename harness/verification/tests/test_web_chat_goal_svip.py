@@ -2321,6 +2321,53 @@ class GoalWebContractTests(unittest.TestCase):
             self.assertTrue(external_decision.verified)
             self.assertEqual(external_decision.binary_grade.status, "accepted")
 
+    def test_completed_engineer_batch_can_verify_parent_goal(self):
+        with TemporaryDirectory() as tmp:
+            session = _GoalRoutingSession()
+            session.workspace = Path(tmp)
+            bundle = self._bundle(required_evidence=("tool_success",))
+            score = BinaryScore("exists", 1, ("tool_success",))
+            grade = BinaryGrade.from_envelope(
+                bundle.engineer_envelope, (score,), "automated_check")
+            session.store = SimpleNamespace(list_engineer_batches=lambda _sid: [{
+                "batch_id": "batch-complete",
+                "goal_id": "goal-web",
+                "status": "completed",
+                "task_ids": ["task-1"],
+                "children": [{
+                    "child_id": "child-1", "task_id": "task-1",
+                    "status": "completed", "grade": grade.to_dict(),
+                }],
+            }])
+            adapter = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="continue",
+                contract_bundle=bundle)
+            decision = adapter.handle_result(RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=1,
+                tool_calls=(), tool_results=(),
+            ))
+            self.assertEqual(decision.status, "completed")
+            self.assertTrue(decision.verified)
+            self.assertIn("engineer_batch:batch-complete", decision.evidence_refs)
+
+    def test_incomplete_engineer_batch_keeps_parent_in_verification(self):
+        session = _GoalRoutingSession()
+        bundle = self._bundle(required_evidence=("tool_success",))
+        session.store = SimpleNamespace(list_engineer_batches=lambda _sid: [{
+            "batch_id": "batch-incomplete", "goal_id": "goal-web",
+            "status": "recovery_required", "task_ids": ["task-1"],
+            "children": [{"child_id": "child-1", "task_id": "task-1",
+                          "status": "needs_reconciliation"}],
+        }])
+        decision = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="continue",
+            contract_bundle=bundle).handle_result(RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=1,
+                tool_calls=(), tool_results=(),
+            ))
+        self.assertEqual(decision.status, "paused")
+        self.assertEqual(decision.reason, "awaiting_verification")
+
     def test_goal_snapshot_and_runner_result_exclude_tool_output_and_model_self_evaluation(self):
         raw_tool_output = "RAW_TOOL_OUTPUT_SHOULD_NOT_BE_PROJECTED"
         model_self_evaluation = "MODEL_SELF_EVALUATION_SHOULD_NOT_BE_PROJECTED"

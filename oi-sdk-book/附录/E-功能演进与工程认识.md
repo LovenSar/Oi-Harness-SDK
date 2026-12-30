@@ -4275,3 +4275,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　父Goal需要自己的确定性`goal_verifier`才能把工程师证据合并为最终Goal完成。没有该验证器时，继续运行本身不能替代验收。后续两次带Goal verifier的真实计划请求未被顾问接受，未形成可计入的成功样本。
 - **设计决策**　保留父Goal验证门，不把工程师批次的6个Grade直接提升为父Goal完成。下一步应提供与批次证据账本绑定的Goal级验证器装配，并补做真实SVIP复测。
 - **适用边界**　本次只验证父Goal续跑动作和验证门边界，未证明Goal verifier在真实多工程师批次上的完成率，也未改变当前批次状态机。
+
+### 2026-12-30　父Goal自动汇总已完成工程师批次的确定性验证门
+
+定位　`harness/tools/web_chat/goal_bridge.py`中的`_automatic_engineer_batch_verdict`，以及`test_web_chat_goal_svip.py`中的完整与不完整批次回归。
+
+- **原始问题**　完整工程师批次已经在SQLite账本中收敛为`completed`，每个子任务也有`accepted` Binary Grade，但没有显式父Goal验证器时，父Goal仍停在`awaiting_verification`。
+- **最小方案**　复用现有`list_engineer_batches`、子任务终态、Binary Grade和证据引用。仅在没有外部`goal_verifier`且所有相关批次完整、所有子任务完成、所有Grade为`accepted`且证据引用非空时，生成父Goal完成判定。缺批次、恢复态、失败子任务或缺证据仍保持验证暂停。
+- **消融证据**　完整批次与不完整批次新增回归均通过。跨进程SSE真实子进程夹具收到3个事件，序号为`1,2,3`且无重复。Prompt profile定向测试通过，既有真实SVIP批次已记录顾问与工程师的独立版本和模板哈希。
+- **设计决策**　保留显式`goal_verifier`优先级。自动汇总只读取持久化批次证据，不采信模型自述，不改变权限、工具Allowlist或Rubric。真实写入批次仍需独立父Goal验证器，不能把本地离线回归外推为所有写任务自动完成。
+- **适用边界**　本次没有宣称Provider缓存跨模型迁移，也未验证多文件原子回滚。真实SVIP带显式Goal verifier的计划夹具中存在一个文件标记不匹配样本，父Goal按安全门停在`awaiting_verification`，该失败被保留为边界证据。
