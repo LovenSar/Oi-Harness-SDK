@@ -3981,19 +3981,43 @@ class ChatSession:
             goal = self._goal_copy_locked()
             run_id = self.active_run_id
         event_kind = "model_takeover" if action == "takeover" else "model_resume"
-        self.hub.publish(event_kind, generation=generation, owner=owner,
-                         run_id=run_id, goal=goal, session_id=self.session_id)
+        event_publish_error = ""
+        try:
+            self.hub.publish(event_kind, generation=generation, owner=owner,
+                             run_id=run_id, goal=goal, session_id=self.session_id)
+        except Exception as exc:
+            # 控制状态已经更新。事件只负责观测，不能阻断转向或恢复启动。
+            event_publish_error = str(exc)[:200]
+            with self.lock:
+                if self._goal is not None:
+                    execution = self._goal.get("execution")
+                    if not isinstance(execution, dict):
+                        execution = {}
+                        self._goal["execution"] = execution
+                    execution.update(
+                        event_publish_failed=True,
+                        event_kind=event_kind,
+                        event_publish_error=event_publish_error,
+                    )
         if busy:
             if message:
                 steer = self.add_steer(message)
                 if not steer.get("ok"):
                     return self._goal_result(False, error=steer.get("error") or "steer failed",
-                                             error_code="steer_failed")
+                                             error_code="steer_failed",
+                                             event_publish_failed=bool(event_publish_error),
+                                             event_publish_error=event_publish_error)
             self._publish_goal_state()
-            return self._goal_result(True, steered=bool(message))
+            return self._goal_result(
+                True, steered=bool(message),
+                event_publish_failed=bool(event_publish_error),
+                event_publish_error=event_publish_error)
         if action != "resume":
             self._publish_goal_state()
-            return self._goal_result(True, resumed=False)
+            return self._goal_result(
+                True, resumed=False,
+                event_publish_failed=bool(event_publish_error),
+                event_publish_error=event_publish_error)
         try:
             accepted, error = self._start_durable_goal(prompt, resume=True)
         except SkillSelectionError as exc:
@@ -4005,14 +4029,20 @@ class ChatSession:
                     self._goal.update(status="paused", next_action="resume",
                                       reason="resume refused", can_resume=True)
             self._publish_goal_state()
-            return self._goal_result(False, error=error, error_code="start_refused")
+            return self._goal_result(
+                False, error=error, error_code="start_refused",
+                event_publish_failed=bool(event_publish_error),
+                event_publish_error=event_publish_error)
         with self.lock:
             if self._goal is not None:
                 self._goal.update(status="running", phase="resume",
                                   next_action="model_run", can_resume=False,
                                   reason="")
         self._publish_goal_state()
-        return self._goal_result(True, resumed=True, prompt=prompt)
+        return self._goal_result(
+            True, resumed=True, prompt=prompt,
+            event_publish_failed=bool(event_publish_error),
+            event_publish_error=event_publish_error)
 
     def _recover_completed_goal_snapshot(self, owner: str) -> dict[str, Any] | None:
         """Repair a stale Web projection from a completed SQLite Goal snapshot.

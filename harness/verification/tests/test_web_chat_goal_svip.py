@@ -3532,6 +3532,47 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_resume_continues_when_resume_event_publish_fails(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "resume-event-failure",
+                    "objective": "resume safely",
+                    "acceptance": "resume refusal is recorded",
+                    "status": "paused", "phase": "paused",
+                    "next_action": "resume", "generation": 1,
+                    "can_resume": True, "reason": "",
+                }
+                original_publish = session.hub.publish
+
+                def publish(kind, **kwargs):
+                    if kind == "model_resume":
+                        raise RuntimeError("event hub unavailable")
+                    return original_publish(kind, **kwargs)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=publish), \
+                     patch.object(session, "_start_durable_goal",
+                                  return_value=(False, "resume refused")) as start:
+                    result = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "start_refused")
+                self.assertTrue(result["event_publish_failed"])
+                self.assertEqual(result["goal"]["status"], "paused")
+                self.assertEqual(result["goal"]["next_action"], "resume")
+                self.assertTrue(
+                    result["goal"]["execution"]["event_publish_failed"])
+                self.assertEqual(
+                    result["goal"]["execution"]["event_kind"],
+                    "model_resume")
+                start.assert_called_once()
+            finally:
+                session.close()
+
     def test_goal_checkpoint_persists_when_checkpoint_event_publish_fails(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),
