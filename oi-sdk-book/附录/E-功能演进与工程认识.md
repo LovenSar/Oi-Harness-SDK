@@ -3264,3 +3264,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　离线回归覆盖首次接管、确认后同digest第二次事件和handoff id保持不变，Goal测试58项、Web Goal测试137项/63个子测试、`arch_guard` 7/7通过。修复前真实SVIP小窗口夹具连续触发多次`model_started/context_compacted`，修复后同口径运行已能观察到接管状态被固定，仍需继续完善真实进程结束态采集。
 - **设计决策**　选择摘要级熔断而不是按次数盲目重试。相同摘要意味着没有新的可交接事实，继续自动请求只会放大Token和延迟。用户可以在`takeover`状态补充新的上下文或显式恢复。
 - **适用边界**　本次不证明跨Provider缓存迁移、不同摘要的多代接管或真实Astra/Fable切换完成；熔断依赖可验证的摘要哈希，缺失或非法摘要仍按现有fail-closed路径处理。
+
+### 2026-12-30　独立预算与EngineerTaskEnvelope边界审计
+
+定位　`harness/src/oi_core/engineer_envelope.py`、`harness/tools/web_chat/server.py`、`harness/tools/web_chat/subagents.py`、`harness/src/oi_core/storage/engineer_batches.py`
+
+- **原始问题**　独立工程师预算是否必须加入EngineerTaskEnvelope并参与Envelope哈希，还是可以作为Goal批次控制策略单独持久化，容易在后续迭代中混淆。
+- **审计证据**　Envelope当前固定承载目标、授权范围、工具和路径白名单、Binary Rubric、证据要求及Prompt profile身份。批次入口对`per_engineer_limits`逐任务校验，SQLite按任务ID规范化保存，Bridge按Envelope顺序应用子预算，并在启动前检查子预算总和不超过父预算。旧Envelope无需预算字段仍可正常读取。
+- **设计决策**　保留预算与Envelope哈希分离的两层契约。Envelope决定工程师能做什么以及如何验收，Goal批次策略决定本次运行最多消耗多少资源。批次策略不能修改Envelope授权或Rubric，父预算继续作为总上限。
+- **消融与取舍**　A为把预算加入Envelope，需要扩展Advisor计划、所有旧构造和兼容读取，当前没有发现能增加授权安全或正确性的缺口。B为现有批次控制面，独立预算、持久化、父预算拒绝和真实SVIP隔离实验均已通过。保留B，避免重复状态源。
+- **适用边界与未验证范围**　该审计证明预算边界和不可越过父预算的确定性约束，不证明跨Provider缓存迁移，也不把批次预算当作工程师不可修改的业务目标。若未来要求顾问在计划阶段固定预算，应新增独立的预算策略哈希并绑定审批记录，而不是直接改变Envelope语义。
