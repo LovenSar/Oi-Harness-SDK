@@ -3540,6 +3540,12 @@ class ChatSession:
                     )
                 continue
             raw_status = record.get("status")
+            budget_exhausted = raw_status == "budget_exceeded"
+            # Runtime budget exhaustion is a terminal execution failure.  Keep
+            # the storage/receipt contract narrow by normalizing it to the
+            # existing failed engineer status at this control-plane boundary.
+            if raw_status == "budget_exceeded":
+                raw_status = "failed"
             snapshot_statuses[child_id] = (
                 raw_status if isinstance(raw_status, str)
                 and raw_status in ENGINEER_CHILD_STATUSES
@@ -3549,13 +3555,16 @@ class ChatSession:
                 observed_statuses.get(child_id)
                 if isinstance(observed_statuses, Mapping) else None
             )
+            if observed_status == "budget_exceeded":
+                budget_exhausted = True
+                observed_status = "failed"
             if observed_status in {
                     "completed", "failed", "cancelled", "timed_out", "killed",
                     "needs_reconciliation",
             }:
                 snapshot_statuses[child_id] = observed_status
             snapshot_records[child_id] = record
-            if "grade" in record:
+            if "grade" in record and not budget_exhausted:
                 try:
                     bundle = bundles_by_child_id.get(child_id)
                     if bundle is None:

@@ -4515,3 +4515,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　旧批次的临时脚本在Windows `spawn`子进程导入阶段提前退出，不能作为生产启动失败证据。修正夹具后，真实SVIP子进程均能发出启动帧并完成`read_file`工具调用，IPC序号连续，工具证据和终端标记已落盘。预算为1次时，子进程会正常以`budget_exceeded`结束，当前工程师子项状态集合没有把该状态直接当作成功或失败证据，批次会进入失败或待对账。提高预算后已观察到至少一个子项完成并生成BinaryGrade，另一个子项仍可能因模型终态失败，因此本轮不把双工程师批次计为稳定完成。
 - **设计决策**　保留现有fail-closed回执、Prompt profile重校验、工具证据和敏感错误脱敏。真实模型的`budget_exceeded`、模型失败和启动失败必须分开记录，不能通过放宽合同或改写任务绕过。下一步应单独决定是否把预算终态纳入工程师批次状态映射，并用固定预算做重复实验。
 - **适用边界**　跨进程SSE轮询和序号单调性已有真实子进程夹具，3个事件按1、2、3顺序送达。Prompt profile跨进程重校验已有正常、篡改和删除字段回归。真实SVIP双工程师稳定完成率、预算终态映射、强杀恢复和5次重复实验仍未完成，当前证据不能推出并行性能收益。
+
+
+### 2026-12-30　工程师预算终态归一化
+
+定位　`harness/tools/web_chat/server.py`的`_goal_reconcile_engineer_batch`、`harness/verification/tests/test_web_chat_goal_svip.py`的父收尾对账夹具。
+
+- **原始问题**　真实SVIP工程师完成工具调用后可能以`budget_exceeded`结束。该运行状态不是工程师账本允许的标准终态，旧路径会把它误投影为`needs_reconciliation`，导致已有工具证据不能生成合法失败receipt。
+- **最小方案**　在Goal控制面对`raw_status`和`observed_statuses`中的`budget_exceeded`统一归一化为现有`failed`。不扩展`ENGINEER_CHILD_STATUSES`、`EngineerReceipt`或SQLite协议，失败子项不保留BinaryGrade。
+- **消融证据**　新增预算终态回归后，`budget_exceeded`子项收敛为`failed`并带`receipt_hash`，批次收敛为`failed`。Goal SVIP测试`185 passed`、`65`个子测试通过，SSE定向回归`23 passed`，架构检查`7/7`通过。
+- **设计决策**　保留运行事件中的原始`budget_exceeded`，只在持久化对账边界使用既有标准失败状态，避免模型终态污染账本协议，也不把预算耗尽伪装成成功或拒答。
+- **适用边界**　本步没有证明预算增加后真实SVIP双工程师稳定完成，也没有覆盖强杀恢复和多次重复实验。

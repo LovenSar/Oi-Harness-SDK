@@ -7720,6 +7720,9 @@ class GoalWebContractTests(unittest.TestCase):
                     ("batch-auto-failed", "child-failed",
                      bundle.engineer_envelope.task_id,
                      "failed", "failed"),
+                    ("batch-auto-budget", "child-budget",
+                     bundle.engineer_envelope.task_id,
+                     "budget_exceeded", "failed"),
                     ("batch-auto-reconcile", "child-reconcile",
                      bundle.engineer_envelope.task_id,
                      "unknown-status", "recovery_required"),
@@ -7749,9 +7752,11 @@ class GoalWebContractTests(unittest.TestCase):
                         "status": "running",
                     }], expected_status="starting")
                 bridge.snapshot_records = [
-                    {"child_id": child_id, "status": snapshot_status,
-                     "summary": "SUMMARY_SECRET", "tool_output": "TOOL_OUTPUT_SECRET",
-                     "run_id": "CHILD_RUN_SECRET"}
+                    {
+                        "child_id": child_id, "status": snapshot_status,
+                        "summary": "SUMMARY_SECRET", "tool_output": "TOOL_OUTPUT_SECRET",
+                        "run_id": "CHILD_RUN_SECRET",
+                    }
                     for _batch_id, child_id, _task_id, snapshot_status, _expected
                     in cases
                 ]
@@ -7772,6 +7777,7 @@ class GoalWebContractTests(unittest.TestCase):
                 expected = {
                     "batch-auto-complete": ("completed", "completed"),
                     "batch-auto-failed": ("failed", "failed"),
+                    "batch-auto-budget": ("failed", "failed"),
                     "batch-auto-reconcile": ("recovery_required",
                                               "needs_reconciliation"),
                     "batch-auto-foreign": ("running", "running"),
@@ -7782,6 +7788,9 @@ class GoalWebContractTests(unittest.TestCase):
                     batch_status, child_status = expected[batch["batch_id"]]
                     self.assertEqual(batch["status"], batch_status)
                     self.assertEqual(batch["children"][0]["status"], child_status)
+                    if batch["batch_id"] == "batch-auto-budget":
+                        self.assertIn("receipt_hash", batch["children"][0])
+                        self.assertNotIn("grade", batch["children"][0])
                 serialized = json.dumps(batches, ensure_ascii=False)
                 for forbidden in (
                         "SUMMARY_SECRET", "TOOL_OUTPUT_SECRET", "CHILD_RUN_SECRET"):
