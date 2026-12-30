@@ -3988,6 +3988,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　本条只记录失败证据，不通过改写Prompt、拆题或切换模型绕过Provider或预算边界。下一步应先用离线夹具定位handoff停止/恢复的确定性状态转换，再做真实SVIP重复验证。
 - **适用边界**　该样本是单次真实复测，不能推出所有接管都会失败；当前也没有新的生产修复，旧的单次成功证据仍只能作为控制链已具备的事实。
 
+### 2026-12-30　多工具真实压缩触发接管但暴露首拍模型绑定边界
+
+定位　真实夹具`_temp/real-durable-handoff-profile-1726/journal/events.jsonl`和`goal-state.json`。
+
+- **原始问题**　需要一个多轮工具夹具来确认`context_compacted`、接管确认和目标模型请求是否真实发生，且不能把工程师首拍误认为顾问规划。
+- **真实证据**　六个授权文件在同一轮被真实读取，随后连续产生7次`context_compacted`，Goal生成新的`handoff_id`并记录`handoff_confirmed=true`。事件中的模型指标为`gpt-6.3-astra`，目标会话确实使用了Astra profile，但最终因连续工具调用达到`model_tokens`预算而进入`budget_exhausted`。
+- **新增认识**　当前直连Goal夹具只要在Envelope首拍绑定Astra profile，`WebGoalTaskAdapter`就会从第一拍选择目标模型，不能把这条链解释为“DeepSeek顾问先运行、Astra在压缩后接管”。真实多模型切换必须经过AdvisorPlanService产生的顾问→工程师两份独立合同。
+- **设计决策**　不修改生产逻辑来迎合夹具，不把Astra首拍或预算耗尽写成接管成功。下一步沿已有`plan→approve_plan→start`真实路径，固定DeepSeek顾问和Astra工程师，再验证压缩接管。
+- **适用边界**　本样本只证明真实SVIP多工具压缩、handoff持久化和目标profile装配可观察，属于partial证据，不证明顾问到工程师的真实跨模型切换成功率、Provider缓存迁移或长程完成率。
+
 ### 2026-12-30　显式预算确认后的新代次为何仍会写入失败
 
 定位　`harness/src/oi_core/goal_durable.py`的`DurableGoalRunner.run`、`harness/verification/tests/test_goal_durable.py`的新代次回归，以及真实夹具`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`。
