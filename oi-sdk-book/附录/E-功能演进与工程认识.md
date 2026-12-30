@@ -4688,3 +4688,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：恢复前识别“已完成且Receipt完整”的工程师批次。缺少可调用父Goal verifier时，Goal保持`needs_reconciliation`并返回`engineer_batch_verifier_required`，不调用`recover_session`，不启动新代次。
 - 消融证据：新增回归验证有效Receipt无verifier时`recover`被阻断，`_start_durable_goal`和`recover_session`均未调用。无Receipt的原有恢复闭锁回归保持通过。
 - 适用边界：带有可复现父Goal verifier的跨进程自动完成仍需单独接入和真实SVIP验证。
+
+### 2026-12-30　真实SVIP验证Receipt恢复保护
+
+- 复测条件：`real-goal-parallel-fixed-54`在工程师批次终态且Receipt已落盘后强制终止父进程，再用新Session调用`recover`。
+- 结果：恢复返回`engineer_batch_verifier_required`，父Goal保持`needs_reconciliation`，代次仍为1，没有调用模型重启。
+- 结论：有Receipt不等于顾问已经完成最终解释。跨进程恢复会等待父Goal verifier，避免工程师结果越权替代顾问结论。
+- 未验证范围：跨进程传入同一可复现Verifier后的自动完成，以及Verifier完成后的Goal快照原子更新。
