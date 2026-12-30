@@ -4466,6 +4466,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　把真实接入作为独立验收证据，不把一次真实成功推断成长期稳定性或性能收益，也不把它混入契约代码提交。
 - **适用边界**　本次只覆盖单任务三次工具闭环，没有覆盖多工程师并行、上下文80%接管、跨进程崩溃恢复或拒答分类的真实SVIP重复实验。
 
+### 2026-12-30　真实SVIP上下文压缩标定暴露终态边界
+
+定位　`harness/verification/tests/e2e/longhaul_driver.py`的短时标定夹具，证据位于`_temp/longhaul-svip-handoff-20261230-2121/termination.json`和`calibration.json`。
+
+- **原始问题**　离线ContextHandoff测试证明了80%阈值和恢复状态，但真实模型下的压缩、输出截断和终态组合没有证据。
+- **最小方案**　只缩小标定上下文窗口并预灌有限文本，保持SVIP模型和长程驱动器不变，用8秒真实运行观察压缩事件与终态。
+- **消融证据**　真实模型`deepseek-v4.1-flash-1214`产生2次有效压缩，`compaction_effective_ok=True`，工具调用2次且失败0次，SQLite完整性为`ok`。运行最终为`runtime_incomplete`，原因是`output_truncated`，而不是传输或工具失败。原始压缩事件记录了消息数量和丢弃字符数。
+- **设计决策**　把压缩成功与任务终态分开统计，不把“发生过压缩”写成“长程任务完成”。该结果说明下一步应专门验证输出截断后的恢复或继续运行语义。
+- **适用边界**　本次不是长时间稳定性结论，也没有覆盖多工程师并行或模型切换。短时标定的prompt峰值低于红线目标，因此不能据此证明Token效率达到目标。
+
 ### 2026-12-30　跨进程工程师Prompt profile重校验
 
 定位　`harness/tools/web_chat/subagents.py`的子进程payload装配、`harness/tools/web_chat/process_subagent.py`的worker入口和`harness/verification/tests/test_web_chat_subagent_async.py`。
