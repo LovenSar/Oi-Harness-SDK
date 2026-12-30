@@ -4255,3 +4255,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增回归使仅有持久化工具账本、没有内存回调时仍能得到`accepted`和`tool_success`。Web子代理测试`24 passed`，工程师批次与Prompt profile定向测试`33 passed`、24个子测试通过，`arch_guard.py`通过，`git diff --check`通过。
 - **设计决策**　保留内存回调作为实时路径，SQLite账本作为同一回执的补读路径。补读不能制造工具结果，也不能改变Envelope、权限、Prompt profile或Rubric。
 - **适用边界**　本次只覆盖成功工具调用的证据补读，尚未验证真实SVIP复跑后的批次完成率、失败工具对账和跨进程账本延迟。
+
+### 2026-12-30　允许完整回执把工程师批次从恢复态收敛为完成态
+
+定位　`harness/src/oi_core/storage/engineer_batches.py`中的批次状态转移与`test_reconcile_cas_rejects_old_state_and_terminal_is_idempotent`，真实运行目录`_temp/real-plan-batch-1798629831/`。
+
+- **原始问题**　父侧补回SQLite工具证据后，6个工程师都获得`accepted`，但批次仍被`recovery_required`状态永久锁住。账本逻辑只允许恢复态继续保持恢复态，完整回执无法完成批次。
+- **最小方案**　复用现有`_aggregate_engineer_batch_status`和CAS更新。恢复态仍保留未完成、缺证据和缺元数据时的闭锁，只有聚合结果已经是`completed`或`failed`时才允许对应状态转移。没有新增重试循环、账本字段或放宽证据校验。
+- **消融证据**　存储回归`37 passed`、工程师终端标记回归`16 passed`，Web批次与Prompt profile定向测试`33 passed`、24个子测试通过，架构检查通过。真实SVIP复跑中6/6工程师Grade为`accepted`，批次最终为`completed`，每个子任务均有`path_allowlist`、`tool_success`和`verifier:marker_returned_N`证据。
+- **设计决策**　保留恢复态作为安全闸门，允许完整确定性回执完成对账后正常收敛。父Goal仍处于`awaiting_verification`，因为该夹具没有执行后续父Goal验收动作，不能把批次完成外推为Goal完成。
+- **适用边界**　本次验证覆盖同进程批次恢复收敛，尚未覆盖进程重启后的批次恢复、失败子任务重试和写冲突回滚。

@@ -697,7 +697,7 @@ class EngineerBatchStorageTests(unittest.TestCase):
                     self._reconcile_children("completed"),
                     expected_status="recovery_required",
                 )
-                self.assertEqual(preserved["status"], "recovery_required")
+                self.assertEqual(preserved["status"], "completed")
                 self.assertEqual(preserved["children"][0]["status"], "completed")
             finally:
                 store.close()

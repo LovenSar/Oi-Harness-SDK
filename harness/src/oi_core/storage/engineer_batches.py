@@ -22,7 +22,7 @@ ENGINEER_BATCH_TERMINAL_STATUSES = frozenset({"completed", "failed"})
 ENGINEER_BATCH_STATUS_TRANSITIONS = {
     "starting": frozenset({"running", "failed", "recovery_required"}),
     "running": frozenset({"completed", "failed", "recovery_required"}),
-    "recovery_required": frozenset({"recovery_required"}),
+    "recovery_required": frozenset({"recovery_required", "completed", "failed"}),
     "completed": frozenset(),
     "failed": frozenset(),
 }
@@ -848,10 +848,10 @@ class EngineerBatchStorageMixin:
                     raise RuntimeStoreError(
                         "a terminal engineer batch cannot be reconciled with changed children")
                 return self._engineer_batch_row(row)
-            target_status = (
-                current_status if current_status == "recovery_required"
-                else desired_status
-            )
+            target_status = desired_status
+            if (current_status == "recovery_required"
+                    and desired_status not in {"completed", "failed"}):
+                target_status = current_status
             if current_status == "starting" and target_status == "completed":
                 target_status = "running"
             if target_status != current_status:
