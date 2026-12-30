@@ -4660,3 +4660,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：仅对`INCOMPLETE_REASONING`启用显式剩余次数重试，复用同一`RequestAttemptBudget`、任务、Prompt profile和验收标准。`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`及其他安全分类不重试。
 - 消融证据：离线回归验证`max_output_tokens=4096`且`max_attempts=2`时恰好调用两次，重试仍绑定原预算。原有低预算重试和不必要拒答安全路由保持通过。
 - 适用边界：本次只验证规划层重试契约，尚未用真实SVIP重复测量重试后的完成率、Token增量和延迟收益。
+
+### 2026-12-30　预算内规划重试后的真实SVIP闭环复测
+
+- 复测条件：同一DeepSeek SVIP模型、同一顾问和工程师Prompt profile、同一授权双文件夹具，连续5次。
+- 结果：`real-goal-parallel-fixed-47`至`51`全部完成顾问规划、工程师批次、直接验证器和父Goal`completed/verified`，父Goal闭环5/5。
+- 结论：预算内`INCOMPLETE_REASONING`重试改动没有破坏正常闭环。该组未实际触发规划重试，因此不能单独证明重试对规划失败率的提升。
+- 未验证范围：真实触发一次规划不完整后自动重试并最终成功、强杀恢复、跨进程Goal继续执行和长时间任务。
