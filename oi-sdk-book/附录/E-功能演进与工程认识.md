@@ -4406,6 +4406,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　真实结果的对账状态优先于延迟快照，避免把未决证据提升为成功。已有receipt与降级状态合并的极端场景继续由现有绑定校验fail-closed处理，尚未扩展本步范围。
 - **适用边界**　本步未覆盖真实进程强杀下的旧receipt与新needs_reconciliation交错写入，也未做多进程SQLite压力测试。
 
+### 2026-12-30　工程师恢复状态清除旧成功receipt
+
+定位　`harness/src/oi_core/storage/engineer_batches.py`中的`reconcile_engineer_batch`合并逻辑和`harness/verification/tests/test_engineer_batch_storage.py`。
+
+- **原始问题**　一个子项已经保存completed receipt和grade后，新的`needs_reconciliation`、`timed_out`或`killed`状态如果继续携带旧证据，会把成功事实错误绑定到未决子项，甚至触发对账失败重试。
+- **最小方案**　复用已有`_ENGINEER_CHILD_RECOVERY_STATUSES`，在合并更新后、receipt校验前清除`receipt_hash`、`receipt_authority`和`grade`。终态批次不可变规则保持不变。
+- **消融证据**　先写入合法completed receipt和grade，再分别降级到三种恢复状态，旧证据均被清除，状态保持为恢复状态。存储回归`33 passed`、`23`个子测试通过，差异检查通过。
+- **设计决策**　恢复状态优先保护证据真实性，不沿用旧成功结果。没有新增账本或清理循环，继续由后续对账重新产生受验证receipt。
+- **适用边界**　本步未覆盖跨进程同时写入receipt和恢复状态的压力场景，也未单独重复验证恢复状态更新的幂等快照，但现有CAS和终态不可变测试继续生效。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

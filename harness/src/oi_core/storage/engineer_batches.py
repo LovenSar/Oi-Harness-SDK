@@ -840,6 +840,13 @@ class EngineerBatchStorageMixin:
                             rubric_hashes.get(child["child_id"])
                             if rubric_hashes is not None else None),
                     )
+                if merged["status"] in _ENGINEER_CHILD_RECOVERY_STATUSES:
+                    # A recovery state invalidates any receipt and grade from
+                    # the prior terminal observation.  Keeping them would
+                    # bind stale success evidence to an unresolved child.
+                    merged.pop("receipt_hash", None)
+                    merged.pop("receipt_authority", None)
+                    merged.pop("grade", None)
                 _validate_engineer_receipt(
                     merged, batch_id=batch_id, goal_id=str(row["goal_id"] or ""))
                 merged_children.append(merged)

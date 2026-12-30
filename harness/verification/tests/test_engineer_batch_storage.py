@@ -8,6 +8,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
+from oi_core.engineer_envelope import BinaryGrade, BinaryScore, EngineerReceipt
 from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 from oi_core.storage.engineer_batches import _aggregate_engineer_batch_status
 
@@ -787,6 +788,57 @@ class EngineerBatchStorageTests(unittest.TestCase):
                 self.assertEqual(preserved["children"][0]["status"], "completed")
             finally:
                 store.close()
+
+    def test_reconcile_recovery_clears_prior_receipt_and_grade(self):
+        for recovery_status in ("needs_reconciliation", "timed_out", "killed"):
+            with self.subTest(status=recovery_status), TemporaryDirectory() as root:
+                store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+                try:
+                    self._create_session(store)
+                    self._create_two(store)
+                    children = self._children("running", "running")
+                    children[0]["envelope_hash"] = "a" * 64
+                    store.update_engineer_batch(
+                        "web-chat", "batch-2", "running", children=children,
+                        expected_status="starting")
+                    grade = BinaryGrade(
+                        task_id="task-1", goal_id="goal-1", generation=1,
+                        envelope_hash="a" * 64, rubric_hash="b" * 64,
+                        item_scores=(BinaryScore("rubric-1", 1, ()),),
+                        authority="advisor", status="accepted", evidence_refs=(),
+                    )
+                    receipt = EngineerReceipt(
+                        batch_id="batch-2", child_id="child-1", goal_id="goal-1",
+                        generation=1, task_id="task-1", envelope_hash="a" * 64,
+                        status="completed", authority="oi_supervisor", grade=grade,
+                    )
+                    completed = store.reconcile_engineer_batch(
+                        "web-chat", "batch-2", [{
+                            "child_id": "child-1", "status": "completed",
+                            "generation": 1, "grade": grade.to_dict(),
+                            "receipt_hash": receipt.receipt_hash,
+                            "receipt_authority": receipt.authority,
+                        }], expected_status="running",
+                        evidence_allowlist={"child-1": ()},
+                        rubric_hashes={"child-1": "b" * 64},
+                        expected_generations={"child-1": 1},
+                    )
+                    persisted = completed["children"][0]
+                    self.assertIn("receipt_hash", persisted)
+                    self.assertIn("grade", persisted)
+
+                    downgraded = store.reconcile_engineer_batch(
+                        "web-chat", "batch-2", [{
+                            "child_id": "child-1", "status": recovery_status,
+                        }], expected_status="running")
+                    child = downgraded["children"][0]
+                    self.assertEqual(child["status"], recovery_status)
+                    self.assertNotIn("receipt_hash", child)
+                    self.assertNotIn("receipt_authority", child)
+                    self.assertNotIn("grade", child)
+                    self.assertEqual(downgraded["status"], "running")
+                finally:
+                    store.close()
 
     def test_child_task_ids_must_match_batch_task_ids(self):
         with TemporaryDirectory() as root:
