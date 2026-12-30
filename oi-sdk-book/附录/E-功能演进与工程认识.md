@@ -3082,3 +3082,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **A/B证据**　A将请求预算设为1次，Astra成功调用授权工具，但工具后的最终报告没有请求余量，Goal按`budget_exceeded/request_attempts`停止。B使用同一任务、同一Prompt profile和同一授权范围，将请求预算设为2次，真实闭环完成，状态为`completed/done`，2次模型请求、1次工具调用、输入Token2038、输出Token282、总计2320、耗时8.068秒。SQLite保存运行结果、工具结果、检查点和Goal状态，SSE事件包含`model_request`、`model_response`、`tool_call`和`run_finished`。
 - **设计决策**　工具调用后的总结请求计入模型请求预算，`max_attempts=1`不能作为完整工具任务的成功夹具。工程师模型身份从ContextHandoff和Prompt profile中得到，未把顾问完整上下文注入工程师请求。
 - **适用边界与未验证范围**　这证明单工程师、单工具、短任务的真实切换闭环，不代表多工程师并行、长会话压缩后的Astra接管或跨进程Goal恢复已经通过。重复复用已结束Goal目录时曾出现`goal_state_write_failed`，干净目录的首轮闭环通过，重启后恢复仍需单独补测。
+
+### 2026-12-30　真实双工程师并行验证边界
+
+定位　`_temp/real-goal-plan-two-*`、`_temp/real-parallel-goal-*`、`_temp/real-parallel-exec-*`
+
+- **原始问题**　单工程师真实闭环已经通过，但两个工程师是否能由同一顾问计划并行启动、保持各自路径白名单，尚无真实证据。
+- **已有证据**　真实DeepSeek顾问曾生成两个独立Envelope，分别绑定`workspace/a.txt`和`workspace/b.txt`。这证明拆分和授权投影可以进入持久提案。
+- **实验结果**　第一次并行夹具从标准输入启动，Windows`spawn`无法定位主脚本，两个子进程没有执行。第二次改为带`__main__`的文件脚本，但复制已存在的JSON提案后被`proposal is missing or corrupt`拒绝。两次都没有产生可计入的真实并行工具事件。
+- **设计决策**　不为绕过持久化校验而放宽Envelope或提案契约，也不把两个独立串行任务算作并行成功。下一步应在真实顾问重新生成双步骤提案后，使用仓库正式Web入口启动父运行，再由`start_engineer_batch`派发并从`engineer_batches`和工具事件验收。
+- **适用边界**　当前只能确认双Envelope规划证据，不能确认双工程师并行执行、互不阻塞或并行Token预算分配。
