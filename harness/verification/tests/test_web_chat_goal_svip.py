@@ -155,6 +155,13 @@ class _RetryAdvisorFakeModel(_AdvisorFakeModel):
                 error_kind="PROVIDER_CONTENT_FILTER",
                 finish_reason="content_filter",
             )
+        if self.plan_calls == 1 and self.first_kind == "invalid":
+            self.last_messages = list(messages)
+            self.last_context = request_context
+            return ModelResponse(
+                text="{}", input_tokens=10, output_tokens=8,
+                finish_reason="stop",
+            )
         if self.plan_calls == 1 and self.first_kind == "transport":
             self.last_messages = list(messages)
             self.last_context = request_context
@@ -3573,6 +3580,36 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertLessEqual(
                     retry["initial_max_output_tokens"]
                     + retry["retry_max_output_tokens"], 2048)
+            finally:
+                session.close()
+
+    def test_goal_plan_retries_structural_validation_once(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _RetryAdvisorFakeModel("invalid")
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile(),
+            )
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(adapter.plan_calls, 2)
+                self.assertEqual(
+                    result["plan"]["retry"]["reason"],
+                    "ADVISOR_PLAN_INVALID")
+                self.assertEqual(
+                    result["plan"]["retry"]["retry_max_output_tokens"],
+                    1024)
             finally:
                 session.close()
 

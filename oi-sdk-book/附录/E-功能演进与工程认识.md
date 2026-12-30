@@ -3520,3 +3520,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **复测结果**　修正后5次中1次完成并从SSE回放收到5个事件，另4次真实响应被分类为`INCOMPLETE_REASONING`并停止在规划阶段。5次HTTP SSE连接均返回200，服务端Journal仍保留完整事件序列。该结果说明Fable profile绑定和SSE接收链路可用，但Fable在此夹具上的稳定完成率是1/5，不能沿用上一批5/5作为稳定性结论。
 - **设计决策**　保留夹具修正和失败分类，不因模型波动修改生产重试或绕过`INCOMPLETE_REASONING`安全路由。真实不完整推理应进入复核路径，而不是自动换词、拆题或换模型规避。
 - **适用边界**　本批次只修正观测并暴露真实波动，没有产生生产代码变更。SSE事件只在成功回放样本中直接计数，跨进程断线重连仍以既有HTTP回归为证据。Fable稳定性需要后续在固定Provider状态下继续重复测量。
+
+### 2026-12-30　顾问结构化计划校验失败是否值得单次重试
+
+定位　`harness/tools/web_chat/server.py`的Goal规划重试分支、`harness/verification/tests/test_web_chat_goal_svip.py`的顾问替身回归，以及真实Fable批次`_temp/real-svip-fable-goal-20261230-132348/`。
+
+- **原始问题**　真实Fable夹具中DeepSeek顾问5次有4次返回`ADVISOR_PLAN_INVALID`，具体原因是模型文本无法通过严格计划Schema解析。原逻辑只对`INCOMPLETE_REASONING`做一次预算受限重试，结构化格式短暂漂移会直接阻断合法Goal。
+- **最小方案**　复用原有一次重试和2048总输出上限，只把`reason="advisor plan failed validation"`这一种模型计划解析失败纳入重试。宿主契约错误、模型工具调用、Prompt profile错误、模型拒答和Provider过滤仍不重试。
+- **消融证据**　新增替身首轮返回空Schema、第二轮返回合法计划的回归，确认512初始预算下第二次使用1024且总和不超过2048。原有拒答/过滤不重试回归保持通过，完整Goal/SVIP测试`142 passed`、63个子测试通过，`arch_guard.py` 7/7通过，差异检查通过。
+- **设计决策**　只修复可由同一任务、同一模型和同一Prompt profile再次生成的结构化输出格式问题，不把明确拒答、Provider过滤或宿主配置错误包装成可重试失败，也不通过改写任务目的绕过安全路由。
+- **适用边界**　本修复只覆盖Web规划入口的一次结构化解析重试，不是顾问多代次完整输入/输出Token账本，也不保证真实Provider的计划格式一定稳定。真实Fable波动仍需在新夹具下复测。

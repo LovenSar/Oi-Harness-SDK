@@ -2041,7 +2041,13 @@ class ChatSession:
                 and requested_max_output_tokens > 0
                 and requested_max_output_tokens < 2048
                 and not result.accepted
-                and result.classification == "INCOMPLETE_REASONING"
+                and (
+                    result.classification == "INCOMPLETE_REASONING"
+                    or (
+                        result.classification == "ADVISOR_PLAN_INVALID"
+                        and result.reason == "advisor plan failed validation"
+                    )
+                )
         ):
             retry_budget = 2048 - requested_max_output_tokens
             retry_max_output_tokens = min(
@@ -2051,7 +2057,7 @@ class ChatSession:
             )
             plan_retry = {
                 "attempted": True,
-                "reason": "INCOMPLETE_REASONING",
+                "reason": result.classification,
                 "initial_max_output_tokens": requested_max_output_tokens,
                 "retry_max_output_tokens": retry_max_output_tokens,
             }
