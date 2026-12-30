@@ -3500,3 +3500,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **结果**　5/5次使用`deepseek-v4.1-flash-1214`。plan、approve、start均为5/5成功，SSE建立5/5，事件ID严格单调5/5，Goal `completed`且`verified`为5/5。Prompt profile定向测试`5 passed`。未输出或落盘凭据。
 - **设计决策**　继续复用现有Web服务、EventHub、SSE和Prompt profile注册表，不新增第二套服务循环或模型提示词系统。不同模型仍通过各自profile记录`prompt_id`、版本、模型标识和模板哈希，工程师Envelope哈希绑定profile内容。
 - **适用边界**　本批次证明真实SVIP配置下的单服务Web入口与SSE链路，不等于Provider缓存句柄跨模型迁移已实现，也不覆盖真实多进程部署下的网络重连。跨进程事件轮询仍以SQLite轮询和既有双进程回归为边界，未宣称跨文件事务原子性。
+
+### 2026-12-30　真实SVIP Fable工程师Prompt profile五次Goal验证
+
+定位　`_temp/real-svip-fable-goal-20261230-131511/summary.json`与`_temp/run_real_fable_goal.py`，复用现有Web `/api/goal`、顾问规划、工程师接管和确定性BinaryGrade链路。
+
+- **原始问题**　DeepSeek顾问与Astra工程师已有真实五次证据，但第三个内置`model_prompt.fable.privacy_first`档案缺少同口径真实Goal执行证据，不能把三档案契约测试当作三模型运行证据。
+- **验证方法**　固定授权只读任务、`SVIP`配置、DeepSeek顾问和Fable工程师，连续5次运行同一计划、同一工具、同一路径白名单和`max_tokens=8192`预算。每次保存Goal快照、Prompt profile版本与模板哈希、ContextHandoff、工具事件、Token和耗时。
+- **结果**　5/5次真实运行成功，5/5进入`completed/done`，5/5得到`automated_check`且`accepted`的BinaryGrade，5/5只调用授权`read_file`。Goal快照均记录`engineer_model=claude-fable-5-1`、`prompt_id=model_prompt.fable.privacy_first`、版本1和模板哈希，顾问为`deepseek-v4.1-flash-1214`。五次耗时约23.55至44.16秒，拒答分类均为`NONE`。
+- **设计决策**　继续复用同一Prompt profile注册表、Envelope哈希、稀疏ContextHandoff和确定性工具证据评分，不为Fable再造专用循环。跨模型仍使用`sparse_projection`，没有把缓存Token写成KV Cache迁移。
+- **适用边界**　该批次证明Fable档案绑定和真实授权只读闭环，不代表Fable在其他任务上的完成率或拒答率。夹具的独立SSE读取线程在本批次未收集到事件正文，虽然服务端Journal记录了事件序列和`event_count_snapshot`，因此本批次不把浏览器SSE接收计入成功判据；真实SSE证据沿用前一批次。Provider原生缓存句柄仍未验证。
