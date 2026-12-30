@@ -439,13 +439,21 @@ class WebGoalTaskAdapter:
                 self.contract_bundle.engineer_envelope)
         runtime = self.session._runtime(messages, **runtime_kwargs)
         handoff = getattr(self.contract_bundle, "context_handoff", None)
-        if (isinstance(handoff, ContextHandoff)
-                and can_reuse_provider_cache(handoff)
-                and getattr(effective_adapter, "supports_provider_cache_handoff",
-                            False) is True):
-            # Only an explicitly capable adapter receives the opaque handle.
-            # It is never copied into Goal JSON, events, or other projections.
-            runtime._provider_cache_handle = handoff.cache_handle
+        provider_cache_status = ""
+        provider_cache_fallback = ""
+        if isinstance(handoff, ContextHandoff) and handoff.handoff_mode == "provider_cache":
+            capable = getattr(
+                effective_adapter, "supports_provider_cache_handoff", False) is True
+            if can_reuse_provider_cache(handoff) and capable:
+                # Only an explicitly capable adapter receives the opaque handle.
+                # It is never copied into Goal JSON, events, or other projections.
+                runtime._provider_cache_handle = handoff.cache_handle
+                provider_cache_status = "reused"
+            else:
+                # Provider cache is optional. Keep the safe replay path visible
+                # without exposing the opaque handle or cache-read accounting.
+                provider_cache_status = "unavailable"
+                provider_cache_fallback = "replay_prefix"
         subagent_bridge = getattr(self.session, "subagent_bridge", None)
         runtime_budget = getattr(runtime, "request_budget", None)
         if subagent_bridge is not None and runtime_budget is not None:
@@ -468,6 +476,11 @@ class WebGoalTaskAdapter:
                     handoff_projection["engineer_context_digest_chars"]
                 ),
             }
+            if provider_cache_status:
+                runtime._handoff_event_fields.update({
+                    "provider_cache_status": provider_cache_status,
+                    "provider_cache_fallback_mode": provider_cache_fallback,
+                })
         if profile is not None:
             handoff_fields = dict(getattr(runtime, "_handoff_event_fields", {}) or {})
             for legacy_field in ("profile_id", "version", "model_id",

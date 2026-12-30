@@ -1905,6 +1905,62 @@ class GoalWebContractTests(unittest.TestCase):
                 base.intent_slice, base.engineer_envelope, handoff),
         ).build_runtime(engineer_context="{}")
         self.assertEqual(runtime._provider_cache_handle, "opaque-cache-handle")
+        self.assertEqual(runtime._handoff_event_fields["provider_cache_status"], "reused")
+        self.assertEqual(runtime._handoff_event_fields["provider_cache_fallback_mode"], "")
+
+    def test_context_handoff_projects_provider_cache_unavailable_without_handle(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        parent = OpenAIChatAdapter(
+            base_url="https://svip.example/v1",
+            model="deepseek-v4.1-flash-1214",
+            api_key="test-only-placeholder",
+            stream=False,
+        )
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-cache-unavailable",
+            source_provider="svip",
+            source_model_id=parent.model,
+            target_provider="svip",
+            target_model_id=parent.model,
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="e" * 64,
+            handoff_mode="provider_cache",
+            cache_handle="opaque-cache-handle",
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="provider did not expose a reusable handle",
+        )
+
+        class _RecordingSession:
+            session_id = "session"
+            messages = []
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+            adapter = parent
+
+            def _runtime(self, messages, **kwargs):
+                self.runtime_kwargs = kwargs
+                return type("Runtime", (), {"run_id": "run-cache-unavailable"})()
+
+        session = _RecordingSession()
+        runtime = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="engineer prompt",
+            contract_bundle=GoalContractBundle(
+                base.intent_slice, base.engineer_envelope, handoff),
+        ).build_runtime(engineer_context="{}")
+        self.assertFalse(hasattr(runtime, "_provider_cache_handle"))
+        self.assertEqual(
+            runtime._handoff_event_fields["provider_cache_status"], "unavailable")
+        self.assertEqual(
+            runtime._handoff_event_fields["provider_cache_fallback_mode"],
+            "replay_prefix",
+        )
+        self.assertNotIn("cache_handle", json.dumps(runtime._handoff_event_fields))
 
     def test_stop_run_interrupts_active_handoff_adapter(self):
         class _Interruptable(_FakeModel):

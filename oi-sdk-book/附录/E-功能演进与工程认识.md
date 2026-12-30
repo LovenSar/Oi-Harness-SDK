@@ -4335,3 +4335,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　预算篡改、预算缺失、terminal marker提升和SQLite恢复原因落账回归通过。完整相关回归`378 passed`、`2 skipped`、`83`个子测试通过，架构检查`7/7`通过。
 - **设计决策**　恢复只能继承已持久化且与不可变Envelope一致的预算，不能从默认值猜测或自动放宽。校验只覆盖本批次实际选中的工程师任务，不干扰未派发Bundle。
 - **适用边界**　本步验证的是确定性恢复闭锁，尚未覆盖真实进程崩溃恰好发生在预算写入瞬间、多机SQLite和Provider缓存句柄迁移。
+
+### 2026-12-30　Provider缓存接管增加安全可观测状态
+
+定位　`harness/tools/web_chat/goal_bridge.py`中的ContextHandoff运行时装配，以及Web Goal回归中的Provider缓存字段测试。
+
+- **原始问题**　OI已经能在同Provider、同模型、有真实句柄且适配器显式支持时传递opaque cache handle，但生产SVIP适配器没有句柄生成或消费证据。页面只看到handoff模式时，容易把配置能力误解为已发生缓存复用。
+- **最小方案**　复用现有handoff事件字段，增加无凭据的`provider_cache_status`和`provider_cache_fallback_mode`。有效句柄且适配器声明能力时标记`reused`，否则标记`unavailable`并说明`replay_prefix`回退。事件、Goal投影和日志不携带`cache_handle`。
+- **消融证据**　有效能力路径回归确认句柄仍只进入运行时，能力缺失路径确认事件显示`unavailable/replay_prefix`且不含句柄。Web、ContextHandoff、Goal和运行时相关回归共`427 passed`、`2 skipped`、`77`个子测试通过，架构检查`7/7`通过。
+- **设计决策**　保留Provider缓存为能力条件，不为SVIP伪造句柄，不把`cache_read_tokens`写成OI的KV Cache收益。不可复用时明确展示安全回退，避免UI误导。
+- **适用边界**　生产Provider仍没有真实opaque cache handle证据，本步只改善事实可见性，不宣称跨模型缓存迁移或真实缓存折扣已经实现。
