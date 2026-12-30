@@ -3788,3 +3788,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　注入两个错误事件同时失败后，`_run_once`仍完成异常收尾，状态为`exception`，Goal收敛路径继续执行。Web相关276项测试、67个子测试和架构检查7/7通过。
 - **设计决策**　错误状态已经由运行结果确定，观测事件只能补充证据，不能成为第二个异常源。成功和失败收尾都采用同一旁路保护原则。
 - **适用边界**　覆盖错误收尾中的事件发布异常，不改变真实运行异常的分类和状态。若`_goal_run_finished`自身或持久化写入失败，仍由现有恢复与对账机制处理。
+
+### 2026-12-30　预算与对账状态事件失败不得改写Goal终态
+
+定位　`harness/tools/web_chat/server.py` 的`_goal_run_finished`，以及`test_web_chat_goal_svip.py`的状态事件失败回归。
+
+- **原始问题**　Goal已经写入`budget_exceeded`或`needs_reconciliation`后，状态事件发布异常会回到运行外层异常收尾，造成真实终态被改写成`exception`，且Goal状态广播不会继续执行。
+- **最小方案**　只保护预算、对账和租约状态事件的发布，保留Goal状态并继续`goal_state`投影。在Goal执行元数据中记录无敏感信息的`event_publish_failed`。
+- **消融证据**　注入`budget_exceeded`事件发布异常后，Goal仍为`budget_exceeded`，预算阶段和状态广播均保留。Web相关277项测试、67个子测试和架构检查7/7通过。
+- **设计决策**　Goal持久状态优先于旁路事件。事件失败只能降低可观测性，不能触发第二次运行异常或改变预算与对账语义。
+- **适用边界**　覆盖`_goal_run_finished`的终态事件失败。`checkpoint`、`recover`和`approve_plan`等控制动作仍有独立的事件失败边界，后续需分别验证，不能由本条外推。

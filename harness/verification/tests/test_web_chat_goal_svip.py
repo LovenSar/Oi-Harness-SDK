@@ -7181,6 +7181,37 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_run_finished_state_survives_status_event_failure(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                self.assertTrue(session.goal_action({
+                    "action": "start", "objective": "objective",
+                    "acceptance": "acceptance",
+                })["ok"])
+                original_publish = session.hub.publish
+
+                def fail_budget_event(kind, **payload):
+                    if kind == "budget_exceeded":
+                        raise RuntimeError("event ledger unavailable")
+                    return original_publish(kind, **payload)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=fail_budget_event):
+                    session._goal_run_finished(
+                        "budget_exceeded", "run-budget-failed-event", 1,
+                        "max_tokens")
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "budget_exceeded")
+                self.assertTrue(goal["execution"]["event_publish_failed"])
+                self.assertTrue(any(
+                    event["kind"] == "goal_state"
+                    and event["goal"]["status"] == "budget_exceeded"
+                    for event in session.hub.snapshot()))
+            finally:
+                session.close()
+
     def test_close_waits_for_goal_worker_before_closing_journal(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), use_journal=True,

@@ -4478,9 +4478,19 @@ class ChatSession:
                 can_resume=can_resume)
             goal = self._goal_copy_locked()
         if event_kind:
-            self.hub.publish(event_kind, goal=goal, run_id=run_id,
-                             reason=str(reason or normalized)[:200],
-                             session_id=self.session_id)
+            try:
+                self.hub.publish(event_kind, goal=goal, run_id=run_id,
+                                 reason=str(reason or normalized)[:200],
+                                 session_id=self.session_id)
+            except Exception:
+                # Goal state is already persisted.  A status-event failure
+                # must not rewrite budget/reconciliation outcomes as runtime
+                # exceptions in the caller's outer cleanup path.
+                with self.lock:
+                    if self._goal is not None:
+                        execution = self._goal.setdefault("execution", {})
+                        if isinstance(execution, dict):
+                            execution["event_publish_failed"] = True
         self._publish_goal_state()
 
     def _on_delta(self, stream: str, text: str, message_id: str) -> None:
