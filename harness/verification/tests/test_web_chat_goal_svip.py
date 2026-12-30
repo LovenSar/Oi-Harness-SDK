@@ -8546,6 +8546,102 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_start_engineer_batch_queues_only_during_parent_startup_window(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-startup-queue", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (bundle,))
+                bridge = _BatchBridge()
+                bridge.dispatcher = None
+                session.subagent_bridge = bridge
+                session._goal = {
+                    "goal_id": proposal["goal_id"],
+                    "generation": proposal["generation"],
+                    "contract_bound": True,
+                    "status": "starting",
+                }
+                session.busy = True
+                session.active_run_id = "parent-starting"
+                request = {
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                }
+                queued = session.goal_action(request)
+                self.assertTrue(queued["ok"])
+                self.assertTrue(queued["queued"])
+                self.assertEqual(bridge.calls, [])
+                self.assertIsNotNone(session._pending_engineer_batch)
+                duplicate = session.goal_action(request)
+                self.assertTrue(duplicate["ok"])
+                self.assertTrue(duplicate["queued"])
+                self.assertEqual(bridge.calls, [])
+
+                bridge.dispatcher = _BatchDispatcher("parent-starting")
+                dispatched = session.goal_action(session._pending_engineer_batch)
+                self.assertTrue(dispatched["ok"])
+                self.assertIn("batch_id", dispatched)
+                self.assertEqual(len(bridge.calls), 1)
+                session._pending_engineer_batch = None
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_does_not_queue_running_goal_without_dispatcher(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-running-no-queue", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (bundle,))
+                bridge = _BatchBridge()
+                bridge.dispatcher = None
+                session.subagent_bridge = bridge
+                session._goal = {
+                    "goal_id": proposal["goal_id"],
+                    "generation": proposal["generation"],
+                    "contract_bound": True,
+                    "status": "running",
+                }
+                session.busy = True
+                session.active_run_id = "parent-running"
+                rejected = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(rejected["error_code"], "parent_run_required")
+                self.assertIsNone(session._pending_engineer_batch)
+            finally:
+                session.close()
+
+    def test_failed_parent_clears_queued_engineer_batch(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session._goal = {"status": "starting", "execution": {}}
+                session._pending_engineer_batch = {"action": "start_engineer_batch"}
+                session._goal_runner_finished({
+                    "status": "failed", "reason": "parent failed"
+                })
+                self.assertIsNone(session._pending_engineer_batch)
+                event = next(
+                    item for item in reversed(session.hub.snapshot())
+                    if item["kind"] == "engineer_batch_queue_result"
+                )
+                self.assertEqual(event["error_code"], "parent_run_finished")
+            finally:
+                session.close()
+
     def test_start_engineer_batch_rechecks_goal_status_inside_final_dispatch_lock(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

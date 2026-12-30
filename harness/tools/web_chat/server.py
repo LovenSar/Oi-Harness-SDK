@@ -831,6 +831,10 @@ class ChatSession:
         self._mark_restarted_engineer_batches()
         self._goal_controller: GoalController | None = None
         self._goal_adapter: WebGoalTaskAdapter | None = None
+        # A batch submitted immediately after Goal start waits for the parent
+        # adapter to bind its dispatcher. The payload is already contract-
+        # validated and is cleared on dispatch or parent failure.
+        self._pending_engineer_batch: dict[str, Any] | None = None
         # One Goal engineer beat may bind a different adapter. Hooks and
         # cancellation must observe that adapter while the run is live.
         self._active_runtime_adapter: Any | None = None
@@ -2844,6 +2848,39 @@ class ChatSession:
                 return self._goal_error("an active Goal is required", "no_goal")
             if current_goal.get("status") not in ENGINEER_BATCH_PARENT_GOAL_STATUSES:
                 return self._goal_error("Goal is not active", "goal_not_active")
+            if (busy and current_goal.get("status") == "starting"
+                    and dispatcher is None):
+                # _start_durable_goal marks the Goal busy before its worker has
+                # entered WebGoalTaskAdapter.build_runtime. Queue only this
+                # narrow startup window. Running Goals with a missing
+                # dispatcher remain fail-closed as parent_run_required.
+                queued = dict(payload)
+                with self.lock:
+                    if (self._pending_engineer_batch is not None
+                            and self._pending_engineer_batch != queued):
+                        return self._goal_error(
+                            "another engineer batch is already queued",
+                            "batch_already_queued")
+                    self._pending_engineer_batch = queued
+                try:
+                    self.hub.publish(
+                        "engineer_batch_queued",
+                        proposal_id=proposal_id.strip(),
+                        bundle_set_hash=bundle_set.bundle_set_hash,
+                        task_ids=normalized_task_ids,
+                        reason="parent_dispatcher_starting",
+                        session_id=self.session_id,
+                    )
+                except Exception:
+                    pass
+                result = self._goal_result(
+                    True, queued=True, status="queued",
+                    proposal_id=proposal_id.strip(),
+                    bundle_set_hash=bundle_set.bundle_set_hash,
+                    task_ids=normalized_task_ids,
+                    reason="parent_dispatcher_starting",
+                )
+                return result
             if not busy or not active_run_id or dispatcher is None:
                 return self._goal_error("an active parent run is required",
                                         "parent_run_required")
@@ -4146,6 +4183,22 @@ class ChatSession:
         result_phase = str(result.get("phase") or "").strip()
         result_next_action = str(result.get("next_action") or "").strip()
         reason = str(result.get("reason") or status)[:200]
+        pending_batch = None
+        with self.lock:
+            if self._pending_engineer_batch is not None:
+                pending_batch = self._pending_engineer_batch
+                self._pending_engineer_batch = None
+        if pending_batch is not None:
+            try:
+                self.hub.publish(
+                    "engineer_batch_queue_result",
+                    queued=False, ok=False,
+                    error_code="parent_run_finished",
+                    reason="parent Goal ended before dispatcher binding",
+                    session_id=self.session_id,
+                )
+            except Exception:
+                pass
         classification = str(result.get("classification") or "").strip()
         route_action = str(result.get("route_action") or "").strip()
         if not classification and reason in _SAFE_GOAL_CLASSIFICATIONS:

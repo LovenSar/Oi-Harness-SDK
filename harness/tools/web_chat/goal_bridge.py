@@ -458,6 +458,42 @@ class WebGoalTaskAdapter:
         runtime_budget = getattr(runtime, "request_budget", None)
         if subagent_bridge is not None and runtime_budget is not None:
             subagent_bridge.bind(runtime_budget, runtime.run_id)
+            pending_batch = None
+            with self.session.lock:
+                pending_batch = getattr(
+                    self.session, "_pending_engineer_batch", None)
+                if pending_batch is not None:
+                    self.session._pending_engineer_batch = None
+            if isinstance(pending_batch, dict):
+                # The request was contract-validated during the startup window.
+                # Re-enter the same guarded endpoint only after the dispatcher
+                # is bound, so permissions, budgets and parent identity are
+                # checked again against the live run.
+                try:
+                    queued_result = self.session._goal_start_engineer_batch(
+                        pending_batch)
+                except Exception as exc:
+                    queued_result = {
+                        "ok": False,
+                        "error_code": "batch_start_failed",
+                        "error": "queued engineer batch could not start",
+                        "classification": type(exc).__name__,
+                    }
+                try:
+                    self.session.hub.publish(
+                        "engineer_batch_queue_result",
+                        queued=bool(queued_result.get("queued"))
+                        if isinstance(queued_result, dict) else False,
+                        ok=bool(queued_result.get("ok"))
+                        if isinstance(queued_result, dict) else False,
+                        batch_id=(queued_result.get("batch_id")
+                                  if isinstance(queued_result, dict) else None),
+                        error_code=(queued_result.get("error_code")
+                                    if isinstance(queued_result, dict) else None),
+                        session_id=self.session.session_id,
+                    )
+                except Exception:
+                    pass
         if handoff is not None:
             handoff_projection = self.contract_bundle.engineer_projection()["handoff"]
             runtime._handoff_event_fields = {

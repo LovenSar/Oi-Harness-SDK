@@ -4808,3 +4808,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 结果：5/5批次启动4个子代理，20/20工程师Receipt为`completed`，每批事件均记录4个`subagent_started`；总Token分别为6503、6543、6434、6493、6454，墙钟耗时分别为9.39、9.29、7.80、9.92、8.60秒。每个子代理均带有同一Prompt profile版本和独立Envelope哈希，工具证据仅指向自己的授权文件。
 - 口径限定：这5次的实际适配器模型仍是`deepseek-v4.1-flash-1214`，Astra档案用于工程师Envelope和运行前校验，不能把本批次写成DeepSeek顾问到Astra真实backbone切换证据。\n- 结论：显式四Envelope的工程师层并行在这组真实SVIP只读夹具中达到5/5批次、20/20子任务完成。该结果不证明顾问自动拆分稳定，不证明父Goal自动BinaryGrade收敛，不证明真实模型切换，也不覆盖写工具、副作用回滚、强杀恢复或Provider内部缓存迁移。
 
+### 2026-12-31　Goal启动窗口的工程师批次竞态收敛
+
+- 原始问题：`start`已接受后，父Goal线程可能尚未进入`WebGoalTaskAdapter.build_runtime`，此时工程师批次请求观察不到已绑定的dispatcher而返回`parent_run_required`，导致合法请求因时序丢失。
+- 设计决策：只在Goal状态为`starting`、会话仍`busy`且dispatcher尚未绑定的窄窗口暂存已完成合同校验的请求。父运行绑定后复用同一`_goal_start_engineer_batch`入口重新校验Goal、Envelope、权限、预算和父运行标识再派发。运行中Goal缺dispatcher继续闭锁，父运行失败或取消时清空队列，重复请求不重复启动。
+- 消融证据：新增`test_start_engineer_batch_queues_only_during_parent_startup_window`、`test_start_engineer_batch_does_not_queue_running_goal_without_dispatcher`和`test_failed_parent_clears_queued_engineer_batch`，定向3项通过；相关Goal测试197项通过，架构检查通过。
+- 适用边界：这是内存中的启动窗口排队，不承诺进程崩溃后自动恢复未派发请求；跨进程恢复仍须依赖已落盘的Goal/批次合同和现有对账门禁。
