@@ -4355,3 +4355,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　模型实际返回了短拒答式文本，但Provider传输层没有给出`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`标记。OI可以证明收到一致短响应，不能仅凭文本长度或关键词断言拒答机制类别。
 - **设计决策**　不把自然语言关键词猜测升级为安全分类，不把本次样本写成Provider过滤成功。保留现有显式上游分类路径，真实拒答类别暂记为未核定。
 - **适用边界**　本次未触发可观察的Provider `content_filter`，也未证明所有SVIP模型都会返回同样元数据。后续若Provider提供结构化拒答字段，应优先接入原始字段并保留传输证据。
+
+### 2026-12-30　双工程师独立预算并行真实SVIP复测
+
+定位　`_temp/real-parallel-budget-contract-1798632306/`至`_temp/real-parallel-budget-contract-1798632351/`及聚合摘要`_temp/real-parallel-budget-contract-summary.json`。
+
+- **实验条件**　固定同一DeepSeek SVIP模型、同一Astra工程师Prompt profile版本2、两个独立IntentSlice、两个不同文件路径白名单、`read_file`工具、每个工程师`max_model_tokens=2048`和`max_attempts=2`。两个子任务在同一父运行中并行启动。
+- **真实证据**　五次批次共10个工程师运行全部`completed`，每个子任务均执行1次工具调用。A任务Token为1654、1656、1648、1668、1659，B任务每次为1622。批次耗时分别为8.14、8.23、7.71、7.71和9.36秒。A、B的Envelope哈希在五次中保持固定，Prompt profile版本和模板哈希一致。
+- **新增认识**　当前固定只读夹具下，多工程师并行、独立预算和路径隔离可以在真实SVIP上稳定重放。B任务Token完全一致，A任务有轻微波动，说明并行时仍应按子任务分别统计预算，不能只看批次总Token。
+- **设计决策**　保留每个Envelope独立预算和路径Allowlist，父批次只负责调度和汇总，不把一个工程师的成功证据扩展给另一个任务。
+- **适用边界**　本次未覆盖写工具冲突、一个子任务失败时的批次恢复、跨进程强杀和长会话压缩。结果只适用于当前两个只读文件和模型组合，不能外推为所有并行任务稳定率。
