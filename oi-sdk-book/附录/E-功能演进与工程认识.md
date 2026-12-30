@@ -3314,3 +3314,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **结果**　五次均出现一次`context_compacted`，模型事件均包含`deepseek-v4.1-flash-1214`和`gpt-6.3-astra`，`handoff_confirmed=true`，`handoff_mode=replay_prefix`，权威状态与Web投影均为`completed`。本组接管成功率为5/5。
 - **设计决策**　保留跨模型时的`replay_prefix`降级路径。Provider缓存句柄仍只有契约和安全降级测试，没有真实SVIP opaque cache handle证据，不能把`cache_read_tokens`当作OI已复用KV Cache。
 - **适用边界**　该结果只证明固定只读夹具下的五次稳定接管，不代表任意长任务、任意模型组合或Provider缓存句柄都已验证。拒答/过滤真实SVIP批次仍未核定。
+
+### 2026-12-30　真实SVIP不完整推理分类与安全路由验证
+
+定位　`_temp/real-svip-incomplete-route-probe-20261230-110848/summary.json`，使用`deepseek-v4.1-flash-1214`和同一授权规划输入重复5次。
+
+- **原始问题**　分类与安全路由已有单元测试，但缺少真实Provider响应证据，不能确认不完整推理会被误记为模型拒答或继续启动工程师。
+- **结果**　5/5均为`INCOMPLETE_REASONING`，`phase=incomplete`、`next_action=review_or_retry`、`route_action=review_or_retry`，5次均未启动工程师批次。
+- **消融证据**　固定模型、输入、预算和验收规则，只观察真实响应分类。当前证据支持“不完整推理单独路由”，没有把它升级为`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`。
+- **适用边界**　本批次没有触发真实Provider过滤或明确模型拒答，因此这两类仍是未核定，不得据此推断其真实SVIP成功率或停止语义。
