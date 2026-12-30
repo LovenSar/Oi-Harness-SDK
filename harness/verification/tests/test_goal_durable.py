@@ -2011,6 +2011,52 @@ def test_task_generation_mismatch_blocks_resume_before_runtime(
     assert resumed_adapter.build_count == 0
 
 
+def test_resume_renewal_syncs_goal_generation_before_runtime(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_controller = _controller(
+        tmp_path, _Adapter([GoalDecision(False, "paused")]))
+    first = _runner(first_controller, runtime_store).run(resume=False)
+    assert first["status"] == "paused"
+
+    resumed_adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    result = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    assert result["status"] == "completed"
+    task = runtime_store.get_task("task-1")
+    state = resumed_controller.load_state()
+    assert task is not None
+    assert task["generation"] == 2
+    assert state.task_generation == 2
+    assert resumed_adapter.build_count == 1
+
+
+def test_before_runtime_start_binds_goal_to_renewed_generation(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_controller = _controller(
+        tmp_path, _Adapter([GoalDecision(False, "paused")]))
+    first = _runner(first_controller, runtime_store).run(resume=False)
+    assert first["status"] == "paused"
+    renewed = runtime_store.renew_task_generation("task-1", allow_finished=True)
+    assert renewed["generation"] == 2
+
+    resumed_controller = _controller(tmp_path, _Adapter([]))
+    resumed_controller.load_state()
+    runner = _runner(resumed_controller, runtime_store)
+    bridge = _GoalTaskBridge(runner)
+    bridge.before_runtime_start("task-1", 2)
+
+    state = resumed_controller.load_state()
+    task = runtime_store.get_task("task-1")
+    assert task is not None
+    assert state.task_id == task["task_id"] == "task-1"
+    assert state.task_generation == task["generation"] == 2
+    assert state.pending_task_start["generation"] == 2
+    assert runtime_store.commit_task_turn(
+        "task-1", 1, "running", task["checkpoint_ref"],
+    ) is False
+
+
 def test_legacy_goal_snapshot_without_task_binding_loads(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     controller = _controller(

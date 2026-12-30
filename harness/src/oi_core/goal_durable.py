@@ -365,6 +365,12 @@ class _GoalTaskBridge(TaskAdapter):
         checkpoint_ref = task.get("checkpoint_ref", "")
         if not isinstance(checkpoint_ref, str):
             raise RuntimeError("pending task start checkpoint is invalid")
+        # TaskDriver may renew the SQLite generation immediately before this
+        # hook. Bind the Goal snapshot to that authoritative generation before
+        # the pending-start write so both records advance in one state write.
+        self.runner._sync_task_binding({
+            "task_id": task_id, "generation": generation,
+        })
         self.runner._prepare_pending_task_start(
             task_id, generation, checkpoint_ref, _PENDING_TASK_START_REASON,
         )
