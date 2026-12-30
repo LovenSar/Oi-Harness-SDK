@@ -1759,6 +1759,37 @@ class SessionTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_exception_run_still_converges_when_error_events_fail(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                class _FailingRuntime:
+                    run_id = "run-error-events"
+                    request_budget = None
+
+                    def run(self):
+                        raise RuntimeError("model runtime failed")
+
+                original_publish = session.hub.publish
+
+                def fail_error_events(kind, **payload):
+                    if kind in {"log", "run_finished"}:
+                        raise RuntimeError("event ledger unavailable")
+                    return original_publish(kind, **payload)
+
+                with patch.object(session, "_runtime",
+                                  return_value=_FailingRuntime()), \
+                        patch.object(session.hub, "publish",
+                                     side_effect=fail_error_events):
+                    session._run_once("hello")
+                self.assertEqual(session.status, "exception")
+                self.assertEqual(session.last_run["status"], "exception")
+                self.assertTrue(session.last_run["error_event_publish_failed"])
+                self.assertTrue(session.last_run["event_publish_failed"])
+            finally:
+                session.close()
+
     def test_snapshot_exposes_secret_free_advisor_and_engineer_profiles(self):
         with _temp_dir() as tmp:
             advisor = PromptProfile(

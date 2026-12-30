@@ -5348,13 +5348,19 @@ class ChatSession:
                 "input_tokens": None, "output_tokens": None,
                 "finished_at": time.time(),
             }
-            self.hub.publish("log", level="error",
-                             message=f"{type(exc).__name__}: {exc}",
-                             run_id=run_id)
-            self.hub.publish("run_finished", run_id=run_id, status="exception",
-                             error=str(exc)[:500],
-                             seconds=seconds,
-                             traceback=traceback.format_exc()[:4000])
+            try:
+                self.hub.publish("log", level="error",
+                                 message=f"{type(exc).__name__}: {exc}",
+                                 run_id=run_id)
+            except Exception:
+                self.last_run["error_event_publish_failed"] = True
+            try:
+                self.hub.publish("run_finished", run_id=run_id, status="exception",
+                                 error=str(exc)[:500],
+                                 seconds=seconds,
+                                 traceback=traceback.format_exc()[:4000])
+            except Exception:
+                self.last_run["event_publish_failed"] = True
             self._goal_run_finished("exception", run_id, reason=str(exc))
         finally:
             try:
