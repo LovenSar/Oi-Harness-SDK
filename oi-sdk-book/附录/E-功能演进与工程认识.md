@@ -4610,3 +4610,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　新增无验证器、验证器返回未绑定证据、Grade task_id篡改和正常绑定四组回归。Goal SVIP测试`188 passed`、`65`个子测试通过，架构检查`7/7`通过。投影不包含原始工具输出或全局Goal文本。
 - **设计决策**　不再使用工程师AggregateGrade作为默认父Goal完成依据。验证器校验Goal、task、generation、Envelope和Rubric哈希绑定，并复用现有严格证据集合，避免顾问全局解释权被阶段工程师越权替代。
 - **适用边界**　本步只建立确定性父Goal验证器契约，尚未装配真实业务Goal verifier，也未宣称真实SVIP父Goal自动完成率提升。
+
+### 2026-12-30　真实SVIP父Goal验证器闭环
+
+定位　真实夹具`_temp/real_goal_parallel_verifier_direct26.py`及运行目录`_temp/real-goal-parallel-fixed-26/`。
+
+- **原始问题**　显式`engineer_batch_verifier`已经通过离线绑定回归，但真实父Goal运行可能在批次完成前结束，或被夹具过早关闭，尚未证明验证器实际消费真实工程师账本。
+- **最小复验**　固定DeepSeek SVIP模型、顾问和工程师Prompt profile、两个授权文件、`read_file`工具及路径级Rubric。等待父运行自然结束后，直接调用同一会话的父Goal verifier安全投影，再等待Goal状态落盘。
+- **消融证据**　真实批次子项为`completed`且Grade均为`accepted`。直接调用返回`verified=true`，证据为`engineer_batch:<batch_id>`、`tool_output_sha256:a.txt`、`tool_output_sha256:b.txt`和`tool_success`。等待父运行自然收敛后，`goal-state.json`为`status=completed`、`reason=verified`，Goal证据同时包含两个路径级输出摘要和工具成功证据。模型为`deepseek-v4.1-flash-1214`，父运行总Token为3183，耗时约6.821秒，原始SQLite事件和回执保留在上述目录。
+- **新增认识**　父Goal verifier已经从真实SVIP工程师回执完成一次端到端闭环，且父Goal结论依赖绑定后的批次证据集合。之前的取消样本来自夹具在父运行未收敛时立即关闭，不能与本次自然收敛样本混合统计。
+- **设计决策**　保留显式验证器和关闭等待边界，不把一次成功外推为稳定率，也不把父运行自己的局部工具Grade当成批次验证器证据。
+- **适用边界**　本次是一次真实双文件闭环，尚未完成多次稳定率、强杀恢复、跨进程Goal恢复和写工具冲突验证。
