@@ -4476,6 +4476,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　把压缩成功与任务终态分开统计，不把“发生过压缩”写成“长程任务完成”。该结果说明下一步应专门验证输出截断后的恢复或继续运行语义。
 - **适用边界**　本次不是长时间稳定性结论，也没有覆盖多工程师并行或模型切换。短时标定的prompt峰值低于红线目标，且出现输出截断和一次工具失败，因此不能据此证明Token效率或长程完成率达到目标。
 
+### 2026-12-30　真实SVIP顾问计划生成双IntentSlice
+
+定位　真实Web `ChatSession.goal_action(plan)`、内置`model_prompt.deepseek.structured` profile，以及证据目录`_temp/real-goal-parallel-20261230-2126/`。
+
+- **原始问题**　离线测试已经证明顾问合同和工程师投影可解析，但没有证据说明真实DeepSeek顾问会产生可持久化、可并行的多个工程师闭环。
+- **最小方案**　使用内置DeepSeek顾问profile，给出两个互不依赖的授权文件读取任务，使用同一模型的独立`goal_engineer` profile作为工程师占位，只调用现有Goal plan接口。
+- **消融证据**　真实响应被接受并持久化为2个Bundle。每个Bundle拥有独立`task_id`、`IntentSlice`、单文件`path_allowlist`、`read_file`工具白名单、Binary Rubric、证据要求和`sparse_projection` handoff。顾问输入Token为935，输出Token为1334，耗时约8.283秒。两个handoff均没有伪造provider cache handle。
+- **设计决策**　先验证顾问能否把大目标拆成两个可验收小闭环，再验证工程师批次执行。启动时如果传入总Goal文本而不是第一个IntentSlice的合同，系统正确拒绝`goal contract bundle objective or acceptance mismatch`，没有放宽绑定。
+- **适用边界**　本次只证明真实顾问计划和持久化，不证明两个工程师已真实并行完成。后续批次夹具曾因临时Python脚本缺少`multiprocessing spawn`主入口保护而重复执行，已归因于夹具问题，不能作为生产并行失败证据。
+
 ### 2026-12-30　跨进程工程师Prompt profile重校验
 
 定位　`harness/tools/web_chat/subagents.py`的子进程payload装配、`harness/tools/web_chat/process_subagent.py`的worker入口和`harness/verification/tests/test_web_chat_subagent_async.py`。
