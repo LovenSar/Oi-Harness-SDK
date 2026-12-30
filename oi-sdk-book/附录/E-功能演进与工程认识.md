@@ -4018,6 +4018,15 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　保留当前安全路由和人工审批门，统计时分开记录`plan_incomplete`、`verification`和`completed`，不把部分成功平均成完成率。
 - **适用边界**　该批次只覆盖一个只读文件任务，未覆盖复杂多步计划、真实压缩后的顾问接管、写工具副作用、Provider缓存迁移或长时间并发恢复。
 
+### 2026-12-30　多文件Advisor计划为何没有自动形成长程压缩
+
+定位　真实运行目录`_temp/real-plan-compaction-1750/`及其Goal Journal。
+
+- **真实证据**　顾问使用DeepSeek profile成功生成并审批了6个工程师bundle，但当前`start`动作只启动第一个bundle。该工程师一次工具调用后完成，Journal只有2个模型回合、1个工具完成事件和0个`context_compacted`事件，Goal为`completed/done`。
+- **新增认识**　“顾问拆成多个小闭环”与“多个工程师批次并行执行”是不同控制动作。单个`start`不会自动消费整个bundle集合，也不能据此证明长程压缩、并行调度或批次合并已经工作。
+- **设计决策**　不把6个计划bundle的生成写成6个已执行任务，不修改计划语义来迎合夹具。下一步必须调用已有`start_engineer_batch`，记录每个child的启动、工具回执、终态聚合和父Goal证据。
+- **适用边界**　本次只证明真实Advisor能生成多bundle计划和单bundle执行，不证明并行工程师、跨子任务上下文隔离、批次恢复或长程Goal完成率。
+
 ### 2026-12-30　显式预算确认后的新代次为何仍会写入失败
 
 定位　`harness/src/oi_core/goal_durable.py`的`DurableGoalRunner.run`、`harness/verification/tests/test_goal_durable.py`的新代次回归，以及真实夹具`_temp/real-svip-goal-force-kill-v8-20261230-165821/summary.json`。
