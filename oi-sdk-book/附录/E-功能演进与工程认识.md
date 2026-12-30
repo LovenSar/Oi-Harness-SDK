@@ -3918,3 +3918,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　页面夹具同时注入四类终态，定向测试通过。事件列表分别出现`refusal recorded`、`provider filter recorded`、`incomplete reasoning recorded`和`action required`，状态仍保持停止或需要人工处理。
 - **设计决策**　分类语义由后端决定，前端只负责可见性投影，避免前端自行推断安全边界。
 - **适用边界**　只验证页面事件文本和状态栏，不替代真实Provider返回分类，也不改变拒答分支的安全路由。
+
+### 2026-12-30　同revision Goal快照冲突修复
+
+定位　`harness/src/oi_core/goal_durable.py`的`_load_state_with_snapshot`及`harness/verification/tests/test_goal_durable.py`的崩溃恢复夹具。
+
+- **原始问题**　SQLite中的Goal快照与`goal.json`通常按revision判断新旧。若两者revision相同但内容分叉，旧逻辑不会把SQLite快照视为更新值，恢复可能继续使用被篡改或半写入的投影。
+- **最小方案**　复用已有SQLite事务快照作为权威源，仅增加同revision内容比较。内容不一致时恢复快照并重写`goal.json`，不新增第二套账本、不重新执行模型。
+- **消融证据**　先完成一次Goal并写入同revision SQLite快照，再篡改`goal.json`状态为`paused`。新增夹具恢复为`completed`，工程师运行时构造次数为0，投影被修复；原有损坏JSON恢复测试同步通过。
+- **设计决策**　这解决的是逻辑恢复一致性，不宣称Goal JSON与SQLite具备物理跨文件事务。跨文件系统、断电瞬间和外部副作用仍由现有pending intent与对账门处理。
+- **适用边界**　本轮只覆盖同机SQLite与JSON投影的同revision分叉，不覆盖Provider缓存、真实SVIP网络中断或多机文件系统语义。

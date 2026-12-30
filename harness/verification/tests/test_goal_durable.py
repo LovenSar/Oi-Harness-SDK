@@ -2492,6 +2492,34 @@ def test_goal_snapshot_repairs_corrupt_json_after_task_commit_crash(
     assert repaired["status"] == "completed"
 
 
+def test_goal_snapshot_repairs_same_revision_divergent_json_without_rerun(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """A same-revision sidecar conflict uses the SQLite snapshot authority."""
+    adapter = _Adapter([GoalDecision(True, "completed", verified=True)])
+    controller = _controller(tmp_path, adapter)
+    controller.load_state()
+    controller._write_state()
+    result = _runner(controller, runtime_store).run(resume=False)
+    assert result["status"] == "completed"
+
+    goal_path = tmp_path / "goal.json"
+    projection = json.loads(goal_path.read_text(encoding="utf-8"))
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "completed", projection["checkpoint_ref"], projection
+    )
+    projection["status"] = "paused"
+    goal_path.write_text(json.dumps(projection), encoding="utf-8")
+
+    resumed_adapter = _Adapter([])
+    resumed_controller = _controller(tmp_path, resumed_adapter)
+    resumed = _runner(resumed_controller, runtime_store).run(resume=True)
+
+    assert resumed["status"] == "completed"
+    assert resumed_adapter.build_count == 0
+    repaired = json.loads(goal_path.read_text(encoding="utf-8"))
+    assert repaired["status"] == "completed"
+
+
 def test_hard_process_exit_before_task_commit_uses_one_safe_retry(
         tmp_path: Path):
     """An intent without a committed task is retried conditionally once."""

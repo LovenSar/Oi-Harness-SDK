@@ -1698,11 +1698,24 @@ class DurableGoalRunner:
         snapshot_state = GoalState.from_dict(snapshot["state"])
         if snapshot_state.goal_id != self.controller.spec.goal_id:
             raise ValueError("goal snapshot does not match controller spec")
-        if (disk_state is None
-                or snapshot_state.revision > disk_state.revision):
+        snapshot_is_newer = (
+            disk_state is None
+            or snapshot_state.revision > disk_state.revision
+        )
+        snapshot_conflicts_at_revision = (
+            disk_state is not None
+            and snapshot_state.revision == disk_state.revision
+            and snapshot_state.to_dict() != disk_state.to_dict()
+            # A pending intent is the recovery contract for an interrupted
+            # cross-store commit. Keep it so the existing reconciliation gate
+            # can validate the task status and Binary Grade before applying it.
+            and disk_state.pending_task_start is None
+            and disk_state.pending_task_commit is None
+        )
+        if snapshot_is_newer or snapshot_conflicts_at_revision:
             self.controller._state = snapshot_state
-            # Repair the sidecar projection. A later transactional commit will
-            # advance the SQLite snapshot revision again.
+            # SQLite is the transactionally paired authority. Repair both a
+            # stale projection and a same-revision divergent projection.
             self.controller._replace_state_projection()
 
     def run(self, max_beats: int | None = None, *,
