@@ -3161,3 +3161,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验结果**　在全新工作区构造完整Receipt后，真实SVIP恢复入口返回`recover_ok=true`，Goal generation从1递增到2，状态进入新代次运行入口。
 - **证据边界**　SQLite事件证明新代次在`build_runtime`阶段触发`task_driver_error`并返回`adapter_error`，没有形成有效模型请求。因此本次证明了Receipt恢复门和代次递增，不能证明新代次模型执行成功。
 - **下一步**　补齐真实Goal实验的TaskAdapter装配，使新代次能够真正发送DeepSeek请求，再测恢复后的模型请求、耗时和终态。
+
+### 2026-12-30　修正真实恢复夹具并完成DeepSeek新代次请求
+
+定位　`_temp/real-svip-recovery-new-generation-20261230-091543/summary.json` 和 `workspace/journal/runtime.db`
+
+- **原始问题**　上一轮全新工作区恢复已递增generation，但实验夹具显式注入适配器后把活动提供商识别为`default`，与ContextHandoff声明的`svip`不一致，安全边界在`build_runtime`阶段拒绝，未形成模型请求。该失败是夹具装配错误，不是放宽提供商校验的理由。
+- **最小修正**　实验改为从`SVIP_BASE_URL`、`SVIP_API_KEY`和`SVIP_MODEL_NAME`装配会话，并为当前DeepSeek backbone注册仅用于实验的`goal_engineer` Prompt profile，使profile模型、handoff目标模型和实际运行适配器一致。生产代码未改动。
+- **真实结果**　权威Receipt恢复通过，Goal generation从1递增到2。新代次产生真实`run_finished`事件，状态为`completed`，耗时16.37秒，输入Token 2410，输出Token 319，总Token 2729，`usage_complete=true`。Goal终态为`completed`，checkpoint为`3`，证据为`tool_success`。
+- **消融结论**　A为显式适配器夹具，因provider绑定不一致在模型请求前失败。B为环境驱动SVIP装配，真实请求完成。保留生产的provider一致性校验，舍弃错误夹具的显式适配器注入。
+- **适用边界与未验证范围**　本次只证明单工程师、单只读工具、单次恢复在DeepSeek SVIP上的真实新代次闭环，不代表Astra或Fable模型接管、长上下文80%切换、多工程师恢复和跨进程恢复已经通过。实验Prompt profile是临时注册的DeepSeek工程师档案，未作为内置profile提交。
