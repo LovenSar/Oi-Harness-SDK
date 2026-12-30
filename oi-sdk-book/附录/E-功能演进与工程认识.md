@@ -3451,3 +3451,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **复核事实**　Goal运行时会把Goal预算与任务预算取较小值建立`RequestAttemptBudget`。工程师子任务通过nested reservation预留父级剩余额度，完成后结算Token并回冲父账本。Web批次入口校验每个工程师的独立预算和总和，运行时再次由`SubtaskKernel`做最终准入。
 - **定向证据**　Goal Durable与Advisor预算组合`23 passed`，工程师预算回归`9 passed`，Web Goal预算回归`8 passed, 2 subtests`，SubtaskKernel与异步子代理预算回归`8 passed`。
 - **当前边界**　`AdvisorPlanService.plan()`目前只发起一次顾问请求，使用单次`max_output_tokens`，没有独立的多次顾问请求累计账本。本轮不新增第二套预算系统，也不把单次请求上限描述成顾问长程累计预算。若未来允许顾问自动重试或多代次规划，应把同一`RequestAttemptBudget`从Goal控制面注入，而不是在AdvisorService内部另造计费状态。
+
+
+### 2026-12-30　顾问自动重试的累计输出上限收紧
+
+定位　`harness/tools/web_chat/server.py`的Goal规划重试分支和`harness/verification/tests/test_web_chat_goal_svip.py`。
+
+- **原始问题**　顾问首次规划不完整时允许一次自动重试。原逻辑对初始1024Token请求再次申请2048Token，两个请求的输出上限累计达到3072，超过当前规划重试的预算意图。
+- **最小方案**　复用原有一次重试和增长策略，只把重试上限限制为`2048 - 初始上限`，不新增预算状态或模型循环。512Token仍按原逻辑重试1024Token，初始1024Token时重试仍为1024Token，初始2048Token不进入重试。
+- **A/B证据**　新增初始1024Token边界回归，确认两次上限之和不超过2048。规划重试与拒答边界定向测试19项通过、4个子测试通过，完整Goal测试141项通过、63个子测试通过，`arch_guard.py`通过7/7。
+- **适用边界**　该修复约束的是顾问规划请求的输出上限累计值，不等于Provider真实输入Token和缓存Token已经纳入同一账本。顾问多代次规划若要继续自动重试，仍应把Goal级`RequestAttemptBudget`作为唯一累计账本。

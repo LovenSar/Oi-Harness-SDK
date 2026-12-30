@@ -2043,10 +2043,11 @@ class ChatSession:
                 and not result.accepted
                 and result.classification == "INCOMPLETE_REASONING"
         ):
+            retry_budget = 2048 - requested_max_output_tokens
             retry_max_output_tokens = min(
                 max(requested_max_output_tokens * 2,
                     requested_max_output_tokens + 1),
-                2048,
+                retry_budget,
             )
             plan_retry = {
                 "attempted": True,
