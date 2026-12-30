@@ -3044,3 +3044,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　快照提供`advisor_profile`、`engineer_profile`、`advisor_model`和`engineer_model`。Prompt profile仅序列化`prompt_id`、版本、模型标识、任务类型和模板哈希；缺失值为`null`或空字符串。工程师模型优先取工程师profile，缺少profile时才回退到Goal handoff的目标模型。页面只读显示“顾问”和“工程师”，不会让前端改变控制面绑定。
 - **A/B证据**　A为旧快照，只有`model`字段，页面无法识别角色。B为当前快照，新增会话测试验证四个字段与profile版本，页面脚本测试验证状态栏同时显示顾问模型/profile和工程师模型/profile。两项定向测试通过，`git diff --check`通过。
 - **适用边界与未验证范围**　这是控制面状态的可观测投影，不代表前端可以切换顾问或工程师，也不证明Provider内部缓存、远程执行或模型能力已经可用。没有Goal契约时工程师字段保持空值，后续真实SVIP接管仍需以Journal事件和运行证据为准。
+
+### 2026-12-30　工程师Prompt profile补齐适用样本与运行配置引用
+
+- **原始问题**　PromptProfile已经记录提示词标识、版本、模型、任务类型和模板哈希，但工程师Envelope无法从profile身份判断适用样本集合或运行配置引用，真实运行后的Prompt装配证据仍不完整。
+- **原有认识**　只要绑定prompt_id和	emplate_sha256，就能复算模板身份。
+- **新增认识**　模板身份能证明“用了哪个模板”，不能说明“用于哪类样本”以及“由哪份无密钥运行配置装配”。这两个字段属于Prompt profile元数据，不应写入完整Prompt正文或凭据。
+- **复用与位置取舍**　复用PromptProfile值对象、PromptProfileRegistry和EngineerTaskEnvelope现有哈希链。新增可选pplicable_samples与untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope canonical哈希并由注册表逐字段校验。
+- **设计决策**　内置顾问和工程师profile生成稳定的默认样本标签与配置引用。字段保持secret-free，工程师仍只能读取Envelope中的不可变profile身份，不能修改顾问侧选择。
+- **消融证据**　新增profile元数据往返、乱序样本拒绝、Envelope/注册表扩展字段校验回归，定向测试40 passed、Prompt profile子代理回归5 passed，rch_guard.py为7/7，git diff --check通过。删除扩展字段时旧profile仍保持兼容，但无法满足新的可追溯性要求。
+- **适用边界**　本步只证明profile元数据契约和不可变记录，不证明模型自动选择最优profile、Provider缓存迁移或真实SVIP多模型性能收益。运行配置引用仍是无密钥标识，不代表配置内容已持久化。

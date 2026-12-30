@@ -69,6 +69,22 @@ class PromptProfileTests(unittest.TestCase):
                 with self.assertRaises(ProtocolError):
                     self.make_profile(template_sha256=template_sha256)
 
+    def test_prompt_profile_records_applicability_and_runtime_reference(self):
+        profile = self.make_profile(
+            applicable_samples=("goal-engineer-basic", "goal-engineer-recovery"),
+            runtime_config_ref="svip.engineer.v1",
+        )
+        saved = profile.to_dict()
+        self.assertEqual(saved["applicable_samples"], [
+            "goal-engineer-basic", "goal-engineer-recovery"
+        ])
+        self.assertEqual(saved["runtime_config_ref"], "svip.engineer.v1")
+        self.assertEqual(PromptProfile.from_dict(saved), profile)
+
+    def test_prompt_profile_rejects_unsorted_applicable_samples(self):
+        with self.assertRaises(ProtocolError):
+            self.make_profile(applicable_samples=("z", "a"))
+
     def test_prompt_profile_is_publicly_exported(self):
         from oi_core import PromptProfile as PublicPromptProfile
 

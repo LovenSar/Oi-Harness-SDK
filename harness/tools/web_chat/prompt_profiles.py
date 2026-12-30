@@ -129,6 +129,14 @@ class PromptProfileRegistry:
                 f"prompt profile {profile.prompt_id} task_types mismatch: "
                 f"{profile.task_types!r} != {expected.task_types!r}"
             )
+        if profile.applicable_samples != expected.applicable_samples:
+            raise PromptProfileTaskTypeError(
+                f"prompt profile {profile.prompt_id} applicable_samples mismatch"
+            )
+        if profile.runtime_config_ref != expected.runtime_config_ref:
+            raise PromptProfileTaskTypeError(
+                f"prompt profile {profile.prompt_id} runtime_config_ref mismatch"
+            )
         template = registered.template
         if not template.strip():
             raise EmptyPromptTemplateError(
@@ -156,6 +164,8 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
         model_id=model_id,
         task_types=task_types,
         template_sha256=sha256_utf8(template),
+        applicable_samples=tuple(f"{task_type}.default" for task_type in task_types),
+        runtime_config_ref=f"prompt.{prompt_id}.runtime",
     )
 
 

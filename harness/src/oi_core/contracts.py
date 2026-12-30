@@ -146,6 +146,11 @@ class PromptProfile:
     model_id: str
     task_types: tuple
     template_sha256: str
+    # Optional applicability metadata keeps legacy profiles readable while
+    # allowing advisor-issued engineer profiles to be traced to their sample
+    # set and secret-free runtime configuration reference.
+    applicable_samples: tuple[str, ...] = ()
+    runtime_config_ref: str = ""
 
     def __post_init__(self) -> None:
         for name in ("prompt_id", "prompt_version", "model_id", "template_sha256"):
@@ -158,18 +163,33 @@ class PromptProfile:
             raise ProtocolError("task_types must be a non-empty tuple of non-empty strings")
         if tuple(sorted(set(self.task_types))) != self.task_types:
             raise ProtocolError("task_types must be unique and sorted")
+        if (not isinstance(self.applicable_samples, tuple) or
+                any(not isinstance(item, str) or not item.strip()
+                    for item in self.applicable_samples)):
+            raise ProtocolError(
+                "applicable_samples must be a tuple of non-empty strings"
+            )
+        if tuple(sorted(set(self.applicable_samples))) != self.applicable_samples:
+            raise ProtocolError("applicable_samples must be unique and sorted")
+        if not isinstance(self.runtime_config_ref, str):
+            raise ProtocolError("runtime_config_ref must be text")
         if (len(self.template_sha256) != 64 or
                 any(char not in "0123456789abcdef" for char in self.template_sha256)):
             raise ProtocolError("template_sha256 must be a lowercase SHA-256 digest")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "prompt_id": self.prompt_id,
             "prompt_version": self.prompt_version,
             "model_id": self.model_id,
             "task_types": list(self.task_types),
             "template_sha256": self.template_sha256,
         }
+        if self.applicable_samples:
+            payload["applicable_samples"] = list(self.applicable_samples)
+        if self.runtime_config_ref:
+            payload["runtime_config_ref"] = self.runtime_config_ref
+        return payload
 
     @classmethod
     def from_dict(cls, value: Mapping[str, Any]) -> "PromptProfile":
@@ -177,17 +197,23 @@ class PromptProfile:
             raise ProtocolError("prompt profile must be an object")
         expected = {"prompt_id", "prompt_version", "model_id", "task_types",
                     "template_sha256"}
-        if set(value) != expected:
+        extended = expected | {"applicable_samples", "runtime_config_ref"}
+        if set(value) not in (expected, extended):
             raise ProtocolError("prompt profile fields do not match its contract")
         task_types = value["task_types"]
         if not isinstance(task_types, (list, tuple)):
             raise ProtocolError("prompt profile task_types must be an array")
+        samples = value.get("applicable_samples", ())
+        if not isinstance(samples, (list, tuple)):
+            raise ProtocolError("prompt profile applicable_samples must be an array")
         return cls(
             prompt_id=value["prompt_id"],
             prompt_version=value["prompt_version"],
             model_id=value["model_id"],
             task_types=tuple(task_types),
             template_sha256=value["template_sha256"],
+            applicable_samples=tuple(samples),
+            runtime_config_ref=value.get("runtime_config_ref", ""),
         )
 
 
