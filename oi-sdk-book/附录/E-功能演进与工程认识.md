@@ -4456,6 +4456,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　把工程师模式放在跨进程工厂选择上，使校验要求独立于task正文，避免只靠可被同时删除的payload字段判断角色。
 - **适用边界**　工厂名称本身仍属于启动描述的一部分，本步没有增加启动描述签名，也未覆盖攻击者替换整个ProcessWorkerSpec的场景。
 
+### 2026-12-30　真实SVIP工具闭环复验
+
+定位　`harness/verification/tests/e2e/smoke_real_model.py`真实端点夹具和本次运行证据`_temp/smoke-v6-20261230-211607/result.json`。
+
+- **原始问题**　Prompt profile和跨进程边界的离线测试已通过，但此前没有在当前HEAD上重新确认真实模型、工具执行、结果回填和终态收敛仍然连通。
+- **最小方案**　仅加载`SVIP_BASE_URL`、`SVIP_API_KEY`和`SVIP_MODEL_NAME`，运行现有三次真实HTTP闭环夹具，不改生产代码和测试口径。
+- **消融证据**　模型为`deepseek-v4.1-flash-1214`，3/3次均完成，S1至S10全部为1。每次均为2轮，输入Token分别为848、832、949，输出Token分别为77、89、179。原始请求、响应、事件序列、工具调用快照和SQLite证据位于上述`_temp`目录。
+- **设计决策**　把真实接入作为独立验收证据，不把一次真实成功推断成长期稳定性或性能收益，也不把它混入契约代码提交。
+- **适用边界**　本次只覆盖单任务三次工具闭环，没有覆盖多工程师并行、上下文80%接管、跨进程崩溃恢复或拒答分类的真实SVIP重复实验。
+
 ### 2026-12-30　跨进程工程师Prompt profile重校验
 
 定位　`harness/tools/web_chat/subagents.py`的子进程payload装配、`harness/tools/web_chat/process_subagent.py`的worker入口和`harness/verification/tests/test_web_chat_subagent_async.py`。
