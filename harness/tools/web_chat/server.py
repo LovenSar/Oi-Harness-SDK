@@ -3985,6 +3985,14 @@ class ChatSession:
             classification = reason
         if not route_action and result_next_action in _SAFE_GOAL_ROUTE_ACTIONS:
             route_action = result_next_action
+        # A classified provider/model safety outcome owns its route contract.
+        # Do not let stale or adversarial runner fields turn a refusal/filter
+        # into review_or_retry (or another phase/action combination).
+        safe_error_route = _SAFE_ERROR_ROUTES.get(classification)
+        if safe_error_route is not None:
+            result_phase, route_action = safe_error_route
+            result_next_action = route_action
+            status = "paused"
         safe_pause = status == "paused" and (
             result_phase in _SAFE_GOAL_PAUSE_PHASES
             or classification in _SAFE_GOAL_CLASSIFICATIONS

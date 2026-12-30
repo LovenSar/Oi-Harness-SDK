@@ -4386,6 +4386,16 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **设计决策**　复用现有批次`children_json`和marker事务，不新增外键表或第二本账。旧数据采取可追溯降级，而不是猜测历史代次。
 - **适用边界**　本步尚未进行真实进程崩溃时marker写入的SVIP压力测试，也未覆盖外部进程在校验与提交之间改写SQLite文件的极端场景。
 
+### 2026-12-30　拒答与Provider过滤结果强制安全路由
+
+定位　`harness/tools/web_chat/server.py`中的`_goal_runner_finished`和`harness/verification/tests/test_web_chat_goal_svip.py`中的拒答路由回归。
+
+- **原始问题**　Goal完成回调只检查动作是否属于安全动作集合，没有校验分类与动作的唯一映射。持久化或过期结果可以把`PROVIDER_CONTENT_FILTER`或`MODEL_REFUSAL`搭配成`review_or_retry`，错误进入不应重试的路径。
+- **最小方案**　复用`goal_bridge.py`已有的`_SAFE_ERROR_ROUTES`，当结果带有已知安全分类时强制覆盖phase、next_action和route_action，并把状态固定为paused。未知分类保持原有兼容投影，不扩大自动路由范围。
+- **消融证据**　`MODEL_REFUSAL + review_or_retry`被规范化为`safety/report_refusal`，`PROVIDER_CONTENT_FILTER + review_or_retry`被规范化为`safety/report_provider_filter`。Goal Web专项`184 passed`、`65`个子测试通过，差异检查通过。
+- **设计决策**　分类拥有路由解释权，不能由结果中的动作字段反向改变安全边界。拒答和Provider过滤都停止该分支，不通过换模型或重试规避。
+- **适用边界**　本步验证的是Web Goal结果归一化，尚未用真实Provider过滤元数据触发完整跨模型会话，也未覆盖未知分类的真实生产样本统计。
+
 ### 2026-12-30　通用Goal工程师上下文补齐完整Prompt profile契约
 
 定位　`harness/src/oi_core/goal.py`中的`GoalContractBundle.engineer_projection`与`harness/verification/tests/test_goal.py`。

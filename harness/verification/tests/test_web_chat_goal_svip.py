@@ -2761,6 +2761,51 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_runner_normalizes_illegal_refusal_routes(self):
+        cases = (
+            ("MODEL_REFUSAL", "report_refusal"),
+            ("PROVIDER_CONTENT_FILTER", "report_provider_filter"),
+        )
+        for classification, expected_route in cases:
+            with self.subTest(classification=classification):
+                with TemporaryDirectory() as tmp:
+                    session = ChatSession(
+                        Path(tmp), adapter=_FakeModel(),
+                        executor=_FakeExecutor(), use_journal=False)
+                    try:
+                        session._goal = {
+                            "goal_id": f"goal-{classification.lower()}",
+                            "objective": "objective", "acceptance": "acceptance",
+                            "status": "running", "phase": "run",
+                            "next_action": "model_run", "beat_count": 0,
+                            "generation": 1, "checkpoint_ref": "",
+                            "evidence_refs": [], "owner": "advisor", "run_id": "",
+                            "reason": "", "can_resume": False, "execution": None,
+                            "task_id": "", "task_status": "",
+                            "task_generation": None, "contract_bound": False,
+                            "intent_hash": "", "envelope_hash": "",
+                            "handoff_id": "", "last_grade": None,
+                        }
+                        session._goal_runner_finished({
+                            "status": "paused", "phase": "incomplete",
+                            "next_action": "review_or_retry",
+                            "reason": classification,
+                            "classification": classification,
+                            "route_action": "review_or_retry",
+                        })
+                        goal = session.goal_snapshot()["goal"]
+                        self.assertEqual(goal["status"], "paused")
+                        self.assertEqual(goal["phase"], "safety")
+                        self.assertEqual(goal["next_action"], expected_route)
+                        event = next(
+                            item for item in reversed(session.hub.snapshot())
+                            if item["kind"] == "goal_runner_result")
+                        self.assertEqual(event["result"]["phase"], "safety")
+                        self.assertEqual(event["result"]["next_action"], expected_route)
+                        self.assertEqual(event["result"]["route_action"], expected_route)
+                    finally:
+                        session.close()
+
     def test_budget_snapshot_reason_survives_projection_reconciliation(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(
