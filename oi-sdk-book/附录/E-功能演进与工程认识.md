@@ -3120,3 +3120,11 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **实验结果**　重新打开同一SQLite工作区后，Goal保持`needs_reconciliation`，恢复动作返回`engineer_batch_recovery_required`和“engineer batch recovery requires an authoritative receipt”。成功子任务的Grade和Receipt被保留，失败子任务没有被提升为成功。
 - **设计决策**　保持fail-closed恢复语义。工具证据只能证明工具副作用可观察，不能替代工程师最终终态和权威Receipt。没有完整Receipt时不自动重试、不覆盖旧代次、不把批次改为`completed`。
 - **适用边界与未验证范围**　已验证重启后的安全阻断和证据保留，尚未验证在提供新的权威失败Receipt后，管理员对账或新代次重试能否完整收敛。
+
+### 2026-12-30　权威失败Receipt对账验证
+
+定位　`harness/verification/tests/test_web_chat_goal_svip.py` 中失败批次对账回归
+
+- **实验结果**　`reconcile_failed_snapshot_projects_first_safe_failure_without_leaks`、`reconcile_engineer_batch_missing_child_requires_recovery`和`reconcile_accepts_grade_matching_approved_envelope`三项测试通过。
+- **验证结论**　提供绑定正确的失败快照时，批次安全进入`failed`并只暴露确定性分类；缺失子任务继续进入`recovery_required`；匹配Envelope的Grade可以被接受并持久化。测试同时确认原始错误、任务文本、工具输出和运行标识不会泄漏到安全投影。
+- **适用边界与未验证范围**　这是确定性对账验证，真实SVIP批次尚未产生可供恢复动作消费的权威失败Receipt，因此真实恢复仍保持阻断，下一步需要验证新代次重试或管理员补Receipt后的完整收敛。
