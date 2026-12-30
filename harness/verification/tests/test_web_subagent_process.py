@@ -13,7 +13,9 @@ from typing_extensions import Annotated
 from pydantic import AfterValidator, BaseModel, Field
 
 from oi_core.budget import RequestAttemptBudget
-from oi_core.contracts import ModelResponse, ToolCall, ToolResult
+from oi_core.contracts import ModelResponse, PromptProfile, ToolCall, ToolResult
+from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from oi_core.intent_contract import IntentSlice
 from oi_core.policy import AllowAllPolicy, arguments_digest
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
@@ -85,6 +87,31 @@ class _RecordingExecutor(WebToolExecutor):
 
 
 class WebSubagentProcessTests(unittest.TestCase):
+    @staticmethod
+    def _engineer_envelope():
+        intent = IntentSlice(
+            intent_id="intent-worker", parent_goal_id="goal-worker",
+            parent_intent_hash="a" * 64, step_id="step-worker",
+            objective="read the authorized file",
+            authorization_scope=("workspace/a.txt",),
+            prohibitions=("do not read other paths",),
+            acceptance="return the file digest", generation=1,
+        )
+        return EngineerTaskEnvelope(
+            task_id="task-worker", goal_id="goal-worker", generation=1,
+            intent_slice=intent, tool_allowlist=("read_file",),
+            path_allowlist=("workspace/a.txt",),
+            acceptance_rubric=(BinaryRubric(
+                "digest", "the authorized file digest is returned",
+                ("tool_success",),
+            ),), required_evidence=("tool_success",),
+            report_schema="oi.engineer.report.v1",
+            prompt_profile=PromptProfile(
+                prompt_id="engineer.authorization_first", prompt_version="1",
+                model_id="gpt-6.3-astra", task_types=("goal_engineer",),
+                template_sha256="c" * 64,
+            ),
+        )
     @staticmethod
     def _tool_payload(call, *, session_id="child", workspace="work",
                       preflight=None, previous_preflight=None):
@@ -527,6 +554,29 @@ class WebSubagentProcessTests(unittest.TestCase):
         self.assertFalse(adapter.capabilities.supports_tools)
         self.assertEqual(adapter.tool_schemas[0]["function"]["name"], "read_file")
         self.assertNotIn("tools", captured)
+
+    def test_engineer_worker_reads_envelope_from_launch_task_for_terminal_marker(self):
+        with TemporaryDirectory() as tmp:
+            spec = ToolSpec("read_file", ("path",), read_only=True)
+            envelope = self._engineer_envelope()
+            payload = {
+                "session_id": "child", "parent_run_id": "parent-run",
+                "workspace": tmp, "system_prompt": "system",
+                "task": json.dumps({"engineer_envelope": envelope.to_dict()}),
+                "tool_specs": tool_specs_to_wire({spec.name: spec}),
+                "journal_enabled": False, "api_format": "openai",
+                "base_url": "http://127.0.0.1:1/v1",
+                "model": "engineer-marker-test", "max_attempts": 1,
+                "max_output_tokens": 4096,
+                "engineer_terminal_marker": {
+                    "store_path": str(Path(tmp) / "runtime.db"),
+                    "session_id": "child", "batch_id": "batch-worker",
+                    "child_id": "child-worker",
+                },
+            }
+            product = build_worker(
+                payload, {"api_key": ""}, object(), threading.Event())
+            self.assertTrue(callable(product.runtime.run))
 
     def test_web_child_keeps_automatic_compaction(self):
         """The spawned child must compact on its own, like the parent run."""

@@ -176,7 +176,10 @@ def build_worker(payload: Mapping[str, Any], private_config: Any,
     marker = payload.get("engineer_terminal_marker")
     if not isinstance(marker, Mapping):
         return product
-    envelope = _engineer_envelope_from_task(task)
+    # The launch descriptor carries the serialized EngineerTaskEnvelope in
+    # ``task``.  Keep this lookup inside the child factory so the marker path
+    # never depends on a parent-only local variable.
+    envelope = _engineer_envelope_from_task(payload.get("task"))
     if envelope is None:
         raise ValueError("engineer terminal marker envelope is invalid")
     workspace = str(payload.get("workspace") or "")
