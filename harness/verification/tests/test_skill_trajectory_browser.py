@@ -68,3 +68,43 @@ def test_evidence_jump_and_refresh(tmp_path, monkeypatch, width):
         server.server_close()
         worker.join(2)
         session.close()
+
+
+def test_goal_events_are_visible_in_real_browser(tmp_path, monkeypatch):
+    """Exercise the Goal event projection with an actual Chromium page."""
+    binary = os.getenv("OI_TEST_CHROMIUM")
+    if not binary:
+        pytest.skip("set OI_TEST_CHROMIUM to run the browser smoke test")
+    pw = pytest.importorskip("playwright.sync_api")
+    model = Script()
+    session = ChatSession(tmp_path, adapter=model, executor=Files())
+    server = serve(session, port=0)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        with pw.sync_playwright() as engine:
+            browser = engine.chromium.launch(executable_path=binary, args=["--disable-gpu"])
+            page = browser.new_page(viewport={"width": 1280, "height": 844})
+            page.set_default_timeout(6000)
+            errors = []
+            page.on("pageerror", lambda err: errors.append(str(err)))
+            page.goto(f"http://127.0.0.1:{server.server_address[1]}/",
+                      wait_until="domcontentloaded")
+            page.wait_for_timeout(500)
+            session.hub.publish(
+                "goal_recovery_result", ok=False,
+                error="identity mismatch", recovery={"kind": "blocked"})
+            session.hub.publish(
+                "model_refusal", classification="MODEL_REFUSAL",
+                reason="review required")
+            page.locator("#event-list").get_by_text(
+                "goal_recovery_result").wait_for(state="attached")
+            page.wait_for_function(
+                "document.querySelector('#event-list').textContent.includes('MODEL_REFUSAL')")
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(2)
+        session.close()

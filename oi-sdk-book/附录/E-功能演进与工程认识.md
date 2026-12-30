@@ -4924,3 +4924,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小方案**　仅在当前Goal已绑定合同且合同含工程师Prompt profile时，要求执行快照同时存在工程师身份字段。真正没有合同的旧Goal继续兼容，现有字段不完整时仍按既有错误分支闭锁。
 - **消融证据**　新增绑定Goal缺少工程师profile和模型字段的恢复回归，恢复身份校验在运行时创建前返回失败；旧无绑定Goal兼容回归保持通过。
 - **适用边界**　该门禁只处理身份字段缺失，不替代完整profile、模型、Provider来源、Envelope和ContextHandoff的一致性校验。
+
+### 2026-12-31　真实Chromium验证Goal事件可观测性
+
+- **原始问题**　页面的Goal恢复、拒答分类和SSE状态此前主要由Fake DOM与后端夹具验证，缺少真实浏览器接收事件并渲染的证据。
+- **复用与最小方案**　复用现有Web服务器、EventHub和页面EventSource入口，只新增一条Chromium回归，不修改Goal控制逻辑。测试发布`goal_recovery_result`与`model_refusal`，检查页面事件列表和浏览器脚本错误。
+- **消融证据**　真实Chromium测试通过，Web服务发出的两个事件均在页面事件列表中可见，且没有`pageerror`。同文件共3项测试通过，`git diff --check`通过。
+- **适用边界**　该证据覆盖真实浏览器事件接收和基本渲染，不覆盖移动端多浏览器兼容、长时间高频事件性能和断网后的真实网络重连压力。
