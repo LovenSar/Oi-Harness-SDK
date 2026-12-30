@@ -3818,3 +3818,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　注入检查点事件异常后，接口仍返回`ok=true`并带`event_publish_failed`，Goal保持`checkpointed`，`journal/goal.json`能读回同一`checkpoint_ref`。HTTP和Goal相关回归继续通过。
 - **设计决策**　检查点持久状态优先于旁路事件，避免观测故障造成已完成检查点丢失。没有新增事件账本或重复持久化路径。
 - **适用边界**　覆盖`goal_checkpoint`单个事件发布异常。若Goal状态持久化本身失败，仍由原有错误和恢复机制处理，不宣称跨文件原子事务。
+
+### 2026-12-30　审批落账后计划事件失败不得伪装成审批失败
+
+定位　`harness/tools/web_chat/server.py` 的`_goal_approve_plan`，以及`test_web_chat_goal_svip.py`的审批事件失败回归。
+
+- **原始问题**　计划审批已经验证并写入`goal.json`后，`goal_plan_approved`事件发布异常会向调用方抛错。这样服务端已经是`approved`，接口却报告失败，重试还可能触发重复审批。
+- **最小方案**　仅捕获审批成功后的事件发布异常，在成功响应中增加`event_publish_failed`和受限错误文本，不回滚已验证的proposal，也不重新执行审批绑定。
+- **消融证据**　注入审批事件异常后，接口仍返回`ok=true`和`approval_status=approved`，内存及`journal/goal.json`均保持`approved`。计划审批和重开绑定回归继续通过。
+- **设计决策**　审批持久化结果优先于旁路事件，事件失败只能降低观测质量，不能改变合同绑定结果。
+- **适用边界**　覆盖审批成功后的单个事件异常。proposal写入、哈希校验或bundle恢复失败仍走原有失败闭锁，不由本条外推为审批全链路原子性。

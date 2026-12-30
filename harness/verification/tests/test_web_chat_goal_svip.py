@@ -3486,6 +3486,52 @@ class GoalWebContractTests(unittest.TestCase):
                 server.server_close()
                 session.close()
 
+    def test_goal_plan_approval_survives_approval_event_publish_failure(self):
+        with TemporaryDirectory() as tmp:
+            advisor = _AdvisorFakeModel()
+            engineer = get_builtin_prompt_profile(
+                "model_prompt.astra.authorization_first")
+            session = ChatSession(
+                Path(tmp), adapter=advisor, executor=_FakeExecutor(),
+                prompt_profile=get_builtin_prompt_profile(
+                    "model_prompt.deepseek.structured"),
+                engineer_prompt_profile=engineer, defer_catalog=True,
+            )
+            try:
+                proposed = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "读取授权文件", "acceptance": "返回文件内容",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "engineer_prompt_profile": engineer.to_dict(),
+                })
+                self.assertTrue(proposed["ok"])
+                original_publish = session.hub.publish
+
+                def publish(kind, **kwargs):
+                    if kind == "goal_plan_approved":
+                        raise RuntimeError("event hub unavailable")
+                    return original_publish(kind, **kwargs)
+
+                with patch.object(session.hub, "publish",
+                                  side_effect=publish):
+                    approved = session.goal_action({
+                        "action": "approve_plan", **proposed["proposal"],
+                    })
+                self.assertTrue(approved["ok"])
+                self.assertTrue(approved["event_publish_failed"])
+                self.assertEqual(approved["approval_status"], "approved")
+                self.assertEqual(session._goal_proposal["status"], "approved")
+                persisted = json.loads(
+                    (Path(tmp) / "journal" / "goal.json").read_text(
+                        encoding="utf-8"))
+                self.assertEqual(persisted["proposal"]["status"], "approved")
+            finally:
+                session.close()
+
     def test_goal_checkpoint_persists_when_checkpoint_event_publish_fails(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

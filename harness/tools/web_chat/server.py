@@ -2418,14 +2418,21 @@ class ChatSession:
             self.goal_contract_bundle = restored
             self.goal_contract_bundle_set = restored_set
         record = stored
-        self.hub.publish(
-            "goal_plan_approved", proposal=self._proposal_metadata(record),
-            execution_started=False,
-        )
+        event_publish_error = ""
+        try:
+            self.hub.publish(
+                "goal_plan_approved", proposal=self._proposal_metadata(record),
+                execution_started=False,
+            )
+        except Exception as exc:
+            # 审批已经持久化成功。事件只负责观测，不能把成功审批改报成失败。
+            event_publish_error = str(exc)[:200]
         return self._goal_result(
             True, approval_status="approved", review_required=False,
             execution_started=False, proposal=self._proposal_metadata(record),
             plan={"bundles": [bundle.engineer_projection()]},
+            event_publish_failed=bool(event_publish_error),
+            event_publish_error=event_publish_error,
         )
 
     def _goal_start(self, payload: dict[str, Any]) -> dict[str, Any]:
