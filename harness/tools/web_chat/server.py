@@ -2327,9 +2327,16 @@ class ChatSession:
                 route_action=route_action,
                 reason=result.reason,
             )
-        self.hub.publish(
-            "goal_plan_proposed", **event_fields,
-        )
+        event_publish_error = ""
+        try:
+            self.hub.publish(
+                "goal_plan_proposed", **event_fields,
+            )
+        except Exception as exc:
+            # 计划和proposal已经完成验证并落盘。事件只负责观测，不能撤销提案。
+            event_publish_error = str(exc)[:200]
+            response["event_publish_failed"] = True
+            response["event_publish_error"] = event_publish_error
         return response
 
     def _goal_approve_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
