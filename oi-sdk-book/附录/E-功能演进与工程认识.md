@@ -4048,3 +4048,14 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **真实证据**　SVIP顾问在同一授权任务中生成6个bundle并审批成功，父Goal启动第1个bundle，随后`start_engineer_batch`成功启动其余5个工程师。Journal记录5个`subagent_started`、5个`subagent_receipt`、1个`engineer_batch_started`和1个`engineer_batch_reconciled`。5个子Envelope均记录`model_prompt.astra.authorization_first`、版本`2`、模型`gpt-6.3-astra`和同一模板哈希。父Goal最终为`completed/done/verified`。
 - **设计决策**　保留“父运行先建立活动窗口，再批次派发剩余bundle”的顺序。顾问的DeepSeek profile与工程师的Astra profile分别保存在合同和批次子记录中，不能把不同profile的结果当成同Prompt比较。
 - **适用边界**　本次真实批次证明5个子任务被启动并有事件回执，不等于5个子任务都完成了独立验收，也不证明跨进程Goal JSON与SQLite具备跨文件原子事务。工程师批次的终态聚合和失败恢复仍需单独做真实重复验证。
+
+### 2026-12-30　真实工程师批次的终态聚合与父预算约束
+
+定位　进程安全夹具`_temp/real_svip_plan_batch_safe.py`、批次Journal和SQLite`engineer_batches`记录。
+
+- **原始问题**　上一轮批次夹具没有进程入口保护，子进程递归执行主脚本并造成数据库锁。修正后还需要确认真实子任务是否能产生可复算终态，以及父Goal预算是否真的传递到批次。
+- **消融条件**　固定DeepSeek顾问、Astra工程师profile、6个只读文件、同一`plan→approve_plan→start→start_engineer_batch`链路。使用`if __name__ == "__main__"`保护的独立进程夹具，等待SQLite批次进入终态后才关闭会话。分别尝试每子任务1024、4096Token请求上限，并补充父Goal 30000Token预算。
+- **真实证据**　两次安全夹具均生成6个bundle并启动其余5个工程师。5个子任务均有`subagent_receipt`和持久化`receipt_hash`，批次最终为`failed`，每个子状态为`budget_exceeded`，实际用量约800–850Token、1次模型请求、1次工具调用。没有数据库锁，也没有遗留`running`子任务。
+- **新增认识**　`start_engineer_batch`的单子请求上限不能单独证明子任务拥有该额度。子预算仍会按父运行的可用剩余额度分配，首个父Goal任务和批次子任务共享同一预算账本。预算不足时应保留`budget_exceeded`终态，不能把并行失败改写成成功。
+- **设计决策**　保留父子预算共用和失败终态聚合语义，不在夹具层伪造成功。下一步需要用离线预算快照确认`Goal`请求的30000Token上限是否进入`runtime.request_budget`，再决定是否修复预算投影。
+- **适用边界**　本次证明真实批次终态能落账和按Prompt profile归属，尚未证明父预算大于首拍消耗时5个工程师都能完成，也未覆盖批次恢复、写工具副作用或Provider缓存迁移。
