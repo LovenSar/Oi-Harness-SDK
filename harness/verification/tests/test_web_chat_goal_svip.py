@@ -5617,6 +5617,94 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_recovery_budget_binding_rejects_persisted_mismatch(self):
+        bundle = self._bundle(
+            "recovery-budget-mismatch",
+            budget_contract=EngineerBudgetContract(max_model_tokens=111),
+        )
+        reason = ChatSession._engineer_batch_budget_mismatch(
+            {
+                "task_ids": [bundle.engineer_envelope.task_id],
+                "runtime_config": {"per_engineer_limits": {
+                    bundle.engineer_envelope.task_id: {
+                        "max_model_tokens": 222,
+                        "max_request_attempts": None,
+                    },
+                }},
+            },
+            {bundle.engineer_envelope.task_id: bundle},
+        )
+        self.assertEqual(reason, "engineer_batch_budget_contract_mismatch")
+
+    def test_recovery_budget_binding_rejects_missing_persisted_budget(self):
+        bundle = self._bundle(
+            "recovery-budget-missing",
+            budget_contract=EngineerBudgetContract(max_model_tokens=111),
+        )
+        reason = ChatSession._engineer_batch_budget_mismatch(
+            {"task_ids": [bundle.engineer_envelope.task_id],
+             "runtime_config": {}},
+            {bundle.engineer_envelope.task_id: bundle},
+        )
+        self.assertEqual(reason, "engineer_batch_per_engineer_limits_missing")
+
+    def test_terminal_marker_promotion_keeps_budget_tampering_in_recovery(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "recovery-budget-integrated", profile,
+                budget_contract=EngineerBudgetContract(max_model_tokens=111),
+            )
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session.goal_contract_bundle = bundle
+                session._goal_proposal = {
+                    "status": "approved", "proposal_id": "proposal-1",
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "bundle_set_hash": session.goal_contract_bundle_set.bundle_set_hash,
+                    "bundles": [bundle.to_dict()],
+                }
+                session.store.create_engineer_batch(
+                    session.session_id, "batch-budget-integrated",
+                    bundle.engineer_envelope.goal_id, "parent-run", "proposal-1",
+                    session.goal_contract_bundle_set.bundle_set_hash,
+                    [bundle.engineer_envelope.task_id], status="starting",
+                    runtime_config={"per_engineer_limits": {
+                        bundle.engineer_envelope.task_id: {
+                            "max_model_tokens": 222,
+                            "max_request_attempts": None,
+                        },
+                    }},
+                )
+                session.store.update_engineer_batch(
+                    session.session_id, "batch-budget-integrated", "running",
+                    children=[{
+                        "child_id": "child-budget-integrated",
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "generation": bundle.engineer_envelope.generation,
+                        "envelope_hash": bundle.envelope_hash,
+                        "prompt_profile_id": profile.prompt_id,
+                        "prompt_profile_version": profile.prompt_version,
+                        "prompt_profile_model_id": profile.model_id,
+                        "prompt_profile_template_sha256": profile.template_sha256,
+                        "status": "running",
+                    }], expected_status="starting")
+                session.store.record_engineer_terminal_marker(
+                    session.session_id, "batch-budget-integrated",
+                    "child-budget-integrated", bundle.engineer_envelope.task_id,
+                    bundle.engineer_envelope.generation, bundle.envelope_hash,
+                    "completed", "child-run-budget-integrated", [])
+                session._promote_engineer_terminal_markers()
+                batch = session.store.get_engineer_batch("batch-budget-integrated")
+                self.assertEqual(batch["status"], "recovery_required")
+                self.assertEqual(
+                    batch["recovery_reason"],
+                    "engineer_batch_budget_contract_mismatch")
+            finally:
+                session.close()
+
     def test_start_engineer_batch_restart_discovers_batch(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()

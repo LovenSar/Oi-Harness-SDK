@@ -284,6 +284,29 @@ class EngineerBatchStorageTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_update_persists_recovery_reason_for_budget_binding_failure(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store, status="running")
+                updated = store.update_engineer_batch(
+                    "web-chat", "batch-1", "recovery_required",
+                    outcome={"error_code": "engineer_batch_budget_contract_mismatch"},
+                    expected_status="running",
+                    recovery_reason="engineer_batch_budget_contract_mismatch",
+                )
+                self.assertEqual(
+                    updated["recovery_reason"],
+                    "engineer_batch_budget_contract_mismatch",
+                )
+                self.assertEqual(
+                    store.get_engineer_batch("batch-1")["recovery_reason"],
+                    "engineer_batch_budget_contract_mismatch",
+                )
+            finally:
+                store.close()
+
     def test_update_rejects_grade_without_allowlist_and_keeps_ledger_clean(self):
         with TemporaryDirectory() as root:
             store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")

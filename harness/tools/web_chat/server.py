@@ -56,7 +56,8 @@ from oi_core.goal import (
 )
 from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
-    BinaryGrade, BinaryScore, EngineerReceipt, EngineerTaskEnvelope,
+    BinaryGrade, BinaryScore, EngineerBudgetContract, EngineerReceipt,
+    EngineerTaskEnvelope,
     envelope_path_allowed,
 )
 from oi_core.errors import ModelErrorKind, ModelRequestError
@@ -1574,6 +1575,42 @@ class ChatSession:
                     "engineer batch projection unavailable") from exc
             return []
 
+    @staticmethod
+    def _engineer_batch_budget_mismatch(
+            batch: Mapping[str, Any],
+            bundles_by_task: Mapping[str, GoalContractBundle],
+            ) -> str | None:
+        """Return a safe reason when persisted child budgets drift from envelopes."""
+        runtime = batch.get("runtime_config")
+        if not isinstance(runtime, Mapping):
+            return "engineer_batch_runtime_config_missing"
+        limits = runtime.get("per_engineer_limits")
+        task_ids = batch.get("task_ids")
+        if not isinstance(task_ids, list) or not task_ids:
+            return "engineer_batch_task_ids_missing"
+        if not isinstance(limits, Mapping):
+            for task_id in task_ids:
+                bundle = bundles_by_task.get(task_id)
+                if (bundle is not None
+                        and isinstance(bundle.engineer_envelope.budget_contract,
+                                        EngineerBudgetContract)):
+                    return "engineer_batch_per_engineer_limits_missing"
+            return None
+        for task_id in task_ids:
+            bundle = bundles_by_task.get(task_id)
+            if bundle is None:
+                return "engineer_batch_task_binding_missing"
+            contract = bundle.engineer_envelope.budget_contract
+            if contract is None:
+                continue
+            persisted = limits.get(task_id)
+            if not isinstance(persisted, Mapping):
+                return "engineer_batch_per_engineer_budget_missing"
+            if (persisted.get("max_model_tokens") != contract.max_model_tokens
+                    or persisted.get("max_request_attempts") != contract.max_attempts):
+                return "engineer_batch_budget_contract_mismatch"
+        return None
+
     def _goal_snapshot_locked(self) -> dict[str, Any]:
         goal = self._goal_copy_locked()
         active = bool(goal and (
@@ -1714,6 +1751,20 @@ class ChatSession:
                 bundle.engineer_envelope.task_id: bundle
                 for bundle in approved_bundle_set.bundles
             }
+            budget_reason = self._engineer_batch_budget_mismatch(
+                batch, bundles_by_task)
+            if budget_reason is not None:
+                try:
+                    self.store.update_engineer_batch(
+                        self.session_id, str(batch["batch_id"]),
+                        "recovery_required",
+                        outcome={"error_code": budget_reason},
+                        expected_status=str(batch.get("status") or ""),
+                        recovery_reason=budget_reason,
+                    )
+                except Exception:
+                    pass
+                continue
             evidence_allowlists: dict[str, tuple[str, ...]] = {}
             rubric_hashes: dict[str, str] = {}
             expected_generations: dict[str, int] = {}

@@ -665,6 +665,7 @@ class EngineerBatchStorageMixin:
         children: Any = None,
         outcome: Any = None,
         expected_status: str | None = None,
+        recovery_reason: str | None = None,
     ) -> dict[str, Any]:
         session_id = _required_text("session_id", session_id)
         batch_id = _required_text("batch_id", batch_id)
@@ -719,20 +720,28 @@ class EngineerBatchStorageMixin:
                 row["outcome_json"] if safe_outcome is None
                 else encode_json(safe_outcome)
             )
+            if recovery_reason is not None:
+                recovery_reason = _required_text(
+                    "engineer batch recovery_reason", recovery_reason, limit=256)
             now = time.time()
             where = (
                 "batch_id=? AND session_id=? "
                 "AND status NOT IN ('completed','failed')"
             )
             parameters: list[Any] = [
-                status, children_json, outcome_json, now, batch_id, session_id,
+                status, children_json, outcome_json, now,
             ]
+            set_clause = "status=?,children_json=?,outcome_json=?,updated_at=?"
+            if recovery_reason is not None:
+                set_clause += ",recovery_reason=?"
+                parameters.append(recovery_reason)
+            parameters.extend((batch_id, session_id))
             if expected_status is not None:
                 where += " AND status=?"
                 parameters.append(expected_status)
             cursor = db.execute(
                 f"""UPDATE engineer_batches
-                   SET status=?,children_json=?,outcome_json=?,updated_at=?
+                   SET {set_clause}
                    WHERE {where}""",
                 parameters,
             )

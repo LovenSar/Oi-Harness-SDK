@@ -4325,3 +4325,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **新增认识**　在该固定只读任务和当前SVIP模型组合下，2048Token合同形成了五次稳定完成样本。它证明的是该夹具的预算可用性，不等于所有任务的最优预算，也不证明长会话或写工具稳定性。
 - **设计决策**　保留五次原始日志作为预算合同的真实证据，继续把512和1024的超预算样本作为低预算对照，不把不同预算混合成单一成功率。
 - **适用边界**　尚未覆盖多工程师独立预算汇总、跨进程恢复后的预算继承、上下文压缩和写工具副作用。Provider缓存句柄跨模型复用仍未实现。
+
+### 2026-12-30　跨进程恢复前重新绑定工程师预算合同
+
+定位　`harness/tools/web_chat/server.py`中的`_engineer_batch_budget_mismatch`与`_promote_engineer_terminal_markers`，`harness/src/oi_core/storage/engineer_batches.py`中的`recovery_reason`条件写入，以及对应Goal和SQLite回归。
+
+- **原始问题**　批次创建时已把`per_engineer_limits`写入SQLite，但恢复或终态标记提升只检查Envelope、proposal和Receipt绑定，没有重新比较持久化预算与Envelope的`EngineerBudgetContract`。账本被篡改、截断或字段丢失时，恢复路径可能失去预算约束证据。
+- **最小方案**　复用现有批次`runtime_config`、选中`task_ids`和批准Bundle。恢复提升前逐任务比较`max_model_tokens`与`max_request_attempts`，缺失、篡改或任务绑定异常都保持`recovery_required`，并在同一SQLite条件更新中记录受限`recovery_reason`。旧的无预算Envelope继续兼容。
+- **消融证据**　预算篡改、预算缺失、terminal marker提升和SQLite恢复原因落账回归通过。完整相关回归`378 passed`、`2 skipped`、`83`个子测试通过，架构检查`7/7`通过。
+- **设计决策**　恢复只能继承已持久化且与不可变Envelope一致的预算，不能从默认值猜测或自动放宽。校验只覆盖本批次实际选中的工程师任务，不干扰未派发Bundle。
+- **适用边界**　本步验证的是确定性恢复闭锁，尚未覆盖真实进程崩溃恰好发生在预算写入瞬间、多机SQLite和Provider缓存句柄迁移。
