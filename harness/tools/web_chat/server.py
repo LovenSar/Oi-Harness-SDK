@@ -2892,6 +2892,7 @@ class ChatSession:
         """Reconcile completed children while their parent run is alive."""
         processed: set[str] = set()
         reconcile_pending: set[str] = set()
+        observed_statuses: dict[str, str] = {}
         accepted_terminal_statuses = (
             frozenset(status.value for status in RunStatus)
             | (set(ENGINEER_CHILD_STATUSES) - {"running"})
@@ -2955,6 +2956,7 @@ class ChatSession:
                         continue
                     processed.add(child_id)
                     reconcile_pending.add(child_id)
+                    observed_statuses[child_id] = result_status
                 if not reconcile_pending:
                     continue
                 if not self._engineer_batch_monitor_ready(parent_run_id, bridge):
@@ -2963,7 +2965,8 @@ class ChatSession:
                     reconciled = self._goal_reconcile_engineer_batch({
                         "action": "reconcile_engineer_batch",
                         "batch_id": batch_id,
-                    }, child_ids=set(reconcile_pending))
+                    }, child_ids=set(reconcile_pending),
+                        observed_statuses=dict(observed_statuses))
                 except PermissionError:
                     return
                 except Exception:
@@ -2975,6 +2978,7 @@ class ChatSession:
                         return
                     continue
                 reconcile_pending.clear()
+                observed_statuses.clear()
                 try:
                     current = self.store.get_engineer_batch(batch_id)
                 except PermissionError:
@@ -2994,7 +2998,8 @@ class ChatSession:
 
     def _goal_reconcile_engineer_batch(
             self, payload: dict[str, Any], *,
-            child_ids: set[str] | None = None) -> dict[str, Any]:
+            child_ids: set[str] | None = None,
+            observed_statuses: Mapping[str, str] | None = None) -> dict[str, Any]:
         """Project current in-memory child statuses into one durable batch."""
         if set(payload) != {"action", "batch_id"}:
             return self._goal_error(
@@ -3164,6 +3169,14 @@ class ChatSession:
                 and raw_status in ENGINEER_CHILD_STATUSES
                 else "needs_reconciliation"
             )
+            observed_status = (
+                observed_statuses.get(child_id)
+                if isinstance(observed_statuses, Mapping) else None
+            )
+            if observed_status in {
+                    "completed", "failed", "cancelled", "timed_out", "killed",
+            }:
+                snapshot_statuses[child_id] = observed_status
             snapshot_records[child_id] = record
             if "grade" in record:
                 try:
@@ -3421,6 +3434,10 @@ class ChatSession:
                 cancel_event=self.cancel_event)
             self._goal_controller = controller
             self._goal_adapter = bridge
+            # Goal batches use the adapter request id as their durable parent
+            # identity.  Keep it stable until the child batch monitor settles.
+            parent_run_id = str(self.active_run_id or bridge.request_id).strip()
+            self.active_run_id = parent_run_id
             self.busy = True
             self.cancel_event.clear()
 
@@ -3447,7 +3464,6 @@ class ChatSession:
                     "status": "failed", "reason": f"{type(exc).__name__}: {exc}",
                 })
             finally:
-                parent_run_id = str(self.active_run_id or "").strip()
                 keep_engineer_batch = self._has_live_engineer_batch(parent_run_id)
                 if not keep_engineer_batch:
                     self._stop_engineer_batch_monitors(parent_run_id)

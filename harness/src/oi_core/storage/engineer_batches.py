@@ -462,6 +462,11 @@ def _aggregate_engineer_batch_status(
         return "recovery_required"
     if all(status == "completed" for status in statuses):
         return "completed"
+    # A reconciliation gap in one child must not close the batch while other
+    # children are still live.  Keep polling until every child has a terminal
+    # status, then fail closed if the gap remains.
+    if any(status in {"starting", "running"} for status in statuses):
+        return "running"
     if any(status in _ENGINEER_CHILD_RECOVERY_STATUSES for status in statuses):
         return "recovery_required"
     if any(status in {"failed", "cancelled"} for status in statuses):

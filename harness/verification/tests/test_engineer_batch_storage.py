@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
+from oi_core.storage.engineer_batches import _aggregate_engineer_batch_status
 
 
 class _FixedSnapshotCursor:
@@ -35,6 +36,18 @@ class _FixedSnapshotConnection:
 
 
 class EngineerBatchStorageTests(unittest.TestCase):
+    def test_aggregate_keeps_live_batch_running_until_all_children_settle(self):
+        self.assertEqual(
+            _aggregate_engineer_batch_status(
+                ["needs_reconciliation", "running"], metadata_complete=True),
+            "running",
+        )
+        self.assertEqual(
+            _aggregate_engineer_batch_status(
+                ["needs_reconciliation", "failed"], metadata_complete=True),
+            "recovery_required",
+        )
+
     @staticmethod
     def _create_session(store: SQLiteRuntimeStore, session_id: str = "web-chat") -> None:
         store.create_session(session_id, {"kind": "web-chat"})

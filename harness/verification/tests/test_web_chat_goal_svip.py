@@ -5096,6 +5096,49 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_monitor_uses_observed_terminal_status_over_stale_snapshot(self):
+        """桥接 result 已给出失败终态时，不得被旧 snapshot 降级为待对账。"""
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle("batch-monitor-stale", profile)
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _AutoReconcileBridge(result_status="failed")
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_id = started["children"][0]["child_id"]
+                bridge.futures[0].done_state = True
+
+                with patch.object(
+                        bridge, "snapshot",
+                        return_value=[{
+                            "child_id": child_id,
+                            "status": "needs_reconciliation",
+                        }]):
+                    deadline = time.monotonic() + 1.0
+                    batch = None
+                    while time.monotonic() < deadline:
+                        batch = session.store.get_engineer_batch(started["batch_id"])
+                        if (batch is not None
+                                and batch["children"][0]["status"] == "failed"):
+                            break
+                        time.sleep(0.01)
+                self.assertIsNotNone(batch)
+                self.assertEqual(batch["status"], "failed")
+                self.assertEqual(batch["children"][0]["status"], "failed")
+            finally:
+                session.close()
+
     def test_engineer_batch_monitor_survives_parent_goal_idle(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),

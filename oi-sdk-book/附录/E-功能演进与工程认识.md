@@ -3349,3 +3349,12 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **最小方案**　复用现有`_grade_from_evidence`，把Receipt终态作为生成Grade的前置门。仅当Receipt为`completed`、工程师Envelope存在且工具证据已收集时调用自动评分；`failed`、`cancelled`和`needs_reconciliation`不生成Grade，并清理工程师记录中可能残留的Grade。
 - **消融证据**　A为原逻辑，failed+完整工具证据仍能留下Grade。B为单一Receipt状态门，新增回归确认三种非完成状态均无Grade，completed+同一证据仍为`accepted`。定向Goal与子代理回归共160项通过、63个子测试通过，`arch_guard`与差异检查通过。
 - **适用边界**　该修复只保证Receipt与Grade不再矛盾，不把Child失败变成成功，也不改变批次对账、取消和恢复策略。四并发真实批次中Child失败的根因、Receipt缺失和跨进程恢复仍需独立分析。
+
+### 2026-12-30　并行工程师陈旧终态与父Goal保活收敛
+
+定位　`harness/tools/web_chat/server.py`、`harness/src/oi_core/storage/engineer_batches.py`及工程师批次定向回归。
+
+- **原始问题**　子进程已经返回`failed`等终态时，桥接`snapshot()`仍可能短暂保留`needs_reconciliation`。存储聚合又立即把包含运行中子任务的批次置为`recovery_required`，父Goal收尾随即释放Bridge并连带取消其他工程师。
+- **最小方案**　沿用现有对账链，在monitor中把已消费的`bridge.result()`终态作为本次对账的权威覆盖值，仅作用于对应Child。存储聚合在仍有`starting/running`子任务时保持批次`running`，待全部子任务进入终态后才对残留对账缺口闭锁为`recovery_required`。Goal启动时固定父运行标识，父Goal返回后由持久批次状态决定是否继续保活。
+- **消融证据**　新增陈旧snapshot回归确认`failed`不会被降级为`needs_reconciliation`，新增存储聚合回归确认“对账缺口+运行中子任务”保持`running`且“全部终态”才进入`recovery_required`。Web Goal定向回归140项/63个子测试、工程师存储回归30项/16个子测试通过，`arch_guard` 7/7通过。
+- **适用边界**　本修复只解决同一进程内桥接快照滞后和父Goal提前收尾，不宣称跨进程子进程结果具备文件级原子性。Receipt缺失、绑定不一致或所有子任务均已终态仍按现有fail-closed对账路径处理。
