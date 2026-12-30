@@ -86,6 +86,36 @@ class BinaryRubric:
 
 
 @dataclass(frozen=True)
+class EngineerBudgetContract:
+    """Immutable per-engineer execution budget bound to an envelope."""
+
+    max_model_tokens: int | None = None
+    max_attempts: int | None = None
+
+    def __post_init__(self) -> None:
+        values = (self.max_model_tokens, self.max_attempts)
+        if all(value is None for value in values):
+            raise EngineerEnvelopeError("engineer budget must set a limit")
+        if any(value is not None and (type(value) is not int or value <= 0)
+               for value in values):
+            raise EngineerEnvelopeError(
+                "engineer budget limits must be positive integers or None")
+
+    def to_dict(self) -> dict[str, int | None]:
+        return {
+            "max_model_tokens": self.max_model_tokens,
+            "max_attempts": self.max_attempts,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Mapping[str, Any]) -> "EngineerBudgetContract":
+        if (not isinstance(value, Mapping)
+                or set(value) != {"max_model_tokens", "max_attempts"}):
+            raise EngineerEnvelopeError("engineer budget fields do not match its contract")
+        return cls(value["max_model_tokens"], value["max_attempts"])
+
+
+@dataclass(frozen=True)
 class EngineerTaskEnvelope:
     """The only global-to-local contract an engineer receives."""
 
@@ -103,6 +133,7 @@ class EngineerTaskEnvelope:
     # Optional for legacy envelopes. New advisor-produced envelopes can bind
     # the engineer to a versioned model-specific prompt identity.
     prompt_profile: PromptProfile | None = None
+    budget_contract: EngineerBudgetContract | None = None
 
     def __post_init__(self) -> None:
         _text("task_id", self.task_id)
@@ -136,6 +167,10 @@ class EngineerTaskEnvelope:
             raise EngineerEnvelopeError(
                 "prompt_profile.task_types must include goal_engineer"
             )
+        if (self.budget_contract is not None
+                and not isinstance(self.budget_contract, EngineerBudgetContract)):
+            raise EngineerEnvelopeError(
+                "budget_contract must be an EngineerBudgetContract or None")
         if self.intent_slice.parent_goal_id != self.goal_id:
             raise EngineerEnvelopeError("intent_slice parent_goal_id must match goal_id")
         if self.intent_slice.generation != self.generation:
@@ -162,6 +197,8 @@ class EngineerTaskEnvelope:
         }
         if self.prompt_profile is not None:
             payload["prompt_profile"] = self.prompt_profile.to_dict()
+        if self.budget_contract is not None:
+            payload["budget_contract"] = self.budget_contract.to_dict()
         return payload
 
     def _digest(self) -> str:
@@ -180,8 +217,13 @@ class EngineerTaskEnvelope:
         if not isinstance(value, Mapping):
             raise EngineerEnvelopeError("engineer task envelope must be an object")
         expected = set(cls.__dataclass_fields__)
-        legacy = expected - {"prompt_profile"}
-        if set(value) != expected and set(value) != legacy:
+        allowed_fields = (
+            expected,
+            expected - {"prompt_profile"},
+            expected - {"budget_contract"},
+            expected - {"prompt_profile", "budget_contract"},
+        )
+        if set(value) not in allowed_fields:
             raise EngineerEnvelopeError("engineer task envelope fields do not match its contract")
         intent = IntentSlice.from_dict(value["intent_slice"])
         rubric = value["acceptance_rubric"]
@@ -199,6 +241,13 @@ class EngineerTaskEnvelope:
                 profile = PromptProfile.from_dict(raw_profile)
             except Exception as exc:
                 raise EngineerEnvelopeError("prompt_profile is invalid") from exc
+        raw_budget = value.get("budget_contract")
+        budget = None
+        if raw_budget is not None:
+            try:
+                budget = EngineerBudgetContract.from_dict(raw_budget)
+            except Exception as exc:
+                raise EngineerEnvelopeError("budget_contract is invalid") from exc
         return cls(
             task_id=value["task_id"], goal_id=value["goal_id"], generation=value["generation"],
             intent_slice=intent,
@@ -208,6 +257,7 @@ class EngineerTaskEnvelope:
             required_evidence=sequence("required_evidence"),
             report_schema=value["report_schema"], envelope_hash=value["envelope_hash"],
             prompt_profile=profile,
+            budget_contract=budget,
         )
 
 
@@ -625,7 +675,8 @@ def engineer_role_profile(envelope: EngineerTaskEnvelope):
 
 
 __all__ = [
-    "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError",
+    "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerBudgetContract",
+    "EngineerEnvelopeError",
     "EngineerTaskEnvelope", "binary_grade_from_tool_result", "evidence_ref_satisfies",
     "envelope_path_allowed", "path_allowlist_allowed",
     "engineer_role_profile", "engineer_subagent_request", "tool_evidence_refs",

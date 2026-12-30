@@ -4285,3 +4285,13 @@ B 为当前路径：同一崩溃顺序的回归夹具得到 `status=needs_reconc
 - **消融证据**　完整批次与不完整批次新增回归均通过。跨进程SSE真实子进程夹具收到3个事件，序号为`1,2,3`且无重复。Prompt profile定向测试通过，既有真实SVIP批次已记录顾问与工程师的独立版本和模板哈希。
 - **设计决策**　保留显式`goal_verifier`优先级。自动汇总只读取持久化批次证据，不采信模型自述，不改变权限、工具Allowlist或Rubric。真实写入批次仍需独立父Goal验证器，不能把本地离线回归外推为所有写任务自动完成。
 - **适用边界**　本次没有宣称Provider缓存跨模型迁移，也未验证多文件原子回滚。真实SVIP带显式Goal verifier的计划夹具中存在一个文件标记不匹配样本，父Goal按安全门停在`awaiting_verification`，该失败被保留为边界证据。
+
+### 2026-12-30　工程师Token预算绑定到不可变执行合同
+
+定位　`harness/src/oi_core/engineer_envelope.py`中的`EngineerBudgetContract`与`EngineerTaskEnvelope`，`harness/tools/web_chat/server.py`中的`start_engineer_batch`预算校验，以及对应Goal回归。
+
+- **原始问题**　工程师批次预算此前只在请求和运行时传递，没有进入EngineerTaskEnvelope的canonical内容与哈希。恢复或重放时，运行预算可能与顾问批准的执行合同不一致。
+- **最小方案**　新增不可变`EngineerBudgetContract`，绑定`max_model_tokens`和`max_attempts`，至少声明一个正整数限制，并纳入Envelope序列化和哈希。批次入口在存在合同预算时逐项校验请求预算，不匹配在派发前返回`invalid_child_budgets`。旧的无预算Envelope仍可读取，避免破坏历史夹具。
+- **消融证据**　预算篡改拒绝、预算不匹配拒绝和匹配传递回归通过。工程师Envelope、Web子代理和批次存储相关回归通过，未改变工具Allowlist、Prompt profile或Binary Grade语义。
+- **设计决策**　预算归属执行合同，由顾问批准的Envelope约束，运行时只能使用相同或已绑定的预算。没有为预算另造账本或循环，也没有把`max_turns`冒充Token预算写入合同。
+- **适用边界**　本步未验证真实SVIP预算耗尽率，也未覆盖跨进程恢复时旧预算合同与新代次预算的长期统计。Provider缓存句柄跨模型复用仍按未实现处理。

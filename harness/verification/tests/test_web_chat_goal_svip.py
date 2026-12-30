@@ -24,7 +24,8 @@ from oi_core.contracts import (
 )
 from oi_core.context_handoff import ContextHandoff, ContextHandoffError
 from oi_core.engineer_envelope import (
-    BinaryGrade, BinaryRubric, BinaryScore, EngineerReceipt, EngineerTaskEnvelope,
+    BinaryGrade, BinaryRubric, BinaryScore, EngineerBudgetContract,
+    EngineerReceipt, EngineerTaskEnvelope,
     engineer_subagent_request,
 )
 from oi_core.errors import ModelRequestError, ModelResponseErrorKind
@@ -732,6 +733,7 @@ class GoalWebContractTests(unittest.TestCase):
                 required_evidence: tuple[str, ...] = ("tool_success",),
                 tool_names: tuple[str, ...] | None = None,
                 paths: tuple[str, ...] | None = None,
+                budget_contract: EngineerBudgetContract | None = None,
                 ) -> GoalContractBundle:
         allowed_tools = tuple(sorted(tool_names or (tool_name,)))
         allowed_paths = tuple(sorted(paths or (path,)))
@@ -751,6 +753,7 @@ class GoalWebContractTests(unittest.TestCase):
             ),), required_evidence=required_evidence,
             report_schema="oi.engineer.report.v1",
             prompt_profile=prompt_profile,
+            budget_contract=budget_contract,
         )
         return GoalContractBundle(intent, envelope)
 
@@ -1305,6 +1308,16 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertNotEqual(first.envelope_hash, second.envelope_hash)
         tampered = first.to_dict()
         tampered["prompt_profile"] = fable.to_dict()
+        with self.assertRaisesRegex(ValueError, "envelope_hash"):
+            EngineerTaskEnvelope.from_dict(tampered)
+
+    def test_engineer_budget_contract_is_bound_into_envelope_hash(self):
+        first = self._bundle(
+            budget_contract=EngineerBudgetContract(max_model_tokens=111,
+                                                   max_attempts=2),
+        ).engineer_envelope
+        tampered = first.to_dict()
+        tampered["budget_contract"]["max_model_tokens"] = 222
         with self.assertRaisesRegex(ValueError, "envelope_hash"):
             EngineerTaskEnvelope.from_dict(tampered)
 
@@ -5448,6 +5461,134 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(
                     ledger["runtime_config"]["per_engineer_limits"],
                     call["per_engineer_limits"])
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_rejects_budget_contract_mismatch(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "budget-contract-mismatch", profile,
+                budget_contract=EngineerBudgetContract(max_model_tokens=111),
+            )
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                    "child_budgets": {
+                        bundle.engineer_envelope.task_id:
+                        {"max_model_tokens": 222},
+                    },
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "invalid_child_budgets")
+                self.assertFalse(bridge.calls)
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_accepts_matching_budget_contract(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "budget-contract-match", profile,
+                budget_contract=EngineerBudgetContract(max_model_tokens=111,
+                                                       max_attempts=2),
+            )
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                    "child_budgets": {
+                        bundle.engineer_envelope.task_id: {
+                            "max_model_tokens": 111,
+                            "max_request_attempts": 2,
+                        },
+                    },
+                })
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(
+                    result["children"][0]["budget"]["max_model_tokens"], 111)
+                self.assertEqual(
+                    result["children"][0]["budget"]["max_request_attempts"], 2)
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_requires_budget_for_selected_contract(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "budget-contract-required", profile,
+                budget_contract=EngineerBudgetContract(max_model_tokens=111),
+            )
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(session, (bundle,))
+                session.subagent_bridge = _BatchBridge()
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "invalid_child_budgets")
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_budget_validation_ignores_unselected_bundle(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            selected = self._bundle(
+                "budget-selected", profile, step_id="step-selected",
+                intent_id="intent-selected",
+                budget_contract=EngineerBudgetContract(max_model_tokens=111),
+            )
+            unselected = self._bundle(
+                "budget-unselected", profile, step_id="step-unselected",
+                path="workspace/b.txt", intent_id="intent-unselected",
+                budget_contract=EngineerBudgetContract(max_model_tokens=222),
+            )
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (selected, unselected))
+                session.subagent_bridge = _BatchBridge()
+                session.busy = True
+                session.active_run_id = "parent-run"
+                result = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [selected.engineer_envelope.task_id],
+                    "child_budgets": {
+                        selected.engineer_envelope.task_id:
+                        {"max_model_tokens": 111},
+                    },
+                })
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(len(result["children"]), 1)
             finally:
                 session.close()
 

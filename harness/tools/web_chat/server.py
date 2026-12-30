@@ -2669,6 +2669,27 @@ class ChatSession:
                                     "invalid_task_ids")
         bundles = tuple(by_task[task_id] for task_id in normalized_task_ids)
         envelopes = tuple(bundle.engineer_envelope for bundle in bundles)
+        if (per_engineer_limits is None
+                and any(envelope.budget_contract is not None
+                        for envelope in envelopes)):
+            return self._goal_error(
+                "child_budgets are required by engineer envelope contracts",
+                "invalid_child_budgets")
+        if per_engineer_limits is not None:
+            for envelope in envelopes:
+                contract = envelope.budget_contract
+                if contract is None:
+                    continue
+                limits_for_task = per_engineer_limits.get(envelope.task_id)
+                expected_limits = {
+                    "max_model_tokens": contract.max_model_tokens,
+                    "max_request_attempts": contract.max_attempts,
+                }
+                if any(limits_for_task.get(name) != value
+                       for name, value in expected_limits.items()):
+                    return self._goal_error(
+                        "child budget does not match engineer envelope",
+                        "invalid_child_budgets")
         with self.lock:
             dispatcher = getattr(self.subagent_bridge, "dispatcher", None)
             if dispatcher is None:

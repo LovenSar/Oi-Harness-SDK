@@ -72,7 +72,8 @@ from .goal import (
 from .goal_durable import DurableGoalRunner
 from .context_handoff import ContextHandoff, ContextHandoffError, can_reuse_provider_cache
 from .engineer_envelope import (
-    BinaryGrade, BinaryRubric, BinaryScore, EngineerEnvelopeError, EngineerTaskEnvelope,
+    BinaryGrade, BinaryRubric, BinaryScore, EngineerBudgetContract,
+    EngineerEnvelopeError, EngineerTaskEnvelope,
     binary_grade_from_tool_result,
     evidence_ref_satisfies,
     envelope_path_allowed, path_allowlist_allowed,
@@ -222,7 +223,8 @@ __all__ = [
     "GoalAdapter", "GoalContractBundle", "GoalContractBundleSet", "GoalController", "GoalDecision",
     "GoalSpec", "GoalState", "DurableGoalRunner",
     "ContextHandoff", "ContextHandoffError", "can_reuse_provider_cache",
-    "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerEnvelopeError", "EngineerTaskEnvelope",
+    "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerBudgetContract",
+    "EngineerEnvelopeError", "EngineerTaskEnvelope",
     "binary_grade_from_tool_result",
     "evidence_ref_satisfies",
     "envelope_path_allowed", "path_allowlist_allowed",
