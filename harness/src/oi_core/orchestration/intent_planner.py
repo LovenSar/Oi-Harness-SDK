@@ -13,13 +13,23 @@ import json
 from typing import Any
 
 from ..contracts import PromptProfile
-from ..engineer_envelope import BinaryRubric, EngineerTaskEnvelope
+from ..engineer_envelope import (
+    BinaryRubric,
+    EngineerEnvelopeError,
+    EngineerTaskEnvelope,
+)
 from ..goal import GoalContractBundle
-from ..intent_contract import IntentSlice
+from ..intent_contract import IntentContractError, IntentSlice
 
 
 class AdvisorPlanError(ValueError):
     """The advisor plan is malformed, incomplete, or outside host authority."""
+
+    _CATEGORIES = frozenset({"format", "schema", "authority", "binding", "host"})
+
+    def __init__(self, message: str, *, category: str = "schema") -> None:
+        super().__init__(message)
+        self.category = category if category in self._CATEGORIES else "schema"
 
 
 _PLAN_FIELDS = frozenset({"schema_version", "goal_id", "generation", "steps"})
@@ -41,49 +51,64 @@ _MAX_STEPS = 8
 def _replan_evidence(previous: Sequence[str], failure: Sequence[str]) -> tuple[str, ...]:
     """Keep prior evidence in order and append only new failure evidence."""
     if isinstance(failure, (str, bytes)) or not isinstance(failure, Sequence) or not failure:
-        raise AdvisorPlanError("failure_evidence must be non-empty")
+        raise AdvisorPlanError("failure_evidence must be non-empty", category="host")
     for name, items in (("previous evidence", previous),
                         ("failure evidence", failure)):
         if isinstance(items, (str, bytes)) or not isinstance(items, Sequence):
-            raise AdvisorPlanError(f"{name} must be a sequence")
+            raise AdvisorPlanError(f"{name} must be a sequence", category="host")
         for item in items:
             if not isinstance(item, str) or not item.strip() or len(item) > 1024:
-                raise AdvisorPlanError(f"{name} contains invalid evidence")
+                raise AdvisorPlanError(
+                    f"{name} contains invalid evidence", category="host")
     previous_items = tuple(previous)
     if len(set(previous_items)) != len(previous_items):
-        raise AdvisorPlanError("previous evidence must not contain duplicates")
+        raise AdvisorPlanError(
+            "previous evidence must not contain duplicates", category="host")
     known = set(previous_items)
     return previous_items + tuple(
         item for item in sorted(set(failure)) if item not in known
     )
 
 
-def _text(name: str, value: Any) -> str:
+def _text(name: str, value: Any, *, category: str = "schema") -> str:
     if not isinstance(value, str) or not value.strip():
-        raise AdvisorPlanError(f"{name} must be non-empty text")
+        raise AdvisorPlanError(f"{name} must be non-empty text", category=category)
     if len(value) > 4096:
-        raise AdvisorPlanError(f"{name} is too long")
+        raise AdvisorPlanError(f"{name} is too long", category=category)
     return value
 
 
 def _exact_object(name: str, value: Any, fields: frozenset[str]) -> Mapping[str, Any]:
     if not isinstance(value, Mapping) or set(value) != fields:
-        raise AdvisorPlanError(f"{name} fields do not match the advisor contract")
+        raise AdvisorPlanError(
+            f"{name} fields do not match the advisor contract", category="schema")
     return value
 
 
-def _ordered_items(name: str, value: Any, *, required: bool) -> tuple[str, ...]:
+def _ordered_items(
+        name: str, value: Any, *, required: bool,
+        category: str = "schema",
+        allowed: frozenset[str] | None = None,
+        authority_message: str = "") -> tuple[str, ...]:
     if not isinstance(value, (list, tuple)):
-        raise AdvisorPlanError(f"{name} must be an array")
+        raise AdvisorPlanError(f"{name} must be an array", category=category)
     if required and not value:
-        raise AdvisorPlanError(f"{name} must be non-empty")
+        raise AdvisorPlanError(f"{name} must be non-empty", category=category)
+    if allowed is not None and any(
+            isinstance(item, str) and item.strip() and item not in allowed
+            for item in value):
+        raise AdvisorPlanError(
+            authority_message or f"{name} exceeds its authorized set",
+            category="authority")
     if any(not isinstance(item, str) or not item.strip() for item in value):
-        raise AdvisorPlanError(f"{name} must contain non-empty strings")
+        raise AdvisorPlanError(
+            f"{name} must contain non-empty strings", category=category)
     if len(value) > 128 or any(len(item) > 1024 for item in value):
-        raise AdvisorPlanError(f"{name} exceeds the item limit")
+        raise AdvisorPlanError(f"{name} exceeds the item limit", category=category)
     items = tuple(value)
     if len(set(items)) != len(items) or tuple(sorted(items)) != items:
-        raise AdvisorPlanError(f"{name} must be unique and sorted")
+        raise AdvisorPlanError(
+            f"{name} must be unique and sorted", category=category)
     return items
 
 
@@ -103,7 +128,8 @@ def _evidence_items(name: str, value: Any) -> tuple[str, ...]:
             if (isinstance(item, str) and item.strip()
                     and not _supported_evidence_reference(item)):
                 raise AdvisorPlanError(
-                    f"{name} contains unsupported evidence reference: {item}")
+                    f"{name} contains unsupported evidence reference: {item}",
+                    category="schema")
     return _ordered_items(name, value, required=True)
 
 
@@ -111,19 +137,22 @@ def _decode_plan(value: str | Mapping[str, Any]) -> Mapping[str, Any]:
     if isinstance(value, Mapping):
         return value
     if not isinstance(value, str) or not value.strip():
-        raise AdvisorPlanError("advisor response must be JSON object text")
+        raise AdvisorPlanError(
+            "advisor response must be JSON object text", category="format")
     text = value.strip()
     if text.startswith("```"):
         lines = text.splitlines()
         if len(lines) < 3 or not lines[-1].strip().startswith("```"):
-            raise AdvisorPlanError("advisor JSON fence is incomplete")
+            raise AdvisorPlanError("advisor JSON fence is incomplete", category="format")
         text = "\n".join(lines[1:-1]).strip()
     try:
         parsed = json.loads(text)
     except (TypeError, ValueError) as exc:
-        raise AdvisorPlanError("advisor response is not valid JSON") from exc
+        raise AdvisorPlanError(
+            "advisor response is not valid JSON", category="format") from exc
     if not isinstance(parsed, Mapping):
-        raise AdvisorPlanError("advisor response must be a JSON object")
+        raise AdvisorPlanError(
+            "advisor response must be a JSON object", category="format")
     return parsed
 
 
@@ -134,28 +163,34 @@ class AdvisorIntentPlanner:
                  authorized_tools: Sequence[str], authorized_paths: Sequence[str],
                  report_schema: str = "oi.engineer.report.v1",
                  engineer_prompt_profile: PromptProfile | None = None) -> None:
-        self.goal_id = _text("goal_id", goal_id)
-        self.parent_intent_hash = _text("parent_intent_hash", parent_intent_hash)
+        self.goal_id = _text("goal_id", goal_id, category="host")
+        self.parent_intent_hash = _text(
+            "parent_intent_hash", parent_intent_hash, category="host")
         if (len(self.parent_intent_hash) != 64
                 or any(char not in "0123456789abcdef" for char in self.parent_intent_hash)):
-            raise AdvisorPlanError("parent_intent_hash must be a lowercase SHA-256 digest")
+            raise AdvisorPlanError(
+                "parent_intent_hash must be a lowercase SHA-256 digest",
+                category="host")
         if type(generation) is not int or generation < 0:
-            raise AdvisorPlanError("generation must be a non-negative integer")
+            raise AdvisorPlanError(
+                "generation must be a non-negative integer", category="host")
         self.generation = generation
         self.authorized_tools = frozenset(_ordered_items(
-            "authorized_tools", authorized_tools, required=False))
+            "authorized_tools", authorized_tools, required=False, category="host"))
         self.authorized_paths = frozenset(_ordered_items(
-            "authorized_paths", authorized_paths, required=True))
-        self.report_schema = _text("report_schema", report_schema)
+            "authorized_paths", authorized_paths, required=True, category="host"))
+        self.report_schema = _text("report_schema", report_schema, category="host")
         self.inherited_evidence_refs: tuple[str, ...] = ()
         if (engineer_prompt_profile is not None
                 and not isinstance(engineer_prompt_profile, PromptProfile)):
             raise AdvisorPlanError(
-                "engineer_prompt_profile must be a PromptProfile or None")
+                "engineer_prompt_profile must be a PromptProfile or None",
+                category="host")
         if (engineer_prompt_profile is not None
                 and "goal_engineer" not in engineer_prompt_profile.task_types):
             raise AdvisorPlanError(
-                "engineer_prompt_profile task_types must include goal_engineer")
+                "engineer_prompt_profile task_types must include goal_engineer",
+                category="host")
         self.engineer_prompt_profile = engineer_prompt_profile
 
     @classmethod
@@ -170,7 +205,8 @@ class AdvisorIntentPlanner:
         remains a pending proposal until the host explicitly approves it.
         """
         if not isinstance(previous_bundle, GoalContractBundle):
-            raise AdvisorPlanError("previous_bundle must be a GoalContractBundle")
+            raise AdvisorPlanError(
+                "previous_bundle must be a GoalContractBundle", category="host")
         intent = previous_bundle.intent_slice
         envelope = previous_bundle.engineer_envelope
         inherited = _replan_evidence(intent.evidence_refs, failure_evidence)
@@ -191,29 +227,31 @@ class AdvisorIntentPlanner:
     def _bundle(self, step: Mapping[str, Any]) -> GoalContractBundle:
         task_id = _text("task_id", step["task_id"])
         step_id = _text("step_id", step["step_id"])
-        tools = _ordered_items("tool_allowlist", step["tool_allowlist"], required=False)
-        paths = _ordered_items("path_allowlist", step["path_allowlist"], required=True)
-        if not set(tools).issubset(self.authorized_tools):
-            raise AdvisorPlanError(f"{task_id} requests an unauthorized tool")
-        if not set(paths).issubset(self.authorized_paths):
-            raise AdvisorPlanError(f"{task_id} requests an unauthorized path")
+        tools = _ordered_items(
+            "tool_allowlist", step["tool_allowlist"], required=False,
+            allowed=self.authorized_tools,
+            authority_message=f"{task_id} requests an unauthorized tool")
+        paths = _ordered_items(
+            "path_allowlist", step["path_allowlist"], required=True,
+            allowed=self.authorized_paths,
+            authority_message=f"{task_id} requests an unauthorized path")
         authorization_scope = _ordered_items(
-            "authorization_scope", step["authorization_scope"], required=True)
-        if not set(authorization_scope).issubset(self.authorized_paths):
-            raise AdvisorPlanError(f"{task_id} expands the authorized scope")
-        if not set(authorization_scope).issubset(paths):
-            raise AdvisorPlanError(f"{task_id} scope exceeds its path allowlist")
+            "authorization_scope", step["authorization_scope"], required=True,
+            allowed=frozenset(paths),
+            authority_message=f"{task_id} scope exceeds its path allowlist")
         step_report_schema = _text("report_schema", step["report_schema"])
         if step_report_schema != self.report_schema:
-            raise AdvisorPlanError(f"{task_id} changes the report schema")
+            raise AdvisorPlanError(
+                f"{task_id} changes the report schema", category="authority")
         rubric_payload = step["acceptance_rubric"]
         if not isinstance(rubric_payload, (list, tuple)) or not rubric_payload:
-            raise AdvisorPlanError("acceptance_rubric must be a non-empty array")
+            raise AdvisorPlanError(
+                "acceptance_rubric must be a non-empty array", category="schema")
         rubric: list[BinaryRubric] = []
         for item in rubric_payload:
             item = _exact_object("rubric", item, _RUBRIC_FIELDS)
             if item["rubric_version"] != 1:
-                raise AdvisorPlanError("unsupported rubric version")
+                raise AdvisorPlanError("unsupported rubric version", category="schema")
             rubric.append(BinaryRubric(
                 _text("rubric_id", item["rubric_id"]),
                 _text("pass_condition", item["pass_condition"]),
@@ -222,47 +260,65 @@ class AdvisorIntentPlanner:
             ))
         rubric_ids = tuple(item.rubric_id for item in rubric)
         if len(set(rubric_ids)) != len(rubric_ids) or tuple(sorted(rubric_ids)) != rubric_ids:
-            raise AdvisorPlanError("rubric ids must be unique and sorted")
-        intent = IntentSlice(
-            intent_id=f"{self.goal_id}:{step_id}",
-            parent_goal_id=self.goal_id,
-            parent_intent_hash=self.parent_intent_hash,
-            step_id=step_id,
-            objective=_text("objective", step["objective"]),
-            authorization_scope=authorization_scope,
-            prohibitions=_ordered_items(
-                "prohibitions", step["prohibitions"], required=True),
-            acceptance=_text("acceptance", step["acceptance"]),
-            evidence_refs=self.inherited_evidence_refs,
-            generation=self.generation,
-        )
-        envelope = EngineerTaskEnvelope(
-            task_id=task_id, goal_id=self.goal_id, generation=self.generation,
-            intent_slice=intent, tool_allowlist=tools, path_allowlist=paths,
-            acceptance_rubric=tuple(rubric),
-            required_evidence=_evidence_items(
-                "required_evidence", step["required_evidence"]),
-            report_schema=step_report_schema,
-            prompt_profile=self.engineer_prompt_profile,
-        )
+            raise AdvisorPlanError(
+                "rubric ids must be unique and sorted", category="schema")
+        try:
+            intent = IntentSlice(
+                intent_id=f"{self.goal_id}:{step_id}",
+                parent_goal_id=self.goal_id,
+                parent_intent_hash=self.parent_intent_hash,
+                step_id=step_id,
+                objective=_text("objective", step["objective"]),
+                authorization_scope=authorization_scope,
+                prohibitions=_ordered_items(
+                    "prohibitions", step["prohibitions"], required=True),
+                acceptance=_text("acceptance", step["acceptance"]),
+                evidence_refs=self.inherited_evidence_refs,
+                generation=self.generation,
+            )
+            envelope = EngineerTaskEnvelope(
+                task_id=task_id, goal_id=self.goal_id, generation=self.generation,
+                intent_slice=intent, tool_allowlist=tools, path_allowlist=paths,
+                acceptance_rubric=tuple(rubric),
+                required_evidence=_evidence_items(
+                    "required_evidence", step["required_evidence"]),
+                report_schema=step_report_schema,
+                prompt_profile=self.engineer_prompt_profile,
+            )
+        except (IntentContractError, EngineerEnvelopeError) as exc:
+            raise AdvisorPlanError(
+                "advisor step violates the contract", category="schema") from exc
         return GoalContractBundle(intent, envelope)
 
     def parse(self, value: str | Mapping[str, Any]) -> tuple[GoalContractBundle, ...]:
         """Validate one complete plan. Any invalid step rejects the whole plan."""
         plan = _exact_object("advisor plan", _decode_plan(value), _PLAN_FIELDS)
         if plan["schema_version"] != 1:
-            raise AdvisorPlanError("unsupported advisor plan schema version")
+            raise AdvisorPlanError(
+                "unsupported advisor plan schema version", category="schema")
+        if (not isinstance(plan["goal_id"], str)
+                or not plan["goal_id"].strip()
+                or len(plan["goal_id"]) > 4096
+                or type(plan["generation"]) is not int
+                or plan["generation"] < 0):
+            raise AdvisorPlanError(
+                "advisor plan binding fields have invalid types or values",
+                category="schema")
         if plan["goal_id"] != self.goal_id or plan["generation"] != self.generation:
-            raise AdvisorPlanError("advisor plan Goal binding does not match the host")
+            raise AdvisorPlanError(
+                "advisor plan Goal binding does not match the host",
+                category="binding")
         steps = plan["steps"]
         if not isinstance(steps, (list, tuple)) or not steps or len(steps) > _MAX_STEPS:
-            raise AdvisorPlanError("steps must contain between 1 and 8 items")
+            raise AdvisorPlanError(
+                "steps must contain between 1 and 8 items", category="schema")
         bundles = tuple(self._bundle(_exact_object("step", item, _STEP_FIELDS))
                         for item in steps)
         task_ids = tuple(bundle.engineer_envelope.task_id for bundle in bundles)
         step_ids = tuple(bundle.intent_slice.step_id for bundle in bundles)
         if len(set(task_ids)) != len(task_ids) or len(set(step_ids)) != len(step_ids):
-            raise AdvisorPlanError("task_id and step_id must be unique")
+            raise AdvisorPlanError(
+                "task_id and step_id must be unique", category="schema")
         return bundles
 
 

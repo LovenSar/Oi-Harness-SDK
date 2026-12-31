@@ -247,8 +247,8 @@ def test_advisor_service_keeps_descriptive_evidence_fail_closed():
     result = _run(_service(adapter))
 
     assert result.accepted is False
-    assert result.classification == "ADVISOR_PLAN_INVALID"
-    assert result.reason == "advisor plan failed validation"
+    assert result.classification == "FORMAT_ERROR"
+    assert result.reason == "advisor_plan_schema_invalid"
     assert result.bundles == ()
 
 
@@ -362,7 +362,8 @@ def test_advisor_service_rejects_invalid_scope_type_before_model_call():
 def test_advisor_service_rejects_invalid_plan_and_model_profile_before_execution():
     invalid = _FakeAdapter(ModelResponse(text="{}"))
     invalid_result = _run(_service(invalid))
-    assert invalid_result.classification == "ADVISOR_PLAN_INVALID"
+    assert invalid_result.classification == "FORMAT_ERROR"
+    assert invalid_result.reason == "advisor_plan_schema_invalid"
     assert invalid_result.bundles == ()
     assert len(invalid.calls) == 1
 
@@ -372,6 +373,73 @@ def test_advisor_service_rejects_invalid_plan_and_model_profile_before_execution
     assert mismatch_result.classification == "ADVISOR_PLAN_INVALID"
     assert mismatch_result.bundles == ()
     assert mismatch.calls == []
+
+
+def test_advisor_service_distinguishes_invalid_json_from_schema_error():
+    invalid_json = _FakeAdapter(ModelResponse(
+        text='{"schema_version": 1', finish_reason="stop"))
+    missing_field = _FakeAdapter(ModelResponse(
+        text=json.dumps({key: value for key, value in _plan().items()
+                         if key != "goal_id"}), finish_reason="stop"))
+
+    json_result = _run(_service(invalid_json))
+    schema_result = _run(_service(missing_field))
+
+    assert json_result.classification == "FORMAT_ERROR"
+    assert json_result.reason == "advisor_response_invalid_json"
+    assert schema_result.classification == "FORMAT_ERROR"
+    assert schema_result.reason == "advisor_plan_schema_invalid"
+    assert json_result.bundles == schema_result.bundles == ()
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("goal_id", 123),
+    ("generation", "2"),
+])
+def test_advisor_service_classifies_binding_field_type_error_as_schema(
+        field, value):
+    plan = _plan()
+    plan[field] = value
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(plan), finish_reason="stop"))
+
+    result = _run(_service(adapter))
+
+    assert result.accepted is False
+    assert result.classification == "FORMAT_ERROR"
+    assert result.reason == "advisor_plan_schema_invalid"
+    assert result.bundles == ()
+
+
+@pytest.mark.parametrize(("case", "classification", "reason"), [
+    ("tool", "ADVISOR_PLAN_INVALID", "advisor_plan_authority_violation"),
+    ("path", "ADVISOR_PLAN_INVALID", "advisor_plan_authority_violation"),
+    ("scope", "ADVISOR_PLAN_INVALID", "advisor_plan_authority_violation"),
+    ("goal", "ADVISOR_PLAN_INVALID", "advisor_plan_binding_mismatch"),
+    ("generation", "ADVISOR_PLAN_INVALID", "advisor_plan_binding_mismatch"),
+])
+def test_advisor_service_keeps_model_boundary_violations_non_retryable(
+        case, classification, reason):
+    plan = _plan()
+    if case == "tool":
+        plan["steps"][0]["tool_allowlist"] = ["write_file", "read_file"]
+    elif case == "path":
+        plan["steps"][0]["path_allowlist"] = ["src/b.txt", "src/a.txt"]
+    elif case == "scope":
+        plan["steps"][0]["authorization_scope"] = ["src/b.txt", "src/a.txt"]
+    elif case == "goal":
+        plan["goal_id"] = "other-goal"
+    else:
+        plan["generation"] = 3
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(plan), finish_reason="stop"))
+
+    result = _run(_service(adapter))
+
+    assert result.accepted is False
+    assert result.classification == classification
+    assert result.reason == reason
+    assert result.bundles == ()
 
 
 def test_advisor_service_does_not_execute_tool_calls_from_adapter():
@@ -482,8 +550,13 @@ def test_advisor_service_replan_inherits_or_explicitly_rebinds_engineer_profile(
     assert replaced_result.bundles[0].engineer_envelope.prompt_profile == replacement
 
 
-@pytest.mark.parametrize("case", ["tool", "path", "generation"])
-def test_advisor_service_replan_fails_closed_on_model_boundary_violation(case):
+@pytest.mark.parametrize(("case", "reason"), [
+    ("tool", "advisor_plan_authority_violation"),
+    ("path", "advisor_plan_authority_violation"),
+    ("generation", "advisor_plan_binding_mismatch"),
+])
+def test_advisor_service_replan_fails_closed_on_model_boundary_violation(
+        case, reason):
     plan = _next_plan()
     if case == "tool":
         plan["steps"][0]["tool_allowlist"] = ["read_file", "write_file"]
@@ -502,7 +575,7 @@ def test_advisor_service_replan_fails_closed_on_model_boundary_violation(case):
 
     assert result.accepted is False
     assert result.classification == "ADVISOR_PLAN_INVALID"
-    assert result.reason == "advisor plan failed validation"
+    assert result.reason == reason
     assert result.bundles == ()
     assert len(adapter.calls) == 1
 

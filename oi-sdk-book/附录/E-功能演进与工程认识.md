@@ -5619,3 +5619,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实结果**　仍为4/5`accepted`。第3次原始响应仍是合法JSON但漏掉必需`goal_id`，被契约以`ADVISOR_PLAN_INVALID`拒绝。每次输入Token为1220，比基线1198多22；输出Token为631、652、575、583、854，均值659.0；墙钟均值8.404秒，没有相对基线7.535秒改善。无Provider容量、传输、模型拒答或内容过滤信号。
 - **结论与决策**　`json_object`只约束JSON语法，不保证必需字段。该模式没有提高本夹具成功率，且增加请求开销，因此不设为默认；继续保留严格解析与失败证据，不通过服务端静默补字段绕过模型错误。
 - **原始证据**　`_temp/real-svip-safe-replan-5x-20261231-195721-json-object/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`。
+
+### 2026-12-31　区分顾问计划格式错误与权限边界失败
+
+- **原始问题**　顾问计划解析此前只有一种`AdvisorPlanError`，服务层把语法错误、缺字段或Schema错误、工具或路径越权、Goal绑定错误统一记为`ADVISOR_PLAN_INVALID`。Web低输出预算重试也会处理这一类，使模型尝试扩大权限或绑定错误Goal与普通格式缺陷无法形成不同控制决策。
+- **最小方案**　给现有解析异常增加受控分类，不新增解析器或自动修补逻辑。合法JSON但缺必需字段或字段类型错误归为`FORMAT_ERROR / advisor_plan_schema_invalid`，JSON语法错误归为`FORMAT_ERROR / advisor_response_invalid_json`；工具、路径或授权范围越界归为`ADVISOR_PLAN_INVALID / advisor_plan_authority_violation`，字段类型正确但`goal_id`或`generation`与宿主不符时归为`ADVISOR_PLAN_INVALID / advisor_plan_binding_mismatch`。权限判定先于数组排序和去重，防止未授权项被组合格式缺陷遮住。Web只对`INCOMPLETE_REASONING`和上述两个格式原因执行已有的一次有界重试，拒绝、Provider过滤、权限越界、绑定错误、宿主合同错误和传输错误均不重试；重试元数据用`initial_reason`保留原始细分原因。
+- **消融证据**　用新解析路径回放历史真实失败原文`_temp/real-svip-safe-replan-5x-20261231-195149/raw-response-01.txt`，其原始SHA-256为`3db7b3ef4d74a88d8591afde851bc6a63e0dbb9afda777601f3423224f2be76b`。旧结果为`ADVISOR_PLAN_INVALID`，新复算为`FORMAT_ERROR / advisor_plan_schema_invalid`且Bundle数量为0。该负例改变了分类与控制边界；去掉`category`映射时，格式失败和越权输出会重新共享同一个可重试类别。
+- **测试与真实复测**　规划器和顾问服务定向70项通过，Web重试边界定向6项、6个子测试通过，全量Web Goal测试217项、71个子测试通过，相邻编排、Goal和持久化回归299项通过，`arch_guard.py` 7/7通过。相同安全重规划夹具真实SVIP复测5次为4次`accepted`、1次`INCOMPLETE_REASONING`，没有Provider容量、内容过滤、模型拒答或传输错误；原始汇总为`_temp/real-svip-safe-replan-5x-20261231-200420/summary.json`。该批没有自然出现格式失败，因此只证明当前链路可运行，不写成成功率提升。
+- **适用边界**　本次只闭合失败分类和已有Web重试边界，不静默补字段，不把权限或Goal绑定违规交给模型重写，也不把`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`混成格式错误。尚未把安全重规划接入Web审批替换、执行调度、自动恢复或多代工程师续跑，也未验证跨模型交接和Provider缓存句柄复用。

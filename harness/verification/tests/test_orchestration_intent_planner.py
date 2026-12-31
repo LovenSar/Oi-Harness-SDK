@@ -142,6 +142,53 @@ def test_advisor_plan_rejects_malformed_or_mixed_generation_steps():
         _planner().parse(_plan(_step(), duplicate))
 
 
+def test_advisor_plan_error_categories_separate_format_schema_authority_binding():
+    with pytest.raises(AdvisorPlanError) as invalid_json:
+        _planner().parse('{"schema_version": 1')
+    missing_field = _plan(_step())
+    missing_field.pop("goal_id")
+    with pytest.raises(AdvisorPlanError) as schema:
+        _planner().parse(missing_field)
+    with pytest.raises(AdvisorPlanError) as authority:
+        _planner().parse(_plan(_step(tool_allowlist=["bash"])))
+    with pytest.raises(AdvisorPlanError) as binding:
+        _planner().parse({**_plan(_step()), "generation": 3})
+    with pytest.raises(AdvisorPlanError) as host:
+        AdvisorIntentPlanner(
+            goal_id="goal-1", parent_intent_hash="not-a-digest", generation=2,
+            authorized_tools=("read_file",),
+            authorized_paths=("src/a.txt",),
+        )
+
+    assert invalid_json.value.category == "format"
+    assert schema.value.category == "schema"
+    assert authority.value.category == "authority"
+    assert binding.value.category == "binding"
+    assert host.value.category == "host"
+
+    wrong_type = _plan(_step())
+    wrong_type["generation"] = "2"
+    with pytest.raises(AdvisorPlanError) as schema_type:
+        _planner().parse(wrong_type)
+
+    assert schema_type.value.category == "schema"
+
+
+@pytest.mark.parametrize(("field", "values"), [
+    ("tool_allowlist", ["write_file", "bash"]),
+    ("tool_allowlist", ["bash", "bash"]),
+    ("path_allowlist", ["src/other.txt", "src/a.txt"]),
+    ("authorization_scope", ["src/other.txt", "src/a.txt"]),
+])
+def test_advisor_plan_authority_precedes_canonical_order_checks(field, values):
+    step = _step(**{field: values})
+
+    with pytest.raises(AdvisorPlanError) as error:
+        _planner().parse(_plan(step))
+
+    assert error.value.category == "authority"
+
+
 def test_advisor_plan_does_not_call_models_or_execute_tools():
     planner = _planner()
     bundles = planner.parse(_plan(_step()))

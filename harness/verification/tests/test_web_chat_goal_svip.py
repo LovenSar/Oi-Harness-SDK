@@ -175,13 +175,29 @@ class _RetryAdvisorFakeModel(_AdvisorFakeModel):
             self.last_messages = list(messages)
             self.last_context = request_context
             return ModelResponse(
-                text="{}", input_tokens=10, output_tokens=8,
+                text="{", input_tokens=10, output_tokens=8,
                 finish_reason="stop",
             )
         if self.plan_calls == 1 and self.first_kind == "invalid_missing":
             self.last_messages = list(messages)
             self.last_context = request_context
             return ModelResponse(text="{}", finish_reason="stop")
+        if self.plan_calls == 1 and self.first_kind in {
+                "unauthorized_tool", "wrong_goal"}:
+            self.last_messages = list(messages)
+            self.last_context = request_context
+            response = super().complete_with_context(messages, request_context)
+            plan = json.loads(response.text)
+            if self.first_kind == "unauthorized_tool":
+                plan["steps"][0]["tool_allowlist"] = ["write_file", "read_file"]
+            else:
+                plan["goal_id"] = "other-goal"
+            return ModelResponse(
+                text=json.dumps(plan, ensure_ascii=False),
+                input_tokens=response.input_tokens,
+                output_tokens=response.output_tokens,
+                finish_reason=response.finish_reason,
+            )
         if self.plan_calls == 1 and self.first_kind == "transport":
             self.last_messages = list(messages)
             self.last_context = request_context
@@ -5015,7 +5031,10 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(adapter.plan_calls, 2)
                 self.assertEqual(
                     result["plan"]["retry"]["reason"],
-                    "ADVISOR_PLAN_INVALID")
+                    "FORMAT_ERROR")
+                self.assertEqual(
+                    result["plan"]["retry"]["initial_reason"],
+                    "advisor_response_invalid_json")
                 self.assertEqual(
                     result["plan"]["retry"]["retry_max_output_tokens"],
                     1024)
@@ -5035,6 +5054,40 @@ class GoalWebContractTests(unittest.TestCase):
                           + retry["retry_duration_seconds"], 3))
             finally:
                 session.close()
+
+    def test_goal_plan_does_not_retry_authority_or_binding_violation(self):
+        for first_kind, reason in (
+                ("unauthorized_tool", "advisor_plan_authority_violation"),
+                ("wrong_goal", "advisor_plan_binding_mismatch")):
+            with self.subTest(first_kind=first_kind):
+                with TemporaryDirectory() as tmp:
+                    adapter = _RetryAdvisorFakeModel(first_kind)
+                    session = ChatSession(
+                        Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                        prompt_profile=self._advisor_profile(adapter.model),
+                        engineer_prompt_profile=self._engineer_profile(),
+                    )
+                    try:
+                        result = session.goal_action({
+                            "action": "plan", "goal_id": "goal-plan",
+                            "parent_intent_hash": "a" * 64, "generation": 1,
+                            "objective": "拆分授权文件闭环",
+                            "acceptance": "得到计划",
+                            "authorized_tools": ["read_file"],
+                            "authorized_paths": ["workspace/a.txt"],
+                            "prohibitions": ["不得读取其他路径"],
+                            "report_schema": "oi.engineer.report.v1",
+                            "max_output_tokens": 512,
+                        })
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(adapter.plan_calls, 1)
+                        self.assertEqual(
+                            result["plan"]["classification"],
+                            "ADVISOR_PLAN_INVALID")
+                        self.assertEqual(result["plan"]["reason"], reason)
+                        self.assertNotIn("retry", result["plan"])
+                    finally:
+                        session.close()
 
     def test_goal_plan_does_not_retry_refusal_or_provider_filter(self):
         for first_kind, classification in (
@@ -5118,6 +5171,9 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertFalse(result["ok"])
                 self.assertEqual(adapter.plan_calls, 2)
                 retry = result["plan"]["retry"]
+                self.assertEqual(
+                    retry["initial_reason"],
+                    "advisor_plan_schema_invalid")
                 self.assertFalse(retry["usage_complete"])
                 self.assertIsNone(retry["cumulative_input_tokens"])
                 self.assertIsNone(retry["cumulative_output_tokens"])

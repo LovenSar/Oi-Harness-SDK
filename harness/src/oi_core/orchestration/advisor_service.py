@@ -28,6 +28,13 @@ _INCOMPLETE = ModelResponseErrorKind.INCOMPLETE_REASONING.value
 _INCOMPLETE_REQUEST = ModelErrorKind.INCOMPLETE_RESPONSE.value
 _DEADLINE_REQUEST = ModelErrorKind.DEADLINE_EXCEEDED.value
 _BUDGET_REQUEST = ModelErrorKind.BUDGET_EXCEEDED.value
+_PLAN_VALIDATION_FAILURES = {
+    "format": ("FORMAT_ERROR", "advisor_response_invalid_json"),
+    "schema": ("FORMAT_ERROR", "advisor_plan_schema_invalid"),
+    "authority": ("ADVISOR_PLAN_INVALID", "advisor_plan_authority_violation"),
+    "binding": ("ADVISOR_PLAN_INVALID", "advisor_plan_binding_mismatch"),
+    "host": ("ADVISOR_PLAN_INVALID", "host planning contract invalid"),
+}
 
 _AUTHORIZATION_SCOPE_CONTRACT = (
     "authorization_scope 是路径字符串数组；每个元素必须逐字复制同一步 "
@@ -514,10 +521,13 @@ class AdvisorPlanService:
                                  profile=profile)
         try:
             bundles = planner.parse(response.text)
-        except AdvisorPlanError:
-            return self._failure("ADVISOR_PLAN_INVALID", started=started,
-                                 response=response, reason="advisor plan failed validation",
-                                 profile=profile)
+        except AdvisorPlanError as exc:
+            classification, reason = _PLAN_VALIDATION_FAILURES.get(
+                exc.category,
+                ("ADVISOR_PLAN_INVALID", "advisor plan failed validation"),
+            )
+            return self._failure(classification, started=started,
+                                 response=response, reason=reason, profile=profile)
         return AdvisorPlanResult(
             accepted=True, classification="accepted", bundles=tuple(bundles),
             prompt_profile=profile, model=model,

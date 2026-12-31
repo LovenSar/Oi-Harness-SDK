@@ -2240,8 +2240,11 @@ class ChatSession:
             and (
                 result.classification == "INCOMPLETE_REASONING"
                 or (
-                    result.classification == "ADVISOR_PLAN_INVALID"
-                    and result.reason == "advisor plan failed validation"
+                    result.classification == "FORMAT_ERROR"
+                    and result.reason in {
+                        "advisor_response_invalid_json",
+                        "advisor_plan_schema_invalid",
+                    }
                 )
             )
         )
@@ -2270,6 +2273,7 @@ class ChatSession:
             plan_retry = {
                 "attempted": True,
                 "reason": result.classification,
+                "initial_reason": result.reason,
                 "initial_max_output_tokens": requested_max_output_tokens,
                 "retry_max_output_tokens": retry_max_output_tokens,
             }
