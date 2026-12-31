@@ -992,6 +992,20 @@ def test_corrupt_state_file_is_reported(tmp_path: Path):
         controller.load_state()
 
 
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None])
+def test_goal_state_from_dict_rejects_non_boolean_handoff_confirmed(value):
+    payload = GoalState(
+        status="paused",
+        goal_id="goal-strict-bool",
+        objective="确认严格布尔恢复",
+        acceptance="非法布尔表示必须拒绝",
+    ).to_dict()
+    payload["handoff_confirmed"] = value
+
+    with pytest.raises(TypeError, match="handoff_confirmed must be boolean"):
+        GoalState.from_dict(payload)
+
+
 def test_legacy_state_without_revision_loads(tmp_path: Path):
     state_path = tmp_path / "legacy.json"
     spec = _spec()

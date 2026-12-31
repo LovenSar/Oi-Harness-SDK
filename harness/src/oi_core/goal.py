@@ -641,7 +641,7 @@ class GoalState:
                 None if payload.get("context_handoff") is None
                 else ContextHandoff.from_dict(payload["context_handoff"])
             ),
-            handoff_confirmed=bool(payload.get("handoff_confirmed", False)),
+            handoff_confirmed=payload.get("handoff_confirmed", False),
             task_id=payload.get("task_id", ""),
             task_generation=payload.get("task_generation"),
             last_grade=(None if payload.get("last_grade") is None

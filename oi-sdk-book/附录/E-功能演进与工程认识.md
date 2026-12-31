@@ -5831,3 +5831,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **单因素消融**　A 基线新增两项回归均失败：控制器级 `test_confirm_handoff_mismatch_with_persist_leaves_sidecar_untouched` 在错误绑定后看到侧车字节被重写、修订号从 4 变成 5；Web 级 `test_resume_handoff_binding_mismatch_does_not_advance_sidecar` 看到侧车被推进而 SQLite 快照停留在 3。B 候选只调整不匹配分支后两项通过：错误绑定不触发 `persist`，侧车字节与 SQLite 快照都不变；随后以正确绑定恢复，候选修订号 5 经精确快照 CAS 提交，SQLite 与侧车最终都为已确认的修订号 5。
 - **验证结果**　`test_goal.py` 与 `test_goal_durable.py` 合计 `204 passed`。完整 `test_web_chat_goal_svip.py` 为 `300 passed, 106 subtests passed`。`arch_guard.py` 7/7 通过，`py_compile` 与 `git diff --check` 通过。首次完整 Web 运行中既有 `test_reconcile_rejects_grade_with_generation_mismatch` 因随机 `batch_id` 恰含子串 `999` 触发一次与本次改动无关的断言抖动，单独复跑及第二次完整运行均通过，未修改该无关测试。
 - **适用边界**　这是宿主确定性恢复控制面修复，不改变 Prompt、模型、预算、工具权限、Binary Grading 或安全路由，不追加真实 SVIP 抽样，也不宣称完成率或性能收益。SQLite 的 task 与 Goal 快照同事务，`goal-state.json` 与 `goal.json` 仍是独立投影文件，不存在跨文件单原子事务；绑定不匹配的配对被拒绝后依赖调用方重新读取权威快照重试。Provider 缓存句柄持久化、响应级接管确认、工程师压缩后的源模型更新与跨会话回放仍属后续独立工作。
+
+### 2027-01-01　Goal状态恢复严格拒绝非布尔handoff_confirmed
+
+- **原始问题**　`GoalState.__post_init__` 要求 `handoff_confirmed` 必须是真正的布尔值，但 `GoalState.from_dict()` 在构造前用 `bool(payload.get("handoff_confirmed", False))` 强制转换。持久化载荷里的字符串 `"false"`、整数 `0/1` 或 `null` 会被静默折叠为布尔值，其中 `"false"` 会被恢复为 `True`，让未确认的 ContextHandoff 绕过接管确认检查。
+- **复用与位置取舍**　复用现有 `GoalState.__post_init__` 的类型守卫，只删除 `from_dict()` 中的 `bool(...)` 转换，把原始字段值交给构造器校验。合法生产者的 `to_dict()` 始终写出真实布尔值，缺省字段仍按 `False` 处理；不新增字段、状态或兼容开关。
+- **单因素消融**　A 基线新增参数化回归 `test_goal_state_from_dict_rejects_non_boolean_handoff_confirmed` 对 `"false"`、`"true"`、`0`、`1`、`None` 五种载荷全部未抛错，断言 `TypeError("handoff_confirmed must be boolean")` 失败（5 failed）。B 候选仅修改该字段反序列化后，5 种非法载荷全部被拒绝，缺省字段与真实布尔值的正常恢复保持通过。
+- **验证结果**　`test_goal.py`、`test_goal_durable.py`、`test_web_goal_persistence.py` 与 `test_context_handoff.py` 合计 `231 passed, 8 subtests passed`。完整 `test_web_chat_goal_svip.py` 为 `300 passed, 106 subtests passed`。`arch_guard.py` 7/7 通过，`py_compile` 与 `git diff --check` 通过。
+- **适用边界**　这项只收紧恢复数据的字段类型，不改变 Prompt、模型、预算、工具权限、评分规则或安全路由，未追加真实 SVIP 抽样。完整 Web 套件在一次并发负载运行中另有两个既有不稳定用例（随机 ID/时间戳包含 `999` 的字符串断言、Windows 双线程同时替换 `goal.json` 的文件竞争）失败，单独复跑各 5/5 通过，随后完整重跑全绿；未改动这些无关测试。
