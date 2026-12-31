@@ -3482,7 +3482,77 @@ class QueueTests(unittest.TestCase):
                 self.assertEqual(
                     session.store.get_session(sid)["status"], "idle")
                 self.assertEqual(session.recovery_state()["kind"], "none")
+                self.assertFalse(result["result"]["event"]["automatic_replay"])
+                self.assertEqual(session.status, "idle")
             finally:
+                session.close()
+
+    def test_reconcile_session_rejects_busy_without_changing_unknown_call(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                sid = session.session_id
+                session.store.begin_run(sid, "r1")
+                call = ToolCall("c1", "bash", {"command": "echo hi"})
+                session.store.commit_model_response(
+                    sid, "r1", "t1",
+                    ModelResponse(tool_calls=(call,),
+                                  history_items=({"role": "assistant"},)))
+                session.store.start_tool_calls("r1", [call])
+                session.store._leases.release(sid)
+                session.store.recover_interrupted(sid)
+                operation = session.recovery_state()["operations"][0]
+
+                session.busy = True
+                result = session.reconcile_session(
+                    operation["run_id"], operation["call_id"],
+                    "completed", "busy rejection test", True)
+
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "busy")
+                self.assertEqual(
+                    session.store.get_session(sid)["status"],
+                    "needs_reconciliation")
+                self.assertEqual(
+                    session.store.list_reconciliation_operations(sid)[0]["state"],
+                    "unknown")
+            finally:
+                session.busy = False
+                session.close()
+
+    def test_reconcile_session_rejects_closing_without_changing_unknown_call(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel(),
+                                  executor=FakeExecutor())
+            try:
+                sid = session.session_id
+                session.store.begin_run(sid, "r1")
+                call = ToolCall("c1", "bash", {"command": "echo hi"})
+                session.store.commit_model_response(
+                    sid, "r1", "t1",
+                    ModelResponse(tool_calls=(call,),
+                                  history_items=({"role": "assistant"},)))
+                session.store.start_tool_calls("r1", [call])
+                session.store._leases.release(sid)
+                session.store.recover_interrupted(sid)
+                operation = session.recovery_state()["operations"][0]
+
+                session._closing = True
+                result = session.reconcile_session(
+                    operation["run_id"], operation["call_id"],
+                    "completed", "closing rejection test", True)
+
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "closing")
+                self.assertEqual(
+                    session.store.get_session(sid)["status"],
+                    "needs_reconciliation")
+                self.assertEqual(
+                    session.store.list_reconciliation_operations(sid)[0]["state"],
+                    "unknown")
+            finally:
+                session._closing = False
                 session.close()
 
     def test_queue_and_steer_survive_a_new_session_instance(self):

@@ -5513,6 +5513,17 @@ class ChatSession:
         if not confirmed:
             return finish({"ok": False, "error": "explicit confirmation is required",
                            "recovery": self.recovery_state()})
+        with self.lock:
+            closing = bool(self._closing)
+            busy = bool(self.busy)
+        if closing:
+            return finish({"ok": False, "error": "session is closing",
+                           "error_code": "closing",
+                           "recovery": self.recovery_state()})
+        if busy:
+            return finish({"ok": False, "error": "a run is active",
+                           "error_code": "busy",
+                           "recovery": self.recovery_state()})
         try:
             result = self.store.reconcile_tool_call(
                 self.session_id, run_id, call_id, outcome, evidence,
