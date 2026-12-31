@@ -5525,3 +5525,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **审计证据**　`OpenAIChatAdapter`没有声明`supports_provider_cache_handoff`，也没有从响应中解析opaque cache handle。`WebGoalTaskAdapter`因此把带句柄的handoff安全标记为`unavailable`并回落`replay_prefix`；已有测试验证句柄不会进入Goal JSON、事件或其他投影。
 - **设计决策**　不伪造句柄，不把Provider上报的`cache_read_tokens`当作OI获得缓存复用能力。只有适配器明确声明能力并实际取得句柄时才允许复用，否则保持可观测的回放降级。
 - **适用边界**　当前结论是SVIP真实缓存句柄未接入，不代表Provider永远不支持该能力。若未来Provider公开稳定句柄协议，应另做响应字段白名单、同模型绑定、过期和失效回放验证。
+
+### 2026-12-31　修复Goal空闲状态与投影文件的可观察竞态
+
+- **原始问题**　全量回归曾观察到`busy=False`时`goal-state.json`已经包含新的`checkpoint_ref`，但`goal.json`仍是旧投影。调用方按空闲状态读取会得到不一致的Goal视图。
+- **最小改动**　在Goal工作线程收尾时，先在仍保持`busy=True`期间持久化最终投影，再切换`busy=False`并发布最终状态事件。没有新建锁或第二套账本，保持现有SQLite作为恢复源。
+- **消融证据**　新增`test_idle_observation_sees_persisted_goal_projection`，在每次发布空闲状态时比较两个文件的`checkpoint_ref`。定向持久化测试13项、Web Goal测试215项通过，架构检查7/7通过。
+- **适用边界**　该修复保证同一进程内的空闲可观察顺序，不宣称跨文件事务原子性。SQLite恢复和跨进程崩溃语义仍由既有Goal账本和恢复测试负责。

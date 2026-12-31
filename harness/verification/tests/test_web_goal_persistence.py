@@ -49,6 +49,39 @@ def _wait_idle(session: ChatSession) -> None:
 
 
 class WebGoalPersistenceTests(unittest.TestCase):
+    def test_idle_observation_sees_persisted_goal_projection(self):
+        """busy=False is published only after goal.json matches durable state."""
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            mismatches: list[tuple[str, str]] = []
+            original_publish = first._publish_goal_state
+            goal_path = workspace / "journal" / "goal.json"
+            durable_path = workspace / "journal" / "goal-state.json"
+
+            def publish_and_probe():
+                if not first.busy and goal_path.is_file() and durable_path.is_file():
+                    projection = json.loads(goal_path.read_text(encoding="utf-8"))
+                    durable = json.loads(durable_path.read_text(encoding="utf-8"))
+                    projection_ref = projection.get("goal", {}).get("checkpoint_ref", "")
+                    durable_ref = durable.get("checkpoint_ref", "")
+                    if projection_ref != durable_ref:
+                        mismatches.append((projection_ref, durable_ref))
+                return original_publish()
+
+            first._publish_goal_state = publish_and_probe
+            try:
+                result = first.goal_action({
+                    "action": "start",
+                    "objective": "persist before idle",
+                    "acceptance": "response is recorded",
+                })
+                self.assertTrue(result["ok"])
+                _wait_idle(first)
+                self.assertEqual(mismatches, [])
+            finally:
+                first.close()
+
     def test_unverified_goal_survives_new_chat_session(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Path(root)

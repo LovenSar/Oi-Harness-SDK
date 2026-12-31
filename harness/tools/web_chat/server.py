@@ -4297,6 +4297,11 @@ class ChatSession:
                         # installed the continuation thread.
                         self._publish_goal_state()
                     else:
+                        # Persist the final projection while the worker is
+                        # still observable as busy.  Expose idle only after
+                        # the projection reflects the durable Goal snapshot,
+                        # so callers polling ``busy`` cannot read stale JSON.
+                        self._persist_goal_locked()
                         self.busy = False
                         self._publish_goal_state()
                 if auto_handoff:
