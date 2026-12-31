@@ -2796,6 +2796,50 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(event["classification"], "INCOMPLETE_REASONING")
         self.assertEqual(event["route_action"], "review_or_retry")
 
+    def test_goal_recover_restarts_second_generation_after_incomplete_run(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "goal-incomplete-recover",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "status": "running", "phase": "run",
+                    "next_action": "model_run", "generation": 1,
+                    "can_resume": False, "reason": "", "run_id": "",
+                    "checkpoint_ref": "", "evidence_refs": [],
+                    "owner": "user", "execution": {},
+                }
+                session._goal_runner_finished({
+                    "status": "paused", "phase": "incomplete",
+                    "next_action": "review_or_retry",
+                    "reason": "INCOMPLETE_REASONING",
+                    "classification": "INCOMPLETE_REASONING",
+                    "route_action": "review_or_retry",
+                    "run_id": "run-incomplete", "task_status": "failed",
+                    "generation": 1,
+                })
+                first = session.goal_snapshot()["goal"]
+                self.assertEqual(first["status"], "paused")
+                self.assertEqual(first["phase"], "incomplete")
+                self.assertEqual(first["next_action"], "review_or_retry")
+                with patch.object(session, "recover_session", return_value={
+                        "ok": False, "error": "nothing to recover",
+                        "recovery": {"can_recover": False}}), \
+                     patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as start:
+                    recovered = session.goal_action({
+                        "action": "recover", "owner": "incomplete-test",
+                    })
+                self.assertTrue(recovered["ok"])
+                start.assert_called_once_with("objective", resume=True)
+                final = session.goal_snapshot()["goal"]
+                self.assertEqual(final["generation"], 2)
+                self.assertEqual(final["status"], "running")
+                self.assertEqual(final["phase"], "recovery")
+            finally:
+                session.close()
+
     def test_goal_safe_error_routes_precede_completed_status(self):
         routes = (
             (ModelResponseErrorKind.MODEL_REFUSAL, "safety", "report_refusal"),
