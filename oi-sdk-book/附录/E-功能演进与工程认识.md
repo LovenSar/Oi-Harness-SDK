@@ -5054,6 +5054,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　仅修正模型标识不能使该夹具进入工程师会话。此前三组Fable接管窗口和预算A/B均只能作为夹具无效审计，不能计入Fable能力统计。下一步必须复用已确认会产生`claude-fable-5-1`请求的Goal运行器，并显式验证顾问到工程师的会话切换事件。
 - **适用边界**　该批次只验证模型身份缺口，不代表Fable模型拒答、预算或接管能力。
 
+### 2026-12-31　有效Fable Goal运行器低窗口五次复测
+
+- **原始问题**　模型身份审计发现接管探针没有真正进入Fable，必须复用已经验证的Web Goal顾问→工程师运行器重新测量，不能继续使用无效夹具。
+- **实验条件**　复用`run_real_fable_goal.py`的真实计划、审批和Goal启动流程，固定`model_prompt.deepseek.structured`顾问、`model_prompt.fable.privacy_first`工程师、同一只读文件、工具白名单和验收标准，只增加`context_window=3000`、`compact_budget=2400`，连续5次运行。
+- **原始证据**　`_temp/real-svip-fable-goal-handoff-valid-20261231-081453/summary.json`、5个运行目录及Journal事件。
+- **结果**　4/5真实运行完成授权`read_file`并最终成功，4个成功Journal的`model_completed.metrics.model`均为`claude-fable-5-1`；第3次为`TRANSPORT_ERROR`且没有模型完成事件。成功耗时30.468、33.412、33.200、31.631秒。
+- **结论**　修正后的运行器能够产生真实Fable工程师请求，低窗口只读任务完成率为4/5。该结果可计入Fable真实任务证据，但不能与之前无效接管夹具的终态混合，也不能外推长程接管稳定性。
+- **适用边界**　该批次覆盖顾问计划、审批、Fable工程师只读执行和低窗口配置，不覆盖Provider缓存句柄、多工程师并行、写副作用或跨进程恢复。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
