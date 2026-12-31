@@ -52,7 +52,7 @@ from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.engine.hooks import HookRegistration
 from oi_core.goal import (
     GoalContractBundle, GoalContractBundleSet, GoalController, GoalSpec, GoalState,
-    _MAX_EVIDENCE_REF_LENGTH,
+    _MAX_EVIDENCE_REF_LENGTH, _MAX_EVIDENCE_REFS,
 )
 from oi_core.orchestration import AdvisorPlanService
 from oi_core.engineer_envelope import (
@@ -71,7 +71,7 @@ from oi_core.model_capabilities import (
 from oi_core.policy import AllowAllPolicy, CapabilityPolicy, PolicyAction
 from oi_core.presentation import MessageDelta, ToolStarted, present
 from oi_core.storage.atomic import atomic_json
-from oi_core.storage import SQLiteRuntimeStore
+from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 from oi_core.storage.engineer_batches import ENGINEER_CHILD_STATUSES
 from oi_core.tools import TOOL_SPECS, ToolSpec
 from harness.tools.local_chat_trace import session_trajectory
@@ -242,6 +242,13 @@ GOAL_FIELDS = (
     "handoff_id", "last_grade",
     "verifier_descriptor",
 )
+_REPLAN_PARENT_FIELDS = frozenset({
+    "parent_bundle",
+    "parent_task_id",
+    "parent_task_generation",
+    "parent_snapshot_revision",
+    "parent_snapshot_sha256",
+})
 GOAL_ACTIVE_STATUSES = frozenset({
     "starting", "running", "resuming", "cancelling", "waiting_approval",
     "taken_over", "recovering", "recovery_required", "paused",
@@ -1056,7 +1063,11 @@ class ChatSession:
             "intent_hash", "envelope_hash", "handoff_id", "response_sha256",
             "status", "bundles",
         }
-        allowed = required | {"bundle_set_hash", "advisor_budget"}
+        allowed = (
+            required
+            | {"bundle_set_hash", "advisor_budget"}
+            | _REPLAN_PARENT_FIELDS
+        )
         proposal_keys = set(proposal)
         if (not required.issubset(proposal_keys)
                 or not proposal_keys.issubset(allowed)
@@ -1071,6 +1082,39 @@ class ChatSession:
         if (type(proposal.get("generation")) is not int
                 or proposal["generation"] < 0):
             return None
+        parent_fields = proposal_keys & _REPLAN_PARENT_FIELDS
+        if parent_fields and parent_fields != _REPLAN_PARENT_FIELDS:
+            return None
+        if parent_fields:
+            parent_task_id = proposal.get("parent_task_id")
+            parent_task_generation = proposal.get("parent_task_generation")
+            parent_revision = proposal.get("parent_snapshot_revision")
+            parent_sha256 = proposal.get("parent_snapshot_sha256")
+            if (not isinstance(parent_task_id, str)
+                    or not parent_task_id.strip()
+                    or len(parent_task_id) > 256
+                    or any(char.isspace() for char in parent_task_id)
+                    or type(parent_task_generation) is not int
+                    or parent_task_generation < 1
+                    or type(parent_revision) is not int
+                    or parent_revision < 0
+                    or not isinstance(parent_sha256, str)
+                    or len(parent_sha256) != 64
+                    or any(char not in "0123456789abcdef"
+                           for char in parent_sha256)
+                    or not isinstance(proposal.get("parent_bundle"), Mapping)):
+                return None
+            try:
+                parent_bundle = GoalContractBundle.from_dict(
+                    proposal["parent_bundle"])
+            except (KeyError, TypeError, ValueError):
+                return None
+            if (parent_bundle.engineer_envelope.task_id != parent_task_id
+                    or parent_bundle.intent_slice.parent_goal_id !=
+                    proposal.get("goal_id")
+                    or parent_bundle.intent_slice.generation + 1 !=
+                    proposal.get("generation")):
+                return None
         if "advisor_budget" in proposal:
             budget = proposal["advisor_budget"]
             if not isinstance(budget, Mapping):
@@ -1130,6 +1174,11 @@ class ChatSession:
                 "status", "bundle_set_hash",
             )
         }
+        for key in (
+                "parent_task_id", "parent_task_generation",
+                "parent_snapshot_revision", "parent_snapshot_sha256"):
+            if key in record:
+                metadata[key] = record[key]
         if "advisor_budget" in record:
             metadata["advisor_budget"] = dict(record["advisor_budget"])
         return metadata
@@ -1377,13 +1426,31 @@ class ChatSession:
             durable_status = str(payload.get("status") or "")
             durable_beat = int(payload.get("beat_count") or 0)
             durable_generation = payload.get("task_generation")
-            task = self.store.task_by_request(
-                self.session_id,
-                f"web-goal-request:{self.session_id}:{self._goal.get('goal_id')}",
+            task_id_hint = payload.get("task_id")
+            if (not isinstance(task_id_hint, str)
+                    or not task_id_hint.strip()):
+                candidates = (
+                    projection_goal.get("task_id")
+                    if isinstance(projection_goal, Mapping) else None,
+                    self._goal.get("task_id"),
+                )
+                task_id_hint = next(
+                    (value for value in candidates
+                     if isinstance(value, str) and value.strip()),
+                    "",
+                )
+            task = (
+                self.store.get_task(task_id_hint)
+                if task_id_hint else None
             )
+            if task is None and not task_id_hint:
+                task = self.store.task_by_request(
+                    self.session_id,
+                    f"web-goal-request:{self.session_id}:{self._goal.get('goal_id')}",
+                )
             durable_grade = self._safe_goal_grade(payload.get("last_grade"))
             invalid_grade = payload.get("last_grade") is not None and durable_grade is None
-        except (OSError, TypeError, ValueError):
+        except (OSError, RuntimeStoreError, TypeError, ValueError):
             with self.lock:
                 if (self._goal is not None
                         and (self._goal.get("contract_bound")
@@ -2575,6 +2642,565 @@ class ChatSession:
                 self._proposal_persistence_broken = True
         return None, error
 
+    @staticmethod
+    def _proposal_is_replan(record: Any) -> bool:
+        if not isinstance(record, Mapping):
+            return False
+        if record.get("status") != "approved":
+            return False
+        generation = record.get("generation")
+        return (
+            type(generation) is int and generation > 1
+        ) or bool(set(record) & _REPLAN_PARENT_FIELDS)
+
+    def _approved_replan_record(
+            self,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        with self.lock:
+            record = self._goal_proposal
+        if isinstance(record, Mapping) and self._proposal_is_replan(record):
+            return dict(record), None
+        if record is not None:
+            return None, None
+        try:
+            payload = json.loads(self._goal_path().read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            return None, None
+        raw = payload.get("proposal") if isinstance(payload, Mapping) else None
+        if not isinstance(raw, Mapping) or not self._proposal_is_replan(raw):
+            return None, None
+        return None, self._goal_error(
+            "approved replan proposal is unavailable", "proposal_unavailable")
+
+    def _goal_replan_parent_binding(
+            self, goal: Mapping[str, Any], previous: GoalContractBundle,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Capture the authoritative parent task/snapshot before replanning."""
+        if self.store is None:
+            return None, self._goal_error(
+                "durable journal is required for a replan proposal",
+                "proposal_unavailable")
+        parent_task_id = previous.engineer_envelope.task_id
+        bound_task_id = str(goal.get("task_id") or "").strip()
+        if bound_task_id and bound_task_id != parent_task_id:
+            return None, self._goal_error(
+                "Goal task binding does not match the bound contract",
+                "goal_binding_mismatch")
+        goal_id = previous.intent_slice.parent_goal_id
+        try:
+            task = self.store.get_task(parent_task_id)
+        except (RuntimeStoreError, TypeError, ValueError):
+            task = None
+        if task is None:
+            return None, self._goal_error(
+                "parent Goal task is unavailable", "replan_parent_task_unavailable")
+        if (task.get("session_id") != self.session_id
+                or task.get("task_id") != parent_task_id):
+            return None, self._goal_error(
+                "parent Goal task identity mismatch",
+                "replan_parent_task_mismatch")
+        expected_request = WebGoalTaskAdapter.request_id_for(
+            self.session_id, goal_id,
+            previous.intent_slice.generation, parent_task_id)
+        if task.get("request_id") != expected_request:
+            return None, self._goal_error(
+                "parent Goal task request identity mismatch",
+                "replan_parent_task_mismatch")
+        task_generation = task.get("generation")
+        if type(task_generation) is not int or task_generation < 1:
+            return None, self._goal_error(
+                "parent Goal task generation is invalid",
+                "replan_parent_task_mismatch")
+        projected_generation = goal.get("task_generation")
+        if (type(projected_generation) is int
+                and projected_generation != task_generation):
+            return None, self._goal_error(
+                "parent Goal task generation does not match the projection",
+                "replan_parent_task_mismatch")
+        try:
+            snapshot = self.store.get_goal_snapshot(parent_task_id)
+        except (RuntimeStoreError, TypeError, ValueError):
+            snapshot = None
+        if snapshot is None:
+            return None, self._goal_error(
+                "parent Goal snapshot is unavailable",
+                "replan_parent_snapshot_unavailable")
+        if (snapshot.get("task_id") != parent_task_id
+                or snapshot.get("generation") != task_generation):
+            return None, self._goal_error(
+                "parent Goal snapshot is not bound to the active task",
+                "replan_parent_snapshot_mismatch")
+        try:
+            parent_state = GoalState.from_dict(snapshot["state"])
+        except (KeyError, TypeError, ValueError):
+            return None, self._goal_error(
+                "parent Goal snapshot is invalid",
+                "replan_parent_snapshot_mismatch")
+        if (parent_state.goal_id != goal_id
+                or parent_state.intent_hash != previous.intent_hash
+                or parent_state.envelope_hash != previous.envelope_hash
+                or parent_state.handoff_id != previous.handoff_id
+                or parent_state.task_id != parent_task_id
+                or parent_state.task_generation != task_generation):
+            return None, self._goal_error(
+                "parent Goal snapshot contract binding mismatch",
+                "replan_parent_snapshot_mismatch")
+        if (parent_state.pending_task_start is not None
+                or parent_state.pending_task_commit is not None):
+            return None, self._goal_error(
+                "parent Goal snapshot has an unfinished commit",
+                "replan_parent_state_pending")
+        return {
+            "parent_bundle": previous,
+            "parent_state": parent_state,
+            "parent_task": task,
+            "fields": {
+                "parent_bundle": previous.to_dict(),
+                "parent_task_id": parent_task_id,
+                "parent_task_generation": task_generation,
+                "parent_snapshot_revision": int(snapshot["revision"]),
+                "parent_snapshot_sha256": str(snapshot["state_sha256"]),
+            },
+        }, None
+
+    def _validate_replan_adoption(
+            self, record: Mapping[str, Any], goal: Mapping[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        if self.store is None:
+            return None, self._goal_error(
+                "durable journal is required for replan adoption",
+                "proposal_unavailable")
+        if record.get("status") != "approved":
+            return None, self._goal_error(
+                "approved replan proposal is required", "proposal_required")
+        if not _REPLAN_PARENT_FIELDS.issubset(record):
+            return None, self._goal_error(
+                "approved replan proposal lacks a parent binding",
+                "replan_parent_binding_missing")
+        goal_id = str(goal.get("goal_id") or "")
+        if not goal_id or record.get("goal_id") != goal_id:
+            return None, self._goal_error(
+                "replan proposal Goal identity mismatch",
+                "replan_goal_mismatch")
+        try:
+            parent_bundle = GoalContractBundle.from_dict(record["parent_bundle"])
+            bundle_set = self._proposal_bundle_set(record)
+            selected = self._proposal_bundle(record, str(record["task_id"]))
+        except (KeyError, TypeError, ValueError) as exc:
+            return None, self._goal_error(
+                f"replan proposal bundle is invalid: {exc}",
+                "proposal_bundle_invalid")
+        if (selected.engineer_envelope.task_id != record.get("task_id")
+                or selected.intent_hash != record.get("intent_hash")
+                or selected.envelope_hash != record.get("envelope_hash")
+                or selected.handoff_id != record.get("handoff_id")):
+            return None, self._goal_error(
+                "replan proposal bundle binding mismatch",
+                "proposal_binding_mismatch")
+        parent_generation = parent_bundle.intent_slice.generation
+        if (parent_bundle.intent_slice.parent_goal_id != goal_id
+                or record.get("generation") != parent_generation + 1):
+            return None, self._goal_error(
+                "replan proposal generation or Goal lineage mismatch",
+                "replan_lineage_mismatch")
+        parent_task_id = str(record["parent_task_id"])
+        parent_task_generation = record["parent_task_generation"]
+        if parent_bundle.engineer_envelope.task_id != parent_task_id:
+            return None, self._goal_error(
+                "replan parent task does not match the parent bundle",
+                "replan_parent_task_mismatch")
+        try:
+            parent_task = self.store.get_task(parent_task_id)
+        except (RuntimeStoreError, TypeError, ValueError):
+            parent_task = None
+        if parent_task is None:
+            return None, self._goal_error(
+                "replan parent task is unavailable",
+                "replan_parent_task_unavailable")
+        expected_parent_request = WebGoalTaskAdapter.request_id_for(
+            self.session_id, goal_id, parent_generation, parent_task_id)
+        if (parent_task.get("session_id") != self.session_id
+                or parent_task.get("task_id") != parent_task_id
+                or parent_task.get("request_id") != expected_parent_request
+                or parent_task.get("generation") != parent_task_generation):
+            return None, self._goal_error(
+                "replan parent task identity or generation changed",
+                "replan_parent_task_mismatch")
+        try:
+            parent_snapshot = self.store.get_goal_snapshot(parent_task_id)
+        except (RuntimeStoreError, TypeError, ValueError):
+            parent_snapshot = None
+        if parent_snapshot is None:
+            return None, self._goal_error(
+                "replan parent snapshot is unavailable",
+                "replan_parent_snapshot_unavailable")
+        if (parent_snapshot.get("task_id") != parent_task_id
+                or parent_snapshot.get("generation") != parent_task_generation
+                or parent_snapshot.get("revision")
+                != record.get("parent_snapshot_revision")
+                or parent_snapshot.get("state_sha256")
+                != record.get("parent_snapshot_sha256")):
+            return None, self._goal_error(
+                "replan parent snapshot hash or revision changed",
+                "replan_parent_snapshot_mismatch")
+        try:
+            parent_state = GoalState.from_dict(parent_snapshot["state"])
+        except (KeyError, TypeError, ValueError):
+            return None, self._goal_error(
+                "replan parent snapshot is invalid",
+                "replan_parent_snapshot_mismatch")
+        if (parent_state.goal_id != goal_id
+                or parent_state.intent_hash != parent_bundle.intent_hash
+                or parent_state.envelope_hash != parent_bundle.envelope_hash
+                or parent_state.handoff_id != parent_bundle.handoff_id
+                or parent_state.task_id != parent_task_id
+                or parent_state.task_generation != parent_task_generation):
+            return None, self._goal_error(
+                "replan parent snapshot does not bind the parent contract",
+                "replan_parent_snapshot_mismatch")
+        if (parent_state.pending_task_start is not None
+                or parent_state.pending_task_commit is not None):
+            return None, self._goal_error(
+                "replan parent snapshot has an unfinished commit",
+                "replan_parent_state_pending")
+        parent_tools = set(parent_bundle.engineer_envelope.tool_allowlist)
+        parent_paths = set(parent_bundle.engineer_envelope.path_allowlist)
+        parent_prohibitions = set(parent_bundle.intent_slice.prohibitions)
+        active_bridge = WebGoalTaskAdapter(
+            self, goal_id=goal_id, prompt="",
+            contract_bundle=selected)
+        active_provider = active_bridge._active_provider_id()
+        for bundle in bundle_set.bundles:
+            intent = bundle.intent_slice
+            envelope = bundle.engineer_envelope
+            if (intent.parent_goal_id != goal_id
+                    or intent.generation != parent_generation + 1
+                    or intent.parent_intent_hash != parent_bundle.intent_hash):
+                return None, self._goal_error(
+                    "replan bundle does not extend the parent intent",
+                    "replan_lineage_mismatch")
+            if envelope.task_id == parent_task_id:
+                return None, self._goal_error(
+                    "replan must allocate a new task identity",
+                    "replan_task_identity_reused")
+            if not set(envelope.tool_allowlist).issubset(parent_tools):
+                return None, self._goal_error(
+                    "replan tool permissions exceed the parent scope",
+                    "replan_tool_scope_expanded")
+            if not set(envelope.path_allowlist).issubset(parent_paths):
+                return None, self._goal_error(
+                    "replan path permissions exceed the parent scope",
+                    "replan_path_scope_expanded")
+            if not parent_prohibitions.issubset(
+                    set(intent.prohibitions)):
+                return None, self._goal_error(
+                    "replan removes parent prohibitions",
+                    "replan_prohibitions_reduced")
+            profile = envelope.prompt_profile
+            if not isinstance(profile, PromptProfile):
+                return None, self._goal_error(
+                    "replan engineer prompt profile is missing",
+                    "replan_engineer_profile_missing")
+            handoff = bundle.context_handoff
+            if handoff is not None:
+                if handoff.target_model_id != profile.model_id:
+                    return None, self._goal_error(
+                        "replan engineer profile does not match handoff target model",
+                        "replan_engineer_profile_mismatch")
+                if (handoff.target_provider and active_provider
+                        and handoff.target_provider != active_provider):
+                    return None, self._goal_error(
+                        "replan handoff provider does not match active provider",
+                        "replan_provider_mismatch")
+        execution = goal.get("execution")
+        if isinstance(execution, Mapping):
+            persisted_provider = str(execution.get("provider_source") or "").strip()
+            current_provider = str(getattr(self, "_provider_source", "") or "").strip()
+            if (persisted_provider and current_provider
+                    and persisted_provider != current_provider):
+                return None, self._goal_error(
+                    "replan provider does not match persisted Goal execution",
+                    "replan_provider_mismatch")
+        return {
+            "record": dict(record),
+            "parent_bundle": parent_bundle,
+            "parent_state": parent_state,
+            "parent_task": parent_task,
+            "bundle_set": bundle_set,
+            "selected": selected,
+        }, None
+
+    @staticmethod
+    def _replan_migration_marker(record: Mapping[str, Any]) -> str:
+        return (
+            f"replan_adopted:{record['proposal_id']}:"
+            f"from:{str(record['parent_snapshot_sha256'])[:16]}:"
+            f"{record['parent_task_generation']}:"
+            f"{record['parent_snapshot_revision']}"
+        )
+
+    def _replan_adopted_state(
+            self, context: Mapping[str, Any],
+    ) -> tuple[GoalState | None, dict[str, Any] | None]:
+        record = context["record"]
+        parent_state = context["parent_state"]
+        selected = context["selected"]
+        marker = self._replan_migration_marker(record)
+        evidence = list(parent_state.evidence_refs)
+        if marker not in evidence:
+            if len(evidence) >= _MAX_EVIDENCE_REFS:
+                return None, self._goal_error(
+                    "replan adoption would exceed the evidence reference limit",
+                    "replan_evidence_limit")
+            evidence.append(marker)
+        handoff = selected.context_handoff
+        try:
+            state = GoalState(
+                status="running",
+                goal_id=selected.intent_slice.parent_goal_id,
+                objective=selected.intent_slice.objective,
+                acceptance=selected.intent_slice.acceptance,
+                phase="context_handoff" if handoff is not None else "",
+                next_action="takeover" if handoff is not None else "continue",
+                beat_count=parent_state.beat_count,
+                progress_revision=parent_state.progress_revision,
+                stagnation_count=0,
+                failure_count=0,
+                evidence_refs=tuple(evidence),
+                checkpoint_ref=parent_state.checkpoint_ref,
+                last_verified_at=None,
+                reason="",
+                failure_classification="",
+                revision=parent_state.revision + 1,
+                intent_hash=selected.intent_hash,
+                envelope_hash=selected.envelope_hash,
+                handoff_id=selected.handoff_id,
+                context_handoff=handoff,
+                handoff_confirmed=False,
+                task_id=str(record["task_id"]),
+                task_generation=1,
+                last_grade=None,
+                pending_task_start=None,
+                pending_task_commit=None,
+            )
+        except (TypeError, ValueError) as exc:
+            return None, self._goal_error(
+                f"next generation Goal snapshot is invalid: {exc}",
+                "replan_snapshot_invalid")
+        return state, None
+
+    def _write_goal_state_projection(self, state: GoalState) -> bool:
+        path = self.journal_dir / "goal-state.json"
+        expected = state.to_dict()
+        try:
+            current = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            current = None
+        if current == expected:
+            return True
+        try:
+            atomic_json(path, expected)
+        except (OSError, TypeError, ValueError):
+            return False
+        return True
+
+    def _replan_snapshot_matches(
+            self, state: GoalState, task: Mapping[str, Any],
+            selected: GoalContractBundle, marker: str,
+    ) -> bool:
+        generation = state.task_generation
+        task_generation = task.get("generation")
+        return bool(
+            state.goal_id == selected.intent_slice.parent_goal_id
+            and state.intent_hash == selected.intent_hash
+            and state.envelope_hash == selected.envelope_hash
+            and state.handoff_id == selected.handoff_id
+            and state.task_id == task.get("task_id")
+            and type(generation) is int and generation >= 1
+            and type(task_generation) is int and task_generation >= generation
+            and marker in state.evidence_refs
+        )
+
+    def _prepare_approved_replan_resume(
+            self, record: Mapping[str, Any], goal: Mapping[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        persisted = self._load_goal_proposal()
+        if persisted is None:
+            return None, self._goal_error(
+                "approved replan proposal is unavailable",
+                "proposal_unavailable")
+        for field in (
+                "proposal_id", "status", "goal_id", "generation",
+                "task_id", "intent_hash", "envelope_hash", "handoff_id"):
+            if persisted.get(field) != record.get(field):
+                return None, self._goal_error(
+                    "replan proposal changed before adoption",
+                    "replan_state_changed")
+        context, error = self._validate_replan_adoption(persisted, goal)
+        if error is not None:
+            return None, error
+        assert context is not None
+        initial_state, error = self._replan_adopted_state(context)
+        if error is not None or initial_state is None:
+            return None, error or self._goal_error(
+                "next generation Goal snapshot is unavailable",
+                "replan_snapshot_invalid")
+        selected = context["selected"]
+        parent_task = context["parent_task"]
+        new_task_id = str(persisted["task_id"])
+        try:
+            request_id = WebGoalTaskAdapter.request_id_for(
+                self.session_id, persisted["goal_id"],
+                persisted["generation"], new_task_id)
+        except ValueError as exc:
+            return None, self._goal_error(
+                f"replan task request identity is invalid: {exc}",
+                "replan_task_mismatch")
+        budget = dict(parent_task.get("budget") or {})
+        deadline = parent_task.get("deadline")
+        task = None
+        try:
+            task = self.store.get_task(new_task_id)
+        except (RuntimeStoreError, TypeError, ValueError):
+            task = None
+        task_created_here = False
+        if task is None:
+            try:
+                task = self.store.create_task_with_goal_snapshot(
+                    self.session_id, new_task_id, request_id, budget,
+                    initial_state.to_dict(),
+                    deadline=deadline, status="queued",
+                    checkpoint_ref=initial_state.checkpoint_ref,
+                )
+                task_created_here = True
+            except (RuntimeStoreError, TypeError, ValueError) as exc:
+                try:
+                    task = self.store.get_task(new_task_id)
+                except (RuntimeStoreError, TypeError, ValueError):
+                    task = None
+                if task is None:
+                    return None, self._goal_error(
+                        f"next generation task could not be created: {exc}",
+                        "replan_task_create_failed")
+        if not task_created_here:
+            if (task.get("session_id") != self.session_id
+                    or task.get("request_id") != request_id
+                    or task.get("task_id") != new_task_id):
+                return None, self._goal_error(
+                    "replan task identity is already bound to another request",
+                    "replan_task_mismatch")
+            if (dict(task.get("budget") or {}) != budget
+                    or task.get("deadline") != deadline):
+                return None, self._goal_error(
+                    "replan task budget or deadline differs from the parent",
+                    "replan_task_mismatch")
+        try:
+            snapshot = self.store.get_goal_snapshot(new_task_id)
+        except (RuntimeStoreError, TypeError, ValueError):
+            snapshot = None
+        if snapshot is None:
+            if task.get("generation") != 1:
+                return None, self._goal_error(
+                    "replan task has no recoverable initial snapshot",
+                    "replan_snapshot_unavailable")
+            try:
+                self.store.create_task_with_goal_snapshot(
+                    self.session_id, new_task_id, request_id, budget,
+                    initial_state.to_dict(),
+                    deadline=deadline, status=str(task.get("status") or "queued"),
+                    checkpoint_ref=initial_state.checkpoint_ref,
+                )
+                snapshot = self.store.get_goal_snapshot(new_task_id)
+            except (RuntimeStoreError, TypeError, ValueError):
+                snapshot = None
+        if snapshot is None:
+            return None, self._goal_error(
+                "replan task snapshot is unavailable",
+                "replan_snapshot_unavailable")
+        try:
+            snapshot_state = GoalState.from_dict(snapshot["state"])
+        except (KeyError, TypeError, ValueError):
+            return None, self._goal_error(
+                "replan task snapshot is invalid",
+                "replan_snapshot_invalid")
+        marker = self._replan_migration_marker(persisted)
+        if not self._replan_snapshot_matches(
+                snapshot_state, task, selected, marker):
+            return None, self._goal_error(
+                "replan task snapshot is not bound to the approved contract",
+                "replan_snapshot_mismatch")
+        if not self._write_goal_state_projection(snapshot_state):
+            return None, self._goal_error(
+                "replan projection could not be persisted",
+                "replan_projection_unavailable")
+        list_runs = getattr(self.store, "list_task_runs", None)
+        try:
+            task_runs = list_runs(new_task_id) if callable(list_runs) else []
+        except Exception:
+            task_runs = []
+        fresh = bool(
+            task.get("generation") == 1
+            and task.get("status") in {"queued", "running"}
+            and not task_runs
+        )
+        with self.lock:
+            if (self.busy or self._goal is None
+                    or self._goal.get("goal_id") != goal.get("goal_id")
+                    or not isinstance(self._goal_proposal, Mapping)
+                    or self._goal_proposal.get("proposal_id")
+                    != persisted.get("proposal_id")):
+                return None, self._goal_error(
+                    "Goal state changed during replan adoption",
+                    "replan_state_changed")
+            self.goal_contract_bundle = selected
+            self.goal_contract_bundle_set = context["bundle_set"]
+            self._goal_proposal = persisted
+            execution = self._goal.get("execution")
+            execution = dict(execution) if isinstance(execution, Mapping) else {}
+            profile = selected.engineer_envelope.prompt_profile
+            assert isinstance(profile, PromptProfile)
+            execution["engineer_prompt_profile"] = profile.to_dict()
+            execution["engineer_model"] = profile.model_id
+            current_provider = str(
+                getattr(self, "_provider_source", "") or "").strip()
+            if current_provider:
+                execution["provider_source"] = current_provider
+            last_run_id = str(task_runs[-1].get("run_id") or "") if task_runs else ""
+            self._goal.update({
+                "goal_id": snapshot_state.goal_id,
+                "objective": snapshot_state.objective,
+                "acceptance": snapshot_state.acceptance,
+                "status": snapshot_state.status,
+                "phase": snapshot_state.phase,
+                "next_action": snapshot_state.next_action,
+                "beat_count": snapshot_state.beat_count,
+                "checkpoint_ref": snapshot_state.checkpoint_ref,
+                "evidence_refs": list(snapshot_state.evidence_refs),
+                "reason": snapshot_state.reason,
+                "failure_classification": snapshot_state.failure_classification,
+                "can_resume": snapshot_state.status not in _GOAL_TERMINAL_STATUSES,
+                "execution": execution,
+                "task_id": task["task_id"],
+                "task_status": str(task.get("status") or ""),
+                "task_generation": task["generation"],
+                "contract_bound": True,
+                "intent_hash": snapshot_state.intent_hash,
+                "envelope_hash": snapshot_state.envelope_hash,
+                "handoff_id": snapshot_state.handoff_id,
+                "last_grade": self._safe_goal_grade(
+                    None if snapshot_state.last_grade is None
+                    else snapshot_state.last_grade.to_dict()),
+                "run_id": last_run_id,
+            })
+        return {
+            "fresh": fresh,
+            "record": persisted,
+            "selected": selected,
+            "parent_task": parent_task,
+            "task": task,
+            "state": snapshot_state,
+        }, None
+
     def _goal_replan(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Propose a next-generation plan from server-owned failure state."""
         with self.lock:
@@ -2683,6 +3309,11 @@ class ChatSession:
             for item in (goal.get("evidence_refs") or ())
             if isinstance(item, str) and item.strip() and len(item.strip()) <= 512
         } | {f"failure_classification:{failure_classification}"}))
+        parent_binding, error = self._goal_replan_parent_binding(
+            goal, previous)
+        if error is not None:
+            return error
+        assert parent_binding is not None
         service = AdvisorPlanService(
             self.adapter, profile,
             engineer_prompt_profile=engineer_profile,
@@ -2736,6 +3367,7 @@ class ChatSession:
                 "bundles": [bundle.to_dict() for bundle in planned_bundles],
                 "bundle_set_hash": bundle_set.bundle_set_hash,
             }
+            proposal.update(parent_binding["fields"])
             budget_projection = self._goal_advisor_budget_projection(
                 advisor_budget, request_budget)
             if budget_projection is not None:
@@ -2962,6 +3594,10 @@ class ChatSession:
         if self._proposal_persistence_broken:
             return self._goal_error("proposal persistence is unavailable",
                                     "proposal_unavailable")
+        if self._proposal_is_replan(self._goal_proposal):
+            return self._goal_error(
+                "approved replan must be adopted with an explicit resume",
+                "replan_resume_required")
         if self._goal_proposal is not None:
             proposal_id = str(payload.get("proposal_id") or "")
             if (self._goal_proposal.get("status") != "approved"
@@ -4468,10 +5104,14 @@ class ChatSession:
                 return "engineer prompt profile model does not match ContextHandoff"
         return None
 
-    def _start_durable_goal(self, prompt: str, *, resume: bool = False) -> tuple[bool, str]:
+    def _start_durable_goal(
+            self, prompt: str, *, resume: bool = False,
+            adopted: bool = False) -> tuple[bool, str]:
         """Start one Goal through the shared durable runner on a worker thread."""
         if self.store is None:
             return False, "journal disabled"
+        if resume and adopted:
+            return False, "resume and adopted transitions are mutually exclusive"
         with self.lock:
             if (self._closing or (self.busy and not self._handoff_transitioning)
                     or self._goal is None):
@@ -4479,11 +5119,11 @@ class ChatSession:
             svip_guard = self._publish_goal_svip_blocked()
             if svip_guard is not None:
                 return False, svip_guard[0]
-            if resume:
+            if resume or adopted:
                 self._rebind_persisted_handoff_locked()
             goal = self._goal_copy_locked()
             execution = goal.get("execution") or {}
-            if resume and isinstance(execution, Mapping):
+            if (resume or adopted) and isinstance(execution, Mapping):
                 identity_error = self._validate_resume_execution_identity(execution)
                 if identity_error is not None:
                     return False, identity_error
@@ -4524,7 +5164,7 @@ class ChatSession:
             )
             bridge = WebGoalTaskAdapter(
                 self, goal_id=goal_id, prompt=prompt, budget=budget,
-                first_beat=not resume,
+                first_beat=not (resume or adopted),
                 contract_bundle=self.goal_contract_bundle)
             if (self.goal_contract_bundle is not None
                     and bridge.task_id != self.goal_contract_bundle.engineer_envelope.task_id):
@@ -4532,7 +5172,7 @@ class ChatSession:
             controller = GoalController(
                 self.journal_dir / "goal-state.json", spec, bridge,
                 cancel_event=self.cancel_event)
-            if resume and self.goal_contract_bundle is not None:
+            if (resume or adopted) and self.goal_contract_bundle is not None:
                 pending_state_phase = ""
                 pending_handoff_confirmed = False
                 try:
@@ -4599,7 +5239,7 @@ class ChatSession:
                     request_id=bridge.request_id,
                     task_budget=budget,
                     task_deadline=spec.deadline,
-                    resume=resume,
+                    resume=resume and not adopted,
                 )
                 auto_handoff = (
                     result.get("status") == "paused"
@@ -4929,6 +5569,133 @@ class ChatSession:
                                  event_publish_failed=bool(event_publish_error),
                                  event_publish_error=event_publish_error)
 
+    def _goal_replan_resume_refused(
+            self, error: Mapping[str, Any]) -> dict[str, Any]:
+        message = str(error.get("error") or "replan adoption refused")
+        code = str(error.get("error_code") or "replan_adoption_refused")
+        active = False
+        with self.lock:
+            active = bool(self.busy)
+            if self._goal is not None and not active:
+                self._goal.update(
+                    status="paused", next_action="resume",
+                    reason=message[:200], can_resume=True,
+                )
+        self._publish_goal_state()
+        return self._goal_result(
+            False,
+            error="a run is active" if active else message,
+            error_code="busy" if active else code,
+            adopted=False,
+        )
+
+    def _start_adopted_replan_resume(
+            self, owner: str, prompt: str,
+            prepared: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        state = prepared["state"]
+        fresh = bool(prepared["fresh"])
+        record = prepared["record"]
+        terminal_status = (
+            state.status if state.status in {
+                "completed", "cancelled", "failed", "deadline",
+                "budget_exhausted",
+            } else ""
+        )
+        with self.lock:
+            if self.busy or self._goal is None:
+                return self._goal_error(
+                    "Goal state changed during replan adoption",
+                    "replan_state_changed")
+            if terminal_status:
+                goal = self._goal_copy_locked()
+            else:
+                generation = max(
+                    int(self._goal.get("generation") or 0),
+                    int(self.goal_contract_bundle.intent_slice.generation),
+                )
+                handoff = self.goal_contract_bundle.context_handoff
+                phase = (
+                    "context_handoff"
+                    if handoff is not None and not state.handoff_confirmed
+                    else "resume"
+                )
+                self._goal["generation"] = generation
+                self._goal["owner"] = owner
+                self._goal["phase"] = phase
+                self._goal["next_action"] = "continue"
+                self._goal["status"] = "resuming"
+                self._goal["can_resume"] = False
+                goal = self._goal_copy_locked()
+                run_id = self.active_run_id
+        if terminal_status:
+            self._publish_goal_state()
+            return self._goal_result(
+                True, adopted=False, resumed=False, reconciled=True,
+                task_id=prepared["task"]["task_id"],
+                task_generation=prepared["task"]["generation"],
+                proposal=self._proposal_metadata(record),
+                recovery={
+                    "kind": "replan_terminal",
+                    "status": terminal_status,
+                },
+            )
+        event_publish_error = ""
+        try:
+            self.hub.publish(
+                "model_resume", generation=generation, owner=owner,
+                run_id=run_id, goal=goal, session_id=self.session_id)
+        except Exception as exc:
+            event_publish_error = str(exc)[:200]
+            with self.lock:
+                if self._goal is not None:
+                    execution = self._goal.get("execution")
+                    if not isinstance(execution, dict):
+                        execution = {}
+                        self._goal["execution"] = execution
+                    execution.update(
+                        event_publish_failed=True,
+                        event_kind="model_resume",
+                        event_publish_error=event_publish_error,
+                    )
+        try:
+            accepted, error = self._start_durable_goal(
+                prompt, resume=not fresh, adopted=fresh,
+            )
+        except SkillSelectionError as exc:
+            accepted = False
+            error = str(exc)
+        if not accepted:
+            active = False
+            with self.lock:
+                active = bool(self.busy)
+                if self._goal is not None and not active:
+                    self._goal.update(
+                        status="paused", next_action="resume",
+                        reason="resume refused", can_resume=True)
+            self._publish_goal_state()
+            return self._goal_result(
+                False,
+                error="a run is active" if active else error,
+                error_code="busy" if active else "start_refused",
+                adopted=False,
+                event_publish_failed=bool(event_publish_error),
+                event_publish_error=event_publish_error)
+        with self.lock:
+            if self._goal is not None and self.busy:
+                self._goal.update(
+                    status="running", phase=phase,
+                    next_action="model_run", can_resume=False, reason="")
+        self._publish_goal_state()
+        return self._goal_result(
+            True, adopted=fresh, resumed=True, prompt=prompt,
+            task_id=prepared["task"]["task_id"],
+            task_generation=prepared["task"]["generation"],
+            proposal=self._proposal_metadata(record),
+            replan_reconciled=not fresh,
+            event_publish_failed=bool(event_publish_error),
+            event_publish_error=event_publish_error)
+
     def _goal_control(self, action: str, payload: dict[str, Any]) -> dict[str, Any]:
         blocked = self._contract_bundle_missing_error()
         if blocked is not None:
@@ -4938,7 +5705,9 @@ class ChatSession:
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")
+            goal_before = dict(self._goal)
             busy = bool(self.busy)
+            prompt = message
             if action == "resume" and not busy:
                 prompt = message or str(self._goal.get("objective") or "").strip()
                 if not prompt:
@@ -4949,6 +5718,25 @@ class ChatSession:
                     error, error_code = svip_guard
                     return self._goal_result(
                         False, error=error, error_code=error_code)
+        if action == "resume" and not busy:
+            record, blocked_replan = self._approved_replan_record()
+            if blocked_replan is not None:
+                return self._goal_replan_resume_refused(blocked_replan)
+            if record is not None:
+                prepared, error = self._prepare_approved_replan_resume(
+                    record, goal_before)
+                if error is not None or prepared is None:
+                    return self._goal_replan_resume_refused(
+                        error or self._goal_error(
+                            "replan adoption failed", "replan_adoption_refused"))
+                return self._start_adopted_replan_resume(
+                    owner, prompt, prepared)
+        with self.lock:
+            if self._goal is None:
+                return self._goal_error("no active Goal", "no_goal")
+            if bool(self.busy) != busy:
+                return self._goal_error(
+                    "Goal state changed during resume", "resume_state_changed")
             generation = int(self._goal.get("generation") or 0) + 1
             self._goal["generation"] = generation
             self._goal["owner"] = owner

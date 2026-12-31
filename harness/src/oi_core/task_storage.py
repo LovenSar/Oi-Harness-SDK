@@ -62,6 +62,93 @@ class TaskStorageMixin:
                         deadline, checkpoint_ref, now, now))
         return {**self.get_task(task_id), "created": True}
 
+    def create_task_with_goal_snapshot(
+            self, session_id: str, task_id: str, request_id: str,
+            budget: Mapping[str, Any],
+            goal_state: Mapping[str, Any], *,
+            deadline: float | None = None,
+            status: str = "queued",
+            checkpoint_ref: str = "") -> dict[str, Any]:
+        """Create a task and its initial Goal snapshot in one transaction.
+
+        Repeating the call with the same identity, budget and snapshot is
+        idempotent. A task created before its snapshot can be completed in
+        place at generation one, which closes the crash window without
+        creating a second task identity.
+        """
+        self._require_identifier("session_id", session_id)
+        self._require_identifier("task_id", task_id)
+        self._require_identifier("request_id", request_id, limit=128)
+        if not isinstance(budget, Mapping):
+            raise RuntimeStoreError("task budget must be an object")
+        self._validate_deadline(deadline)
+        if status not in TASK_STATUSES:
+            raise RuntimeStoreError("task status is not supported")
+        if not isinstance(checkpoint_ref, str):
+            raise RuntimeStoreError("task checkpoint reference must be text")
+        if not isinstance(goal_state, Mapping):
+            raise RuntimeStoreError("goal state snapshot must be an object")
+        snapshot_revision = goal_state.get("revision", 0)
+        if (type(snapshot_revision) is not int or snapshot_revision < 0):
+            raise RuntimeStoreError(
+                "goal snapshot revision must be a non-negative integer")
+        budget_json = encode_json(dict(budget))
+        state_json = encode_json(dict(goal_state))
+        state_sha256 = hashlib.sha256(
+            state_json.encode("utf-8")).hexdigest()
+        now = time.time()
+        task_created = False
+        snapshot_created = False
+        with self._transaction() as db:
+            existing = db.execute(
+                "SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if existing is None:
+                same_request = db.execute(
+                    "SELECT id FROM tasks WHERE session_id=? AND request_id=?",
+                    (session_id, request_id)).fetchone()
+                if same_request is not None:
+                    raise RuntimeStoreError(
+                        "task request id is already bound to a different task")
+                db.execute(
+                    """INSERT INTO tasks
+                       (id, session_id, request_id, status, generation,
+                        budget_json, deadline, checkpoint_ref, created_at,
+                        updated_at)
+                       VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?, ?)""",
+                    (task_id, session_id, request_id, status, budget_json,
+                     deadline, checkpoint_ref, now, now))
+                task_created = True
+            else:
+                self._existing_task(
+                    db, existing, session_id, request_id, budget_json, deadline)
+            snapshot = db.execute(
+                "SELECT generation,state_json FROM goal_snapshots WHERE task_id=?",
+                (task_id,)).fetchone()
+            if snapshot is not None:
+                if (int(snapshot["generation"]) != 1
+                        or snapshot["state_json"] != state_json):
+                    raise RuntimeStoreError(
+                        "task already has a different Goal snapshot")
+            else:
+                task_generation = (
+                    1 if existing is None else int(existing["generation"]))
+                if task_generation != 1:
+                    raise RuntimeStoreError(
+                        "initial Goal snapshot requires task generation one")
+                db.execute(
+                    "INSERT INTO goal_snapshots "
+                    "(task_id,generation,revision,state_json,state_sha256,updated_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (task_id, 1, snapshot_revision, state_json,
+                     state_sha256, now))
+                snapshot_created = True
+        result = self.get_task(task_id)
+        assert result is not None
+        result["created"] = task_created
+        if snapshot_created:
+            result["snapshot_created"] = True
+        return result
+
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         self._require_identifier("task_id", task_id)
         with self._lock:

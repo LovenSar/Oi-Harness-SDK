@@ -983,6 +983,37 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_replan_request_id_binds_task_and_generation(self):
+        legacy = WebGoalTaskAdapter.request_id_for(
+            "web-chat", "goal-web", 1, "task-parent")
+        self.assertEqual(legacy, "web-goal-request:web-chat:goal-web")
+
+        first = WebGoalTaskAdapter.request_id_for(
+            "web-chat", "goal-web", 2, "task-child")
+        same = WebGoalTaskAdapter.request_id_for(
+            "web-chat", "goal-web", 2, "task-child")
+        self.assertEqual(first, same)
+        self.assertTrue(first.startswith("web-goal-request:g2:"))
+        digest = first.rsplit(":", 1)[-1]
+        self.assertEqual(len(digest), 64)
+        self.assertTrue(all(char in "0123456789abcdef" for char in digest))
+
+        variants = {
+            WebGoalTaskAdapter.request_id_for(
+                "other-session", "goal-web", 2, "task-child"),
+            WebGoalTaskAdapter.request_id_for(
+                "web-chat", "other-goal", 2, "task-child"),
+            WebGoalTaskAdapter.request_id_for(
+                "web-chat", "goal-web", 3, "task-child"),
+            WebGoalTaskAdapter.request_id_for(
+                "web-chat", "goal-web", 2, "task-other"),
+        }
+        self.assertEqual(len(variants), 4)
+        self.assertNotIn(first, variants)
+        with self.assertRaises(ValueError):
+            WebGoalTaskAdapter.request_id_for(
+                "web-chat", "goal-web", 0, "task-child")
+
     def test_resume_rejects_missing_engineer_identity_for_bound_goal(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),
@@ -1079,6 +1110,41 @@ class GoalWebContractTests(unittest.TestCase):
             context_window=2048, defer_catalog=True)
         bundle = self._bundle(prompt_profile=engineer)
         proposal = self._persist_approved_batch_proposal(session, (bundle,))
+        parent_task_id = bundle.engineer_envelope.task_id
+        parent_request_id = WebGoalTaskAdapter.request_id_for(
+            session.session_id, "goal-web",
+            bundle.intent_slice.generation, parent_task_id)
+        parent_state = GoalState(
+            status="paused",
+            goal_id="goal-web",
+            objective=bundle.intent_slice.objective,
+            acceptance=bundle.intent_slice.acceptance,
+            phase="verification",
+            next_action="review_or_retry",
+            beat_count=2,
+            progress_revision=1,
+            stagnation_count=1,
+            failure_count=1,
+            evidence_refs=evidence_refs,
+            checkpoint_ref="cp-parent",
+            last_verified_at=1.0,
+            reason="tool failure",
+            failure_classification=classification,
+            revision=4,
+            intent_hash=bundle.intent_hash,
+            envelope_hash=bundle.envelope_hash,
+            handoff_id=bundle.handoff_id,
+            context_handoff=bundle.context_handoff,
+            handoff_confirmed=False,
+            task_id=parent_task_id,
+            task_generation=1,
+        )
+        session.store.create_task_with_goal_snapshot(
+            session.session_id, parent_task_id, parent_request_id,
+            {"max_tokens": 4096, "max_beats": 8},
+            parent_state.to_dict(), status="running",
+            checkpoint_ref="cp-parent",
+        )
         session._goal.update(
             status="paused", phase="verification",
             next_action="review_or_retry", can_resume=True,
@@ -1086,12 +1152,37 @@ class GoalWebContractTests(unittest.TestCase):
             acceptance=bundle.intent_slice.acceptance,
             evidence_refs=list(evidence_refs),
             failure_classification=classification,
+            task_id=parent_task_id,
+            task_generation=1,
+            task_status="running",
+            checkpoint_ref="cp-parent",
+            beat_count=2,
         )
         with session.lock:
             if not session._persist_goal_locked():
                 session.close()
                 raise AssertionError("goal fixture persistence failed")
         return session, bundle, proposal
+
+    def _approved_replan_session(
+            self, tmp: str, adapter=None,
+    ) -> tuple[ChatSession, GoalContractBundle, dict]:
+        session, parent_bundle, _previous = self._bound_failed_goal_session(
+            tmp, adapter or _ReplanAdvisorFakeModel())
+        proposed = session.goal_action({"action": "replan"})
+        if not proposed.get("ok"):
+            session.close()
+            raise AssertionError(
+                f"replan proposal failed: {proposed.get('error_code')}")
+        proposal = proposed["proposal"]
+        approved = session.goal_action({
+            "action": "approve_plan", **proposal,
+        })
+        if not approved.get("ok"):
+            session.close()
+            raise AssertionError(
+                f"replan approval failed: {approved.get('error_code')}")
+        return session, parent_bundle, proposal
 
     def _reconcile_grade_snapshot(self, mutate_grade):
         with TemporaryDirectory() as tmp:
@@ -4920,6 +5011,435 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertIsNone(session.goal_snapshot()["goal"])
             finally:
                 session.close()
+
+    def test_goal_replan_approval_requires_explicit_atomic_resume(self):
+        with TemporaryDirectory() as tmp:
+            session, parent_bundle, proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            try:
+                parent_task_id = parent_bundle.engineer_envelope.task_id
+                parent_task_before = session.store.get_task(parent_task_id)
+                parent_snapshot_before = session.store.get_goal_snapshot(
+                    parent_task_id)
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 1)
+
+                start_blocked = session.goal_action({
+                    "action": "start",
+                    "proposal_id": proposal["proposal_id"],
+                })
+                self.assertFalse(start_blocked["ok"])
+                self.assertEqual(
+                    start_blocked["error_code"], "replan_resume_required")
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 1)
+
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(True, "")) as starter:
+                    resumed = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+
+                self.assertTrue(resumed["ok"])
+                self.assertTrue(resumed["adopted"])
+                self.assertFalse(resumed["replan_reconciled"])
+                starter.assert_called_once_with(
+                    "continue", resume=False, adopted=True)
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 2)
+                self.assertEqual(
+                    session.store.get_task(parent_task_id),
+                    parent_task_before,
+                )
+                self.assertEqual(
+                    session.store.get_goal_snapshot(parent_task_id),
+                    parent_snapshot_before,
+                )
+
+                new_task_id = proposal["task_id"]
+                task = session.store.get_task(new_task_id)
+                self.assertEqual(task["generation"], 1)
+                self.assertEqual(task["status"], "queued")
+                self.assertEqual(task["budget"], parent_task_before["budget"])
+                self.assertEqual(task["deadline"], parent_task_before["deadline"])
+                self.assertEqual(
+                    task["request_id"],
+                    WebGoalTaskAdapter.request_id_for(
+                        session.session_id, "goal-web", 2, new_task_id),
+                )
+
+                snapshot = session.store.get_goal_snapshot(new_task_id)
+                self.assertEqual(snapshot["generation"], 1)
+                self.assertEqual(
+                    snapshot["revision"],
+                    parent_snapshot_before["revision"] + 1,
+                )
+                state = snapshot["state"]
+                selected = session.goal_contract_bundle
+                self.assertEqual(state["goal_id"], "goal-web")
+                self.assertEqual(state["objective"], selected.intent_slice.objective)
+                self.assertEqual(state["acceptance"], selected.intent_slice.acceptance)
+                self.assertEqual(state["intent_hash"], selected.intent_hash)
+                self.assertEqual(state["envelope_hash"], selected.envelope_hash)
+                self.assertEqual(state["handoff_id"], selected.handoff_id)
+                self.assertEqual(state["task_id"], new_task_id)
+                self.assertEqual(state["task_generation"], 1)
+                self.assertEqual(
+                    state["evidence_refs"],
+                    parent_snapshot_before["state"]["evidence_refs"] + [
+                        session._replan_migration_marker(
+                            session._goal_proposal),
+                    ],
+                )
+                self.assertEqual(state["stagnation_count"], 0)
+                self.assertEqual(state["failure_count"], 0)
+                self.assertEqual(state["reason"], "")
+                self.assertEqual(state["failure_classification"], "")
+                self.assertIsNone(state["last_grade"])
+                self.assertEqual(
+                    json.loads((session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8")),
+                    state,
+                )
+                self.assertEqual(session._goal["generation"], 2)
+                self.assertEqual(session._goal["task_id"], new_task_id)
+            finally:
+                session.close()
+
+    def test_goal_replan_resume_recovers_task_without_initial_snapshot(self):
+        with TemporaryDirectory() as tmp:
+            session, parent_bundle, proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            try:
+                parent_task = session.store.get_task(
+                    parent_bundle.engineer_envelope.task_id)
+                request_id = WebGoalTaskAdapter.request_id_for(
+                    session.session_id, "goal-web", 2, proposal["task_id"])
+                session.store.create_task(
+                    session.session_id, proposal["task_id"], request_id,
+                    dict(parent_task["budget"]), deadline=parent_task["deadline"],
+                    status="queued",
+                )
+                self.assertIsNone(
+                    session.store.get_goal_snapshot(proposal["task_id"]))
+
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(True, "")) as starter:
+                    resumed = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+
+                self.assertTrue(resumed["ok"])
+                starter.assert_called_once_with(
+                    "continue", resume=False, adopted=True)
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 2)
+                snapshot = session.store.get_goal_snapshot(proposal["task_id"])
+                self.assertIsNotNone(snapshot)
+                self.assertIn(
+                    session._replan_migration_marker(session._goal_proposal),
+                    snapshot["state"]["evidence_refs"],
+                )
+            finally:
+                session.close()
+
+    def test_goal_replan_resume_is_idempotent_repairs_projection_and_stops_terminal(self):
+        with TemporaryDirectory() as tmp:
+            session, _parent_bundle, proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            try:
+                new_task_id = proposal["task_id"]
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(True, "")):
+                    first = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+                self.assertTrue(first["ok"])
+
+                snapshot = session.store.get_goal_snapshot(new_task_id)
+                state = GoalState.from_dict(snapshot["state"])
+                renewed = session.store.renew_task_generation(
+                    new_task_id, status="running")
+                state.task_generation = renewed["generation"]
+                state.status = "paused"
+                state.phase = "verification"
+                state.next_action = "review_or_retry"
+                state.beat_count += 1
+                state.revision += 1
+                self.assertTrue(
+                    session.store.commit_task_turn_with_goal_snapshot(
+                        new_task_id, renewed["generation"], "running",
+                        "cp-adopted", state.to_dict())
+                )
+                (session.journal_dir / "goal-state.json").write_text(
+                    "{broken", encoding="utf-8")
+
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(True, "")) as starter:
+                    second = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+
+                self.assertTrue(second["ok"])
+                self.assertFalse(second["adopted"])
+                self.assertTrue(second["replan_reconciled"])
+                starter.assert_called_once_with(
+                    "continue", resume=True, adopted=False)
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 2)
+                self.assertEqual(session._goal["generation"], 2)
+                repaired = session.store.get_goal_snapshot(new_task_id)
+                self.assertEqual(
+                    sum(str(item).startswith("replan_adopted:")
+                        for item in repaired["state"]["evidence_refs"]),
+                    1,
+                )
+                self.assertEqual(
+                    json.loads((session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8")),
+                    repaired["state"],
+                )
+
+                terminal_state = GoalState.from_dict(repaired["state"])
+                terminal_state.status = "completed"
+                terminal_state.phase = "done"
+                terminal_state.next_action = ""
+                terminal_state.revision += 1
+                self.assertTrue(
+                    session.store.commit_task_turn_with_goal_snapshot(
+                        new_task_id, renewed["generation"], "completed",
+                        "cp-done", terminal_state.to_dict())
+                )
+                with patch.object(
+                        session, "_start_durable_goal",
+                        side_effect=AssertionError("terminal replan restarted")) as starter:
+                    terminal = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+                self.assertTrue(terminal["ok"])
+                self.assertFalse(terminal["resumed"])
+                self.assertTrue(terminal["reconciled"])
+                self.assertEqual(
+                    terminal["recovery"]["kind"], "replan_terminal")
+                self.assertEqual(terminal["recovery"]["status"], "completed")
+                self.assertFalse(starter.called)
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 2)
+            finally:
+                session.close()
+
+    def test_goal_replan_resume_survives_session_restart(self):
+        with TemporaryDirectory() as tmp:
+            session, parent_bundle, proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            parent_task_id = parent_bundle.engineer_envelope.task_id
+            parent_task = session.store.get_task(parent_task_id)
+            parent_snapshot = session.store.get_goal_snapshot(parent_task_id)
+            session.close()
+
+            reopened = ChatSession(
+                Path(tmp), adapter=_ReplanAdvisorFakeModel(),
+                executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(),
+                engineer_prompt_profile=self._engineer_profile(),
+                context_window=2048, defer_catalog=True)
+            try:
+                with patch.object(
+                        reopened, "_start_durable_goal",
+                        return_value=(True, "")) as starter:
+                    resumed = reopened.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+
+                self.assertTrue(resumed["ok"])
+                self.assertTrue(resumed["adopted"])
+                starter.assert_called_once_with(
+                    "continue", resume=False, adopted=True)
+                self.assertEqual(
+                    len(reopened.store.list_tasks(reopened.session_id)), 2)
+                self.assertEqual(
+                    reopened.store.get_task(parent_task_id), parent_task)
+                self.assertEqual(
+                    reopened.store.get_goal_snapshot(parent_task_id),
+                    parent_snapshot,
+                )
+                snapshot = reopened.store.get_goal_snapshot(proposal["task_id"])
+                self.assertIsNotNone(snapshot)
+                self.assertEqual(
+                    snapshot["state"]["task_id"], proposal["task_id"])
+                self.assertEqual(
+                    snapshot["state"]["task_generation"], 1)
+            finally:
+                reopened.close()
+
+    def test_goal_replan_concurrent_resume_does_not_pause_started_child(self):
+        with TemporaryDirectory() as tmp:
+            session, _parent_bundle, _proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            barrier = threading.Barrier(2)
+            winner_finished = threading.Event()
+            original_goal_result = session._goal_result
+            results = []
+            results_lock = threading.Lock()
+
+            def fake_start(_prompt, *, resume=False, adopted=False):
+                self.assertFalse(resume and adopted)
+                barrier.wait(timeout=5)
+                with session.lock:
+                    if not session.busy:
+                        session.busy = True
+                        winner = True
+                    else:
+                        winner = False
+                if winner:
+                    return True, ""
+                winner_finished.wait(timeout=5)
+                return False, "run could not start"
+
+            def observe_goal_result(ok, **details):
+                if details.get("resumed"):
+                    winner_finished.set()
+                return original_goal_result(ok, **details)
+
+            def call_resume():
+                result = session.goal_action({
+                    "action": "resume", "message": "continue",
+                })
+                with results_lock:
+                    results.append(result)
+
+            try:
+                with patch.object(
+                        session, "_start_durable_goal",
+                        side_effect=fake_start), patch.object(
+                            session, "_goal_result",
+                            side_effect=observe_goal_result):
+                    threads = [
+                        threading.Thread(target=call_resume, daemon=True)
+                        for _ in range(2)
+                    ]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join(timeout=5)
+                        self.assertFalse(thread.is_alive())
+
+                self.assertEqual(len(results), 2)
+                accepted = [item for item in results if item.get("ok")]
+                refused = [item for item in results if not item.get("ok")]
+                self.assertEqual(len(accepted), 1)
+                self.assertEqual(len(refused), 1)
+                self.assertEqual(refused[0]["error_code"], "busy")
+                self.assertTrue(session.busy)
+                self.assertEqual(session._goal["status"], "running")
+            finally:
+                session.busy = False
+                session.close()
+
+    def test_goal_replan_refusal_does_not_overwrite_active_run(self):
+        with TemporaryDirectory() as tmp:
+            session, _parent_bundle, _proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            try:
+                session.busy = True
+                with session.lock:
+                    session._goal["status"] = "running"
+                refused = session._goal_replan_resume_refused({
+                    "error": "Goal state changed during replan adoption",
+                    "error_code": "replan_state_changed",
+                })
+                self.assertFalse(refused["ok"])
+                self.assertEqual(refused["error_code"], "busy")
+                self.assertEqual(session._goal["status"], "running")
+                self.assertTrue(session.busy)
+            finally:
+                session.busy = False
+                session.close()
+
+    def test_goal_replan_resume_fails_closed_when_parent_snapshot_changed(self):
+        with TemporaryDirectory() as tmp:
+            session, parent_bundle, _proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            try:
+                parent_task_id = parent_bundle.engineer_envelope.task_id
+                parent_task = session.store.get_task(parent_task_id)
+                parent_snapshot = session.store.get_goal_snapshot(parent_task_id)
+                changed = GoalState.from_dict(parent_snapshot["state"])
+                changed.beat_count += 1
+                changed.revision += 1
+                self.assertTrue(
+                    session.store.commit_task_turn_with_goal_snapshot(
+                        parent_task_id, parent_task["generation"],
+                        parent_task["status"], parent_task["checkpoint_ref"],
+                        changed.to_dict())
+                )
+
+                with patch.object(
+                        session, "_start_durable_goal",
+                        side_effect=AssertionError("invalid replan restarted")) as starter:
+                    refused = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+
+                self.assertFalse(refused["ok"])
+                self.assertEqual(
+                    refused["error_code"], "replan_parent_snapshot_mismatch")
+                self.assertFalse(starter.called)
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 1)
+                self.assertEqual(session._goal["status"], "paused")
+            finally:
+                session.close()
+
+    def test_goal_replan_resume_rejects_scope_and_profile_mutations(self):
+        cases = (
+            ("scope_expanded", "replan_tool_scope_expanded"),
+            ("profile_missing", "replan_engineer_profile_missing"),
+        )
+        for mutation, expected_code in cases:
+            with self.subTest(mutation=mutation), TemporaryDirectory() as tmp:
+                session, _parent_bundle, _proposal = self._approved_replan_session(
+                    tmp, _ReplanAdvisorFakeModel())
+                try:
+                    raw = json.loads(json.dumps(session._goal_proposal))
+                    envelope = raw["bundles"][0]["engineer_envelope"]
+                    if mutation == "scope_expanded":
+                        envelope["tool_allowlist"] = [
+                            "read_file", "write_file",
+                        ]
+                    else:
+                        envelope.pop("prompt_profile", None)
+                    envelope["envelope_hash"] = ""
+                    changed = GoalContractBundle.from_dict(raw["bundles"][0])
+                    bundle_set = GoalContractBundleSet((changed,))
+                    raw.update(
+                        intent_hash=changed.intent_hash,
+                        envelope_hash=changed.envelope_hash,
+                        handoff_id=changed.handoff_id,
+                        bundle_set_hash=bundle_set.bundle_set_hash,
+                    )
+                    with session.lock:
+                        session._goal_proposal = raw
+                        self.assertTrue(session._persist_goal_locked())
+
+                    with patch.object(
+                            session, "_start_durable_goal",
+                            side_effect=AssertionError("invalid replan restarted")) as starter:
+                        refused = session.goal_action({
+                            "action": "resume", "message": "continue",
+                        })
+
+                    self.assertFalse(refused["ok"])
+                    self.assertEqual(refused["error_code"], expected_code)
+                    self.assertFalse(starter.called)
+                    self.assertEqual(
+                        len(session.store.list_tasks(session.session_id)), 1)
+                finally:
+                    session.close()
 
     def test_goal_replan_tool_failure_proposes_pending_next_generation(self):
         with TemporaryDirectory() as tmp:

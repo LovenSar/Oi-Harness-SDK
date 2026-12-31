@@ -74,6 +74,37 @@ class WebGoalTaskAdapter:
     session only supplies the already configured runtime dependencies.
     """
 
+    @staticmethod
+    def request_id_for(session_id: str, goal_id: str, generation: int,
+                       task_id: str) -> str:
+        """Return the stable task request identity for one Goal generation."""
+        if (not isinstance(session_id, str) or not session_id.strip()
+                or any(char.isspace() for char in session_id)):
+            raise ValueError("session_id must be non-empty whitespace-free text")
+        if (not isinstance(goal_id, str) or not goal_id.strip()
+                or any(char.isspace() for char in goal_id)):
+            raise ValueError("goal_id must be non-empty whitespace-free text")
+        if (not isinstance(task_id, str) or not task_id.strip()
+                or any(char.isspace() for char in task_id)):
+            raise ValueError("task_id must be non-empty whitespace-free text")
+        if type(generation) is not int or generation < 1:
+            raise ValueError("generation must be a positive integer")
+        if generation == 1:
+            return f"web-goal-request:{session_id}:{goal_id}"
+        payload = json.dumps(
+            {
+                "generation": generation,
+                "goal_id": goal_id,
+                "session_id": session_id,
+                "task_id": task_id,
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        return f"web-goal-request:g{generation}:{digest}"
+
     def __init__(self, session: Any, *, goal_id: str, prompt: str,
                  budget: Mapping[str, Any] | None = None,
                  first_beat: bool = True,
@@ -96,7 +127,12 @@ class WebGoalTaskAdapter:
             if envelope is not None
             else f"web-goal-task:{self.session_id}:{goal_id}"
         )
-        self.request_id = f"web-goal-request:{self.session_id}:{goal_id}"
+        intent = getattr(contract_bundle, "intent_slice", None)
+        generation = getattr(intent, "generation", 1)
+        if type(generation) is not int or generation < 1:
+            generation = 1
+        self.request_id = self.request_id_for(
+            self.session_id, goal_id, generation, self.task_id)
 
     def _target_model_id(self) -> str:
         """Return the profile-bound target model, if this is a profiled beat."""

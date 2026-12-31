@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from oi_core.contracts import ModelResponse, ToolCall
+from oi_core.goal import GoalState
 from oi_core.storage import RuntimeStoreError, SQLiteRuntimeStore
 
 
@@ -56,6 +57,74 @@ class RuntimeTaskTests(unittest.TestCase):
         self.store.create_task("s1", "task-1", "request-1", self._budget())
         with self.assertRaises(RuntimeStoreError):
             self.store.create_task("s1", "task-2", "request-1", self._budget())
+
+    def test_create_task_with_goal_snapshot_is_atomic_and_idempotent(self):
+        state = GoalState(
+            status="running", goal_id="goal-1", objective="objective",
+            acceptance="acceptance", revision=3, task_id="task-1",
+            task_generation=1,
+        )
+        first = self.store.create_task_with_goal_snapshot(
+            "s1", "task-1", "request-1", self._budget(),
+            state.to_dict(), deadline=1000.0, checkpoint_ref="cp-1",
+        )
+        self.assertTrue(first["created"])
+        self.assertTrue(first["snapshot_created"])
+        snapshot = self.store.get_goal_snapshot("task-1")
+        self.assertEqual(snapshot["generation"], 1)
+        self.assertEqual(snapshot["revision"], 3)
+        self.assertEqual(snapshot["state"], state.to_dict())
+        self.assertEqual(len(snapshot["state_sha256"]), 64)
+
+        again = self.store.create_task_with_goal_snapshot(
+            "s1", "task-1", "request-1", self._budget(),
+            state.to_dict(), deadline=1000.0, checkpoint_ref="cp-1",
+        )
+        self.assertFalse(again["created"])
+        self.assertNotIn("snapshot_created", again)
+        self.assertEqual(
+            self.store.get_goal_snapshot("task-1")["updated_at"],
+            snapshot["updated_at"],
+        )
+
+    def test_task_snapshot_creation_recovers_missing_snapshot_and_rejects_conflicts(self):
+        self.store.create_task(
+            "s1", "task-1", "request-1", self._budget(),
+            deadline=1000.0, checkpoint_ref="cp-1",
+        )
+        state = GoalState(
+            status="running", goal_id="goal-1", objective="objective",
+            acceptance="acceptance", revision=3, task_id="task-1",
+            task_generation=1,
+        )
+        recovered = self.store.create_task_with_goal_snapshot(
+            "s1", "task-1", "request-1", self._budget(),
+            state.to_dict(), deadline=1000.0, checkpoint_ref="cp-1",
+        )
+        self.assertFalse(recovered["created"])
+        self.assertTrue(recovered["snapshot_created"])
+        self.assertEqual(
+            self.store.get_goal_snapshot("task-1")["state"],
+            state.to_dict(),
+        )
+
+        changed = state.to_dict()
+        changed["revision"] = 4
+        with self.assertRaises(RuntimeStoreError):
+            self.store.create_task_with_goal_snapshot(
+                "s1", "task-1", "request-1", self._budget(),
+                changed, deadline=1000.0, checkpoint_ref="cp-1",
+            )
+        with self.assertRaises(RuntimeStoreError):
+            self.store.create_task_with_goal_snapshot(
+                "s1", "task-1", "request-1", {"max_turns": 5},
+                state.to_dict(), deadline=1000.0, checkpoint_ref="cp-1",
+            )
+        with self.assertRaises(RuntimeStoreError):
+            self.store.create_task_with_goal_snapshot(
+                "s1", "task-2", "request-1", self._budget(),
+                state.to_dict(), deadline=1000.0, checkpoint_ref="cp-1",
+            )
 
     def test_run_and_tool_call_are_linked_through_the_task(self):
         self.store.create_task("s1", "task-1", "request-1", self._budget())

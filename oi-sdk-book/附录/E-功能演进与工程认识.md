@@ -5653,3 +5653,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **耗时与Token**　五次输入Token均为1195；输出Token为820、2309、1387、1244、883，总6643、平均1328.6；墙钟为11.295、13.805、10.240、11.254、10.732秒，总57.326、平均11.465。未出现模型拒答、Provider过滤、`INCOMPLETE_REASONING`、传输错误或Provider容量错误，不能把本次结构失败归因于Provider。
 - **原始证据**　`_temp/real-web-goal-replan-svip-5x-20261231-210144/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`、各`run-*`目录的原始模型响应、session摘要和持久化文件。此前用于修正适配器类型和HTTP入口的探索批次不并入该统计。
 - **适用边界**　真实批次使用已批准的上一代合同夹具，只验证重规划入口的生成、事件、持久化、重启和审批绑定；没有创建完整耐用Goal账本、启动第三代工程师、验证连续多代重规划、模型切换、Provider缓存句柄复用或真实恢复完成率。缺少`goal-state.json`时重新打开会保守进入`needs_reconciliation`，所以审批绑定成功不等于完整Goal已可自动续跑。4/5只支持“入口真实接通且格式失败可独立观察”，尚不足以宣称稳定提升。
+
+### 2026-12-31　Web重规划批准后的原子采纳与幂等恢复
+
+- **原始问题**　重规划提案已经可以生成、审批、持久化并在重启后恢复，但批准之后仍没有把下一代任务与初始Goal快照作为一个原子步骤落地。进程可能在task写入后、Goal快照写入前退出；重复`resume`又可能让新代次复用旧Request ID、重复累计迁移证据、把终态任务重新启动，或在并发失败时将正在运行的Goal错误写回`paused`。
+- **最小复用与位置取舍**　在`harness/src/oi_core/task_storage.py`现有SQLite事务内新增`create_task_with_goal_snapshot`，让task与Generation 1初始快照同事务写入；重复调用幂等，缺失快照只在Generation 1原位补齐。沿用`WebGoalTaskAdapter`、`GoalController`、`TaskDriver`、既有Goal快照和`ContextHandoff`，不新建第二套任务账本或循环。请求身份在Generation 1保持兼容，Generation 2起由session/goal/generation/task ID派生稳定SHA-256标识。批准后的采纳只由显式`resume`触发；首次创建用`adopted=True`，已有运行记录后的二次恢复用`resume=True`，终态快照直接对账不重启。
+- **父链与权限门**　采纳前重新读取已落盘批准提案，校验父任务请求身份、父快照revision/SHA-256、父合同绑定、无未完成的pending start/commit、子代Intent父哈希、task ID新值、工具与路径不扩张、禁止项不缩减、工程师Prompt profile可用、Handoff目标模型与Provider一致。任一校验失败均返回受控错误且不启动runtime；SQLite快照/身份不再信任内存或客户端副本。
+- **并发与回写保护**　原失败分支只在非busy时把Goal写为`paused`。并通过并发`resume`回归确认：先前请求启动子运行后，后到请求返回`busy`，不会把运行中的状态覆盖为`paused`。这条保护只影响失败回写，不扩大启动权限。
+- **消融与回归证据**　新增8项定向测试先验证原子创建、缺失快照修复、Generation 1兼容Request ID、显式批准后`resume`、幂等二次恢复、投影修复、终态不重启、父快照变化fail-closed、工具范围扩大与Prompt profile缺失拒绝；随后补入会话重启恢复和并发失败回写保护定向用例。A/B 负例对比中，去掉失败回写保护时后到的并发失败会把已启动的`running`覆盖成`paused`，保留保护时最终仍为`running`。当前`test_runtime_tasks` 14项通过，`test_web_chat_goal_svip` 237项通过，`test_goal_durable` 125项通过，`arch_guard.py` 7/7通过，`git diff --check`通过。
+- **适用边界**　本次验证是离线合同、SQLite事务和Web会话重启范围内的确定性回归，没有追加“批准后原子采纳”的真实SVIP五次运行，也没有验证Provider内部KV缓存跨模型迁移。task与初始Goal快照在SQLite内同事务；JSON投影与`goal-state.json`不是同事务文件，靠幂等修复和对账保证崩溃收敛。连续多代重规划、跨进程并发采纳和真实工程师完成任务仍未验证。Astra只读审查子代理因账号使用限额未能启动，主进程完成只读复核，未形成子代理二审。
