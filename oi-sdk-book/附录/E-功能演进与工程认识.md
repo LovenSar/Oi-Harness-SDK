@@ -5311,3 +5311,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5保存了`source_model_id=deepseek-v4.1-flash-1214`、`target_model_id=gpt-6.3-astra`和`handoff_confirmed=true`。但5/5最终因OI的`model_tokens`预算耗尽而结束，状态为`budget_exhausted`，不能计为任务完成。Journal中的实际`model_completed.metrics.model`仍是`deepseek-v4.1-flash-1214`，没有观察到请求真正发送到Astra。该批次中预算耗尽不是Provider容量失败，也不应作为OI能力或Astra能力结论。
 - **新增认识与决策**　当前ContextHandoff已经持久化源/目标模型和接管确认，但真实运行链仍缺少可验证的目标适配器切换。后续必须先让目标模型在运行时实际接管，并在Journal记录目标模型请求，再重新做同口径5次验证。未观察到目标请求前，不把契约字段当作机制证据，也不把`replay_prefix`或缓存Token字段写成跨模型KV缓存迁移。
 - **适用边界**　本批次只证明SVIP恢复后夹具可重复运行、预算耗尽和Provider故障可以区分，以及接管契约字段可落盘。它不证明Astra已接入、不证明跨模型上下文缓存复用，也不证明长程任务完成率。
+
+### 2026-12-31　真实SVIP压缩触发夹具五次验收
+
+- **夹具修正**　上一批原始夹具的系统Prompt约占2844个估算Token，在3000窗口下会把输入加一输出挤到容量边界。为隔离压缩逻辑，本批只缩短授权说明，并将窗口设为1600、压缩预算1280，使首轮请求可容纳、工具结果后必然触发压缩。模型、工具、授权文件、Engineer Prompt profile和验收Rubric保持不变。
+- **原始证据**　`_temp/real_svip_durable_handoff_profile_astra_fix_4_5x_summary.json`，以及`real-durable-handoff-profile-astra-fix-4-1`至`-5`目录中的`journal/events.jsonl`、`goal-state.json`和stdout日志。
+- **结果**　5/5使用真实`gpt-6.3-astra`完成，5/5出现1次压缩；4/5只执行1次`read_file`，1/5在完成前重复1次后仍通过。5/5最终`completed`，无Provider容量失败、内容过滤、传输错误或`INCOMPLETE_REASONING`。各次输入Token为3037、3055、3043、3033、4572，输出Token为99、84、77、67、111，墙钟耗时为11.889、6.443、5.964、5.074、7.564秒。
+- **结论**　固定成功工具结果提醒在真实压缩链路中足以让该夹具5/5完成，支持修复改善了压缩后的连续性。工具结果事件的`tool_result_count`仍为0，因为实现保留的是摘要提醒而不是伪造原生`tool`消息。一次重复调用说明提醒不是绝对防重机制，后续需要研究更强的工具完成证据投影，但不能把本批写成零重复保证。
+- **适用边界**　只覆盖一次压缩、单个只读工具、Astra真实SVIP端点和窄窗口夹具，不证明多工具、连续多次压缩、写操作或跨模型缓存迁移。Provider容量失败未计入OI能力结论。
