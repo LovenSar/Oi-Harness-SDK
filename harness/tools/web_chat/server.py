@@ -6514,13 +6514,18 @@ class ChatSession:
                                     snapshot_revision = snapshot.get("revision")
                                     snapshot_sha256 = snapshot.get("state_sha256")
                                     candidate_revision = candidate.get("revision")
+                                    pending_revision = getattr(
+                                        pending_state, "revision", None)
                                     if (type(snapshot_generation) is not int
                                             or snapshot_generation < 1
                                             or snapshot_generation > task_generation
                                             or type(snapshot_revision) is not int
                                             or type(candidate_revision) is not int
+                                            or type(pending_revision) is not int
                                             or candidate_revision
-                                            != snapshot_revision + 1
+                                            != pending_revision + 1
+                                            or candidate_revision
+                                            <= snapshot_revision
                                             or not isinstance(snapshot_sha256, str)):
                                         return False
                                     cas = {

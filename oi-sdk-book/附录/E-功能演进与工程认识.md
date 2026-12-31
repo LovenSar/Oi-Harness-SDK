@@ -5815,3 +5815,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **单因素消融与只读复审**　A基线保持旧写入顺序，SQLite失败后侧车被误确认。B候选把SQLite提交放到侧车投影之前，同一回归显示侧车保持未确认且runtime未启动，再次恢复可以成功确认，SQLite已提交而投影失败时恢复不重复提交快照。只读复审先发现错误的代次相等限制会阻挡合法Handoff推进，随后又发现终态任务仍可能借推进选项写入快照。两项均已改成上述明确闭锁，并由新增回归固定。最终新增11条回归，覆盖控制器持久化顺序、SQLite失败、幂等修复、非终态代次推进、三种终态任务、任务缺失、终态Web恢复和不完整存储接口。
 - **验证结果**　`test_goal.py`与`test_goal_durable.py`合计`203 passed`。完整`test_web_chat_goal_svip.py`为`298 passed, 106 subtests passed`。`test_runtime_tasks.py`与`test_engineer_batch_storage.py`合计`50 passed, 23 subtests passed`。`test_web_goal_persistence.py`与`test_engineer_terminal_marker.py`合计`24 passed, 6 subtests passed`。`arch_guard.py` 7/7通过，`py_compile`与`git diff --check`通过。
 - **适用边界**　这是确定性控制面崩溃收敛修复，不改变Prompt、模型、预算、工具权限或Binary Grading规则，因此未追加真实SVIP抽样，也不宣称真实完成率或性能提升。SQLite中的task与Goal快照处于同一事务，`goal-state.json`与`goal.json`仍是独立文件投影，不存在SQLite与两个JSON文件之间的跨文件单原子事务。崩溃窗口依靠条件写入与幂等投影修复收敛。本项不证明Provider内部KV缓存跨模型迁移、跨模型交接或多工程师长程调度已经完成。
+
+### 2027-01-01　Handoff确认接受侧车领先修订号的精确快照CAS
+
+- **原始问题**　`DurableGoalRunner` 在一次 beat 提交后，先把无待办状态的 Goal 快照写入 SQLite，再清除侧车中的 `pending_task_commit`；侧车这次投影会使 `goal-state.json` 的修订号比 SQLite 快照多 1。Web 恢复随后读取侧车生成 `candidate.revision = sidecar.revision + 1`，但确认回调仍要求候选恰好等于 `snapshot.revision + 1`。正常自动 Handoff 因此出现侧车 4、快照 3、候选 5，精确 CAS 之前的修订号检查稳定返回 `False`，恢复总会报 `handoff confirmation persistence failed`。
+- **单因素消融**　先通过真实 `DurableGoalRunner` 产生 Handoff，再按 Web 确认回调复算：A 基线的候选修订号列表为 `[5]`，确认抛出 `ValueError: handoff confirmation persistence failed`；新增回归把同一“侧车领先 1”的关系带入 `ChatSession` 恢复路径，基线也返回未接受且运行器未启动。B 仅在 Web 确认回调中改为核对“候选等于已加载侧车的下一修订号，且严格大于 SQLite 快照修订号”，不改 SQLite 快照条件、任务状态条件或代次规则。
+- **位置与语义**　修订号推进属于侧车内存状态的连续投影，CAS 权威仍是 SQLite 当前快照修订号与 `state_sha256`。候选跳过侧车曾使用但未写入 SQLite 的那一版并不破坏单调性；SQLite 事务仍拒绝任何不大于当前快照的候选，并由 `commit_task_turn_with_goal_snapshot()` 在事务内再次校验。相等修订号的旧测试路径仍通过，侧车投影失败后的幂等修复仍只补写投影、不重复提交快照。
+- **验证结果**　定向回归在 A 基线为 `1 failed`，B 候选与该链路相关 5 项为 `5 passed`。完整 `test_web_chat_goal_svip.py` 为 `299 passed, 106 subtests passed`；`test_goal.py` 与 `test_goal_durable.py` 合计 `203 passed`；`test_web_goal_persistence.py` 为 `13 passed`；`arch_guard.py` 7/7 通过，`py_compile` 与 `git diff --check` 通过。
+- **适用边界**　这是宿主确定性恢复控制面修复，不改变 Prompt、模型、预算、工具权限、Binary Grading 或安全路由，因此没有追加真实 SVIP 五次抽样，也不宣称完成率或性能收益。确认绑定不匹配时绕过 `persist` 直接写侧车的相邻问题仍在后续单独收敛；本项没有把 Provider 缓存句柄持久化或跨模型缓存迁移写成已实现能力。

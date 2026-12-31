@@ -1119,6 +1119,89 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_resume_handoff_confirm_uses_snapshot_cas_when_sidecar_is_ahead(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            bundle = self._bundle_with_pending_handoff()
+            task_id = bundle.engineer_envelope.task_id
+            request_id = WebGoalTaskAdapter.request_id_for(
+                session.session_id, bundle.intent_slice.parent_goal_id,
+                bundle.intent_slice.generation, task_id)
+            snapshot_state = GoalState(
+                status="paused",
+                goal_id=bundle.intent_slice.parent_goal_id,
+                objective=bundle.intent_slice.objective,
+                acceptance=bundle.intent_slice.acceptance,
+                phase="context_handoff", next_action="takeover",
+                checkpoint_ref="cp-before-handoff", revision=3,
+                intent_hash=bundle.intent_hash,
+                envelope_hash=bundle.envelope_hash,
+                handoff_id=bundle.handoff_id,
+                context_handoff=bundle.context_handoff,
+                handoff_confirmed=False,
+                task_id=task_id, task_generation=1,
+            )
+            sidecar_payload = snapshot_state.to_dict()
+            sidecar_payload["revision"] = 4
+            state_path = session.journal_dir / "goal-state.json"
+            try:
+                session.goal_contract_bundle = bundle
+                session.store.create_task_with_goal_snapshot(
+                    session.session_id, task_id, request_id,
+                    {"max_tokens": 100}, snapshot_state.to_dict(),
+                    status="running", checkpoint_ref="cp-before-handoff",
+                )
+                state_path.write_text(
+                    json.dumps(sidecar_payload, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                session._goal = {
+                    "goal_id": bundle.intent_slice.parent_goal_id,
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "status": "paused", "phase": "context_handoff",
+                    "next_action": "takeover", "generation": 1,
+                    "can_resume": True, "contract_bound": True,
+                    "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                    "execution": {"budget": {"max_tokens": 100}},
+                    "task_id": task_id, "task_generation": 1,
+                    "task_status": "running",
+                    "checkpoint_ref": "cp-before-handoff",
+                }
+                with patch.object(
+                    session.store, "commit_task_turn_with_goal_snapshot",
+                    wraps=session.store.commit_task_turn_with_goal_snapshot,
+                ) as commit, patch(
+                    "harness.tools.web_chat.server.GoalController.run_durable",
+                    return_value={
+                        "status": "completed", "phase": "done",
+                        "reason": "verified", "next_action": "",
+                    },
+                ) as run:
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                    self.assertTrue(accepted, error)
+                    _wait_idle(session)
+                run.assert_called_once()
+                self.assertEqual(commit.call_count, 1)
+                self.assertEqual(
+                    commit.call_args.kwargs["expected_snapshot_revision"], 3)
+                self.assertEqual(
+                    commit.call_args.kwargs["expected_task_status"], "running")
+                snapshot = session.store.get_goal_snapshot(task_id)
+                self.assertEqual(snapshot["revision"], 5)
+                self.assertTrue(snapshot["state"]["handoff_confirmed"])
+                durable = GoalState.from_dict(json.loads(
+                    state_path.read_text(encoding="utf-8")))
+                self.assertEqual(durable.revision, 5)
+                self.assertTrue(durable.handoff_confirmed)
+            finally:
+                session.close()
+
     def test_resume_handoff_confirmation_advances_renewed_task_generation(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(
