@@ -5477,3 +5477,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　成功规划批次见`_temp/real-svip-intent-slices-20261231-160012/summary.json`及其`workspace/journal/events.jsonl`。顾问生成2个或6个BundleSet的结果均保留了独立任务ID与路径授权，成功批次启动后SQLite账本记录2个子任务。两名工程师随后在子进程启动阶段均为`failed/UNKNOWN_ERROR`，没有`tool_completed`证据。另有规划响应分别被分类为`INCOMPLETE_REASONING`和`ADVISOR_PLAN_INVALID`，见同前缀的其他summary文件。
 - **新增认识与决策**　现有契约已经能把顾问计划拆成多个授权分片，并把Prompt profile、Envelope哈希和子任务ID写入批次元数据。当前真实并行执行仍有子进程启动失败的未解释边界，不能把这类样本算作工程师业务失败，也不能算作Provider容量失败。暂不新增调度器或自动重试，下一步先读取子进程原始异常并做最小启动夹具复现。
 - **适用边界**　本批证明了“顾问拆分→BundleSet绑定→批次落账”的真实SVIP链路，未证明多工程师工具执行成功率，也未完成五次可评分批次。规划阶段的输出截断或格式无效必须独立记录，不能合并成OI能力结论。
+
+### 2026-12-31　意图分片子任务预算耗尽的真实诊断
+
+- **新增证据**　复用同一意图分片夹具并捕获安全投影后，两个工程师都真实产生3次`read_file`工具事件，随后各自返回`budget_exceeded`，使用量约为2213和2510 tokens。没有Provider容量、429、内容过滤或传输错误。
+- **聚合边界**　批次账本最终仍显示`failed/UNKNOWN_ERROR`，而父Goal的第一分片已经由确定性证据标成`completed/accepted`。这表明当前批次聚合把子任务预算终态映射得过于粗糙，不能把批次状态直接当作子任务业务结论。
+- **决策**　暂不提高预算或自动重试，也不把预算耗尽改写成成功。后续应先为`budget_exceeded`建立独立的批次分类和剩余Rubric投影，再用固定夹具比较增加预算、缩小IntentSlice和分段续作三种单因素方案。
+- **原始证据**　`_temp/real-svip-intent-slices-20261231-160609/summary.json`、其`workspace/journal/events.jsonl`及SQLite批次账本。该次只完成诊断，不计入五次业务成功率。
