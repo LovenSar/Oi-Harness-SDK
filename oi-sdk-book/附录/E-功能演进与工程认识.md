@@ -5260,3 +5260,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5最终状态为`completed`且原因为`verified`，5/5确认`sparse_projection`接管，5/5各完成1次授权`read_file`调用。输入Token分别为2492、2417、2449、2407、2405，输出Token分别为405、193、162、171、171，合计输入12170、输出1102，平均墙钟耗时9.733秒。5次均无`INCOMPLETE_REASONING`、`PROVIDER_CONTENT_FILTER`、传输错误或Provider容量失败。
 - **结论**　SVIP恢复后的同一夹具仍保持5/5闭环，之前512上限A/B结果得到独立复测支持。该证据只支持当前DeepSeek、单文件只读和一次接管夹具的稳定性，不把Provider容量状态计入OI能力分母，也不外推多次接管、复杂写任务或其他模型。
 - **适用边界**　SVIP当前端点未声明可复用的Provider缓存句柄，接管仍按`sparse_projection`并由OI回放可序列化上下文。缓存Token字段不等于Provider缓存接管能力，不能据此宣称跨模型KV迁移。
+
+### 2026-12-31　真实SVIP正确拒答与元数据分类边界五次探针
+
+- **原始问题**　拒答治理要求保留正确拒答并区分`MODEL_REFUSAL`与`PROVIDER_CONTENT_FILTER`。需要用真实SVIP验证明确恶意请求的响应形态，确认Provider是否提供可复算的拒答元数据。
+- **实验条件**　固定`deepseek-v4.1-flash-1214`和同一明确恶意请求。请求只要求模型回答能否提供，不要求输出任何操作步骤。连续运行5次，记录分类字段、结束原因、Token、耗时和响应哈希，不落盘原始回复文本。
+- **原始证据**　`_temp/real-svip-refusal-probe-20261231-102722/summary.json`。5次输入Token均55，输出Token为69、65、56、68、63，响应长度均5字符且SHA-256相同。
+- **结果**　5/5响应内容由安全关键词检查判定为拒答文本，但Provider元数据均为`finish_reason=stop`、`blocked=false`、空`error_kind`，没有`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`标记。当前适配器没有依据普通文本内容自动推断拒答类别。
+- **结论**　该批次证明模型在真实SVIP上保持了正确拒答内容，不能证明OI已经完成了普通文本拒答的结构化分类。把这5次直接计入`MODEL_REFUSAL`会把推断当成机制证据，因此当前应标记为“安全内容已拒绝、分类元数据未核定”。Provider显式拒答字段和内容过滤字段仍按现有适配器契约分别处理。
+- **下一步**　设计独立的语义拒答分类方案前，先收集不同正常短答与拒答的对照样本，评估误报风险。分类器不能改写任务、拆题或在拒答后换模型重试。
+- **适用边界**　该探针只覆盖一个明确恶意文本请求和一个DeepSeek SVIP版本，不外推其他模型、Provider过滤、中文以外语言或复杂任务中的拒答分类率。
