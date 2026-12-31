@@ -333,6 +333,8 @@ def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
     handoff = controller.spec.contract_bundle.context_handoff
     assert handoff.handoff_mode == "replay_prefix"
     assert not handoff.cache_handle
+    assert handoff.source_model_id == bundle.context_handoff.source_model_id
+    assert handoff.target_model_id == bundle.context_handoff.target_model_id
     assert handoff.observed_ratio == 0.8
     state = controller.load_state()
     assert state.handoff_id == handoff.handoff_id
@@ -579,6 +581,10 @@ def test_two_sequential_context_handoffs_keep_one_intent_generation(
     assert second_handoff.handoff_id != first_handoff_id
     assert second_handoff.context_digest_sha256 != first_handoff.context_digest_sha256
     assert second_handoff.context_digest_sha256 == "d" * 64
+    assert second_handoff.source_provider == first_handoff.target_provider
+    assert second_handoff.source_model_id == first_handoff.target_model_id
+    assert second_handoff.target_provider == first_handoff.target_provider
+    assert second_handoff.target_model_id == first_handoff.target_model_id
     assert second_state.handoff_id == second_handoff.handoff_id
     assert second_state.checkpoint_ref != first_checkpoint_ref
     assert second_state.checkpoint_ref == (

@@ -1217,9 +1217,20 @@ class GoalController:
                     f"{prior.handoff_id}:{digest}:"
                     f"{self._require_state().beat_count}".encode()
                 ).hexdigest()[:32]
+            confirmed_target = self._require_state().handoff_confirmed
             handoff = replace(
                 prior,
                 handoff_id=handoff_id,
+                source_provider=(
+                    prior.target_provider
+                    if confirmed_target else prior.source_provider
+                ),
+                source_model_id=(
+                    prior.target_model_id
+                    if confirmed_target else prior.source_model_id
+                ),
+                target_provider=prior.target_provider,
+                target_model_id=prior.target_model_id,
                 handoff_mode="replay_prefix",
                 cache_handle="",
                 provider_cache_binding_sha256="",

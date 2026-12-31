@@ -5863,3 +5863,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **单因素消融**　A基线直接以原参数执行`replace()`，得到`ContextHandoffError: provider_cache_binding_sha256 is only valid for provider_cache`，控制器回归不能完成压缩降级。B候选只清空该字段后，先降级为`replay_prefix`，缓存句柄、缓存绑定均为空，缓存Token归零，原未缓存与缓存Token总数为800，控制器以`paused/context_handoff`保存新握手。相邻连续握手、持久化拒绝活跃缓存和阈值回归保持通过。
 - **验证结果**　新回归与相邻三项定向用例`3 passed`；`test_goal.py`与`test_context_handoff.py`合计`95 passed, 8 subtests passed`。`arch_guard.py` 7/7通过，`py_compile`与`git diff --check`通过。
 - **适用边界**　这是确定性契约一致性修复，不改变Prompt、模型、预算、权限、路由或真实缓存能力，因此没有追加真实SVIP抽样。它只保证活跃缓存Handoff可以在压缩时安全降级；仍不实现真实Provider缓存句柄获取、流转或Token节省证明。
+
+### 2027-01-01　连续压缩握手将已确认目标更新为新来源
+
+- **原始问题**　一次 Handoff 从顾问模型指向工程师模型并经确认后，下一轮实际运行的是目标工程师。工程师再次压缩时，`GoalController`仍在旧Handoff上`replace()`，虽更新摘要和代次计数，却保留原始`source_provider/source_model_id`，使第二次握手错误声称对话仍来自顾问模型。目标身份本身继续由当前`EngineerTaskEnvelope`绑定，不应由压缩事件任意改写。
+- **复用与位置取舍**　复用已有`GoalState.handoff_confirmed`与控制器`replace()`，不新增适配器钩子、运行时模型内省或第二套状态。仅在Handoff已确认后的压缩中，将新Handoff的来源设为此前Handoff的目标Provider与目标模型；首次未确认握手继续保留原来源。目标Provider与目标模型显式保持原契约绑定。
+- **单因素消融**　A基线只增加连续握手断言即失败：第二次来源仍为`deepseek-v4.1-flash-1214`，而已确认目标为`gpt-6.3-astra`。B候选只在已确认路径把来源切到旧目标后，连续握手通过；相邻首次未确认压缩仍保持原来源和目标，Provider缓存降级与阈值回归保持通过。
+- **验证结果**　定向三项`3 passed`；`test_goal.py`与`test_context_handoff.py`合计`95 passed, 8 subtests passed`。`arch_guard.py` 7/7通过，`py_compile`与`git diff --check`通过。
+- **适用边界**　这是确定性握手身份语义修复，不改变Prompt、模型选择、预算、权限或路由，没有追加真实SVIP抽样。它依据已确认的目标绑定判定来源，不证明真实工程师运行过、不验证Provider缓存句柄，也不支持在同一个已验证Envelope内任意改写目标模型；目标变化仍须生成新契约与相应握手。
