@@ -5234,3 +5234,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　`_temp/real-svip-deepseek-parallel-engineers-5x-20261231.json`及5个运行目录。5/5父Goal批次完成，10/10子工程师完成，10/10各使用1次工具。控制面观察到的路径为：每次一个子工程师读取`workspace/a.txt`，另一个读取`workspace/b.txt`，没有其他路径。每次均发布2个`subagent_started`事件，子任务Profile一致，错误和Provider容量失败均为0。批次耗时7.061、7.068、7.704、7.048、7.458秒。
 - **结论**　当前OI控制链已经用真实SVIP证明两个阶段工程师可以并行启动、分别持有自己的IntentSlice和路径白名单，并在固定只读任务中5/5完成。该证据支持并行调度和权限投影，不证明四个以上子任务、大规模写冲突、复杂依赖图或Astra/Fable模型差异。
 - **消融边界**　本轮没有修改生产代码，只复用已有`GoalContractBundleSet`、`WebSubagentBridge`、`EngineerTaskEnvelope`和路径Broker。比较变量是单工程师与双工程师调度，任务、模型、Profile和工具保持一致。Provider缓存复用、上下文80%接管和跨进程Goal恢复仍需单独验证。
+
+### 2026-12-31　真实SVIP同模型ContextHandoff五次复测
+
+- **原始问题**　此前同模型低窗口夹具因上下文几乎没有输出空间而出现预算耗尽和取消，不能判断ContextHandoff本身。需要用更宽但仍会触发80%阈值的窗口，固定同一DeepSeek模型和单文件只读任务重跑。
+- **实验条件**　固定`deepseek-v4.1-flash-1214`作为源模型和目标模型，Context窗口4000、压缩预算3200、Goal预算50000，单个`read_file`工具和`allowed.txt`授权路径。每次独立工作区，要求真实读取并返回固定标记。
+- **真实证据**　`_temp/real-svip-same-model-handoff-5x-20261231.json`及5个运行目录。5次均启动Goal，5次均确认`sparse_projection`接管，5次最终状态均保留同一代次和同一目标。4/5最终`completed/verified`，耗时8.264、6.763、10.016、7.011秒；第5次经过接管后的请求被分类为`INCOMPLETE_REASONING`并暂停，耗时16.775秒。Provider容量失败、内容过滤和传输错误均为0。
+- **结论**　同模型的ContextHandoff在真实SVIP上可以完成接管和恢复，接管模式为`replay_prefix`降级路径，当前固定任务完成率为4/5。失败样本是模型不完整推理，OI没有换模型、改写目的或拆题绕过。该结果支持长程接管链路有效，但不证明所有长任务都能稳定完成。
+- **消融边界**　本轮只改变了窗口和夹具规模，未修改生产代码。与此前低窗口失败样本相比，差异来自实验预算和上下文余量，不能当作模型性能提升。Provider缓存句柄仍未启用，Astra/Fable真实目标模型仍需独立且可观察的端点证据。
