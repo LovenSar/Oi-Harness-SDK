@@ -5072,6 +5072,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　在该固定只读Goal夹具中，6000窗口相对3000窗口从4/5提升到5/5，并消除了本批次的传输失败样本。该结果支持窗口容量对Fable闭环有帮助，但不能外推为所有长程任务的稳定收益。
 - **适用边界**　该A/B只覆盖一个Fable只读任务和一个窗口变量，不覆盖写副作用、多工程师并行、跨进程恢复或Provider缓存复用。
 
+### 2026-12-31　真实Fable工程师写工具五次副作用对账
+
+- **原始问题**　Fable只读任务在6000窗口下达到5/5，但写工具会产生不可逆文件副作用，必须分别记录工具落盘、Receipt状态和最终验收，不能把文件存在当作Goal完成。
+- **实验条件**　复用现有`real_svip_engineer_write.py`的授权`write_file`夹具，只将EngineerTaskEnvelope的Prompt profile和ContextHandoff目标模型切换为真实`claude-fable-5-1`，固定单文件路径、精确内容和工具白名单，连续5次真实SVIP运行。
+- **原始证据**　`_temp/real-svip-fable-engineer-write-20261231-082507-summary.json`及5个工作区的`summary.json`、SQLite Journal和Hub事件。
+- **结果**　5次均产生真实Fable工程师Receipt。4/5文件实际存在且内容精确匹配`OI_WRITE_READY`，SHA-256为`4d239b0985ca7591428496c3c29a3eb34a1a03a6f72cbb9b7a95800b308318d8`；这4次Receipt均为`budget_exceeded`，工具调用已完成但第二轮被预算闭锁。第2次在工具前为`blocked`，文件不存在。所有运行的Envelope profile均为`model_prompt.fable.privacy_first`、模型`claude-fable-5-1`。
+- **结论**　真实Fable写入的副作用成功率为4/5，但Goal级Receipt完成率为0/5。OI保留了“文件已写入但任务未完成”的对账边界，没有把副作用直接升级为成功。后续应优先补充写工具的确定性Verifier和预算收敛策略。
+- **适用边界**　该批次只覆盖单文件写入和Fable工程师，不覆盖多文件事务、回滚、冲突写入、跨进程恢复或Provider缓存复用。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
