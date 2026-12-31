@@ -68,7 +68,9 @@ def _hard_exit_before_goal_snapshot(db_path: str) -> None:
     os._exit(0)
 
 
-def _hard_exit_after_task_update(db_path: str) -> None:
+def _hard_exit_after_task_update(db_path: str, revision: int = 2,
+                                 status: str = "running",
+                                 checkpoint_ref: str = "crashed") -> None:
     """Exit after the task UPDATE but before the Goal snapshot INSERT."""
     store = SQLiteRuntimeStore(db_path)
 
@@ -87,8 +89,9 @@ def _hard_exit_after_task_update(db_path: str) -> None:
 
     store._db = _CrashConnection(store._db)
     store.commit_task_turn_with_goal_snapshot(
-        "task-1", 1, "running", "crashed", {
-            "revision": 2, "status": "running", "checkpoint_ref": "crashed",
+        "task-1", 1, status, checkpoint_ref, {
+            "revision": revision, "status": status,
+            "checkpoint_ref": checkpoint_ref,
         })
 
 
@@ -2805,6 +2808,86 @@ def test_goal_snapshot_transaction_crash_rolls_back_task_update(
     assert final_snapshot is not None
     assert final_snapshot["revision"] == 2
     assert final_snapshot["state"]["checkpoint_ref"] == "recovered"
+
+
+def test_goal_snapshot_crash_interleaves_with_stale_writers_and_recovery(
+        tmp_path: Path):
+    """A crashed high revision does not block stale writers or recovery."""
+    db_path = tmp_path / "runtime.sqlite3"
+    owner = SQLiteRuntimeStore(db_path)
+    owner.create_session("session-1", {})
+    owner.create_task("session-1", "task-1", "request-1", {}, status="queued")
+    assert owner.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "cp-4", {
+            "revision": 4, "status": "running", "checkpoint_ref": "cp-4",
+        })
+    owner.close()
+
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(
+        target=_hard_exit_after_task_update,
+        args=(str(db_path), 5, "running", "crashed"),
+    )
+    crash.start()
+    crash.join(20)
+    assert crash.exitcode == 23
+
+    after_crash = SQLiteRuntimeStore(db_path)
+    try:
+        task = after_crash.get_task("task-1")
+        snapshot = after_crash.get_goal_snapshot("task-1")
+    finally:
+        after_crash.close()
+    assert task is not None
+    assert task["status"] == "running"
+    assert task["checkpoint_ref"] == "cp-4"
+    assert snapshot is not None
+    assert snapshot["revision"] == 4
+
+    output_queue = context.Queue()
+    stale = [
+        context.Process(
+            target=_commit_goal_snapshot_process,
+            args=(str(db_path), revision, "completed", f"stale-{revision}",
+                  output_queue),
+        )
+        for revision in (1, 2, 3)
+    ]
+    for process in stale:
+        process.start()
+    for process in stale:
+        process.join(20)
+        assert process.exitcode == 0
+    assert sorted(
+        [output_queue.get(timeout=5) for _ in stale],
+        key=lambda item: item["revision"],
+    ) == [
+        {"revision": 1, "ok": False},
+        {"revision": 2, "ok": False},
+        {"revision": 3, "ok": False},
+    ]
+
+    recovery = context.Process(
+        target=_commit_goal_snapshot_process,
+        args=(str(db_path), 6, "completed", "cp-6", output_queue),
+    )
+    recovery.start()
+    recovery.join(20)
+    assert recovery.exitcode == 0
+    assert output_queue.get(timeout=5) == {"revision": 6, "ok": True}
+
+    restored = SQLiteRuntimeStore(db_path)
+    try:
+        final_task = restored.get_task("task-1")
+        final_snapshot = restored.get_goal_snapshot("task-1")
+    finally:
+        restored.close()
+    assert final_task is not None
+    assert final_task["status"] == "completed"
+    assert final_task["checkpoint_ref"] == "cp-6"
+    assert final_snapshot is not None
+    assert final_snapshot["revision"] == 6
+    assert final_snapshot["state"]["checkpoint_ref"] == "cp-6"
 
 
 def test_hard_process_exit_before_task_commit_uses_one_safe_retry(
