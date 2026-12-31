@@ -62,6 +62,12 @@ def _commit_goal_snapshot_process(db_path: str, revision: int, status: str,
         store.close()
 
 
+def _hard_exit_before_goal_snapshot(db_path: str) -> None:
+    """Exit before opening a commit, leaving the shared ledger untouched."""
+    store = SQLiteRuntimeStore(db_path)
+    os._exit(0)
+
+
 def _hold_goal_lease(db_path: str, lease_key: str,
                      ready_queue, release_queue) -> None:
     """Keep the Goal lease while another process attempts a full resume."""
@@ -2668,6 +2674,72 @@ def test_goal_snapshot_revision_guard_holds_across_spawned_processes(
     assert snapshot is not None
     assert snapshot["revision"] == 2
     assert snapshot["state"]["checkpoint_ref"] == "high"
+
+
+def test_goal_snapshot_revision_guard_survives_parallel_stale_writers_and_crash(
+        tmp_path: Path):
+    """Parallel stale writers and a pre-commit crash cannot roll back a Goal."""
+    db_path = tmp_path / "runtime.sqlite3"
+    owner = SQLiteRuntimeStore(db_path)
+    owner.create_session("session-1", {})
+    owner.create_task("session-1", "task-1", "request-1", {}, status="queued")
+    assert owner.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "high", {
+            "revision": 4, "status": "running", "checkpoint_ref": "high",
+        })
+    owner.close()
+
+    context = multiprocessing.get_context("spawn")
+    output_queue = context.Queue()
+    stale = [
+        context.Process(
+            target=_commit_goal_snapshot_process,
+            args=(str(db_path), revision, "completed", f"stale-{revision}",
+                  output_queue),
+        )
+        for revision in (1, 2, 3)
+    ]
+    for process in stale:
+        process.start()
+    for process in stale:
+        process.join(20)
+        assert process.exitcode == 0
+    results = [output_queue.get(timeout=5) for _ in stale]
+    assert sorted(results, key=lambda item: item["revision"]) == [
+        {"revision": 1, "ok": False},
+        {"revision": 2, "ok": False},
+        {"revision": 3, "ok": False},
+    ]
+
+    crash = context.Process(
+        target=_hard_exit_before_goal_snapshot,
+        args=(str(db_path),),
+    )
+    crash.start()
+    crash.join(20)
+    assert crash.exitcode == 0
+
+    recovered = context.Process(
+        target=_commit_goal_snapshot_process,
+        args=(str(db_path), 5, "completed", "recovered", output_queue),
+    )
+    recovered.start()
+    recovered.join(20)
+    assert recovered.exitcode == 0
+    assert output_queue.get(timeout=5) == {"revision": 5, "ok": True}
+
+    restored = SQLiteRuntimeStore(db_path)
+    try:
+        task = restored.get_task("task-1")
+        snapshot = restored.get_goal_snapshot("task-1")
+    finally:
+        restored.close()
+    assert task is not None
+    assert task["status"] == "completed"
+    assert task["checkpoint_ref"] == "recovered"
+    assert snapshot is not None
+    assert snapshot["revision"] == 5
+    assert snapshot["state"]["checkpoint_ref"] == "recovered"
 
 
 def test_hard_process_exit_before_task_commit_uses_one_safe_retry(
