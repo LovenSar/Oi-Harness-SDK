@@ -23,11 +23,14 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 from uuid import uuid4
 
 from .model import resolve_default_config
 from .providers import ProviderStore, resolve_svip_config
+from .verifier_registry import (
+    VerifierDescriptor, VerifierFactoryRegistry, VerifierRegistry,
+)
 
 if TYPE_CHECKING:
     from .server import ChatSession
@@ -74,14 +77,26 @@ def _open_readonly_sqlite(path: Path) -> sqlite3.Connection:
 
 
 class SessionManager:
-    """Owns every open ChatSession plus the on-disk index."""
+    """Owns every open ChatSession plus the on-disk index.
+
+    ``goal_verifier_*`` 与 ``engineer_batch_verifier_*`` 是宿主在进程内
+    显式注入的确定性验证器能力，会原样转发给每个 ChatSession 做校验与
+    绑定；未显式提供注册表时，各会话仍各自持有独立 VerifierRegistry。
+    """
 
     def __init__(self, base_workspace: Path, *, providers: ProviderStore | None = None,
                  model: str | None = None, base_url: str | None = None,
                  context_window: int = 32000, compact_budget: int = 16000,
                  approval: bool = True,
                  reasoning_effort: str | None = None,
-                 intent_arbitrator: Any | None = None) -> None:
+                 intent_arbitrator: Any | None = None,
+                 goal_verifier: Any | None = None,
+                 goal_verifier_descriptor: VerifierDescriptor | Mapping[str, Any] | None = None,
+                 goal_verifier_registry: VerifierRegistry | Any | None = None,
+                 goal_verifier_factories: VerifierFactoryRegistry | Any | None = None,
+                 engineer_batch_verifier: Any | None = None,
+                 engineer_batch_verifier_descriptor: VerifierDescriptor | Mapping[str, Any] | None = None,
+                 engineer_batch_verifier_registry: VerifierRegistry | Any | None = None) -> None:
         self.base = Path(base_workspace).resolve()
         self.base.mkdir(parents=True, exist_ok=True)
         self.sessions_dir = self.base / "sessions"
@@ -100,6 +115,14 @@ class SessionManager:
         self._compact_budget = compact_budget
         self._approval = bool(approval)
         self._intent_arbitrator = intent_arbitrator
+        # 验证器 callable 与注册表只留在进程内，不写入会话索引或 Goal 快照。
+        self._goal_verifier = goal_verifier
+        self._goal_verifier_descriptor = goal_verifier_descriptor
+        self._goal_verifier_registry = goal_verifier_registry
+        self._goal_verifier_factories = goal_verifier_factories
+        self._engineer_batch_verifier = engineer_batch_verifier
+        self._engineer_batch_verifier_descriptor = engineer_batch_verifier_descriptor
+        self._engineer_batch_verifier_registry = engineer_batch_verifier_registry
         self.records: list[dict[str, Any]] = []
         self._sessions: dict[str, ChatSession] = {}
         self._journal_counts: dict[str, tuple[int, int, str]] = {}
@@ -173,6 +196,15 @@ class SessionManager:
                 approval=self._approval,
                 reasoning_effort=self._reasoning_effort,
                 intent_arbitrator=self._intent_arbitrator,
+                goal_verifier=self._goal_verifier,
+                goal_verifier_descriptor=self._goal_verifier_descriptor,
+                goal_verifier_registry=self._goal_verifier_registry,
+                goal_verifier_factories=self._goal_verifier_factories,
+                engineer_batch_verifier=self._engineer_batch_verifier,
+                engineer_batch_verifier_descriptor=(
+                    self._engineer_batch_verifier_descriptor),
+                engineer_batch_verifier_registry=(
+                    self._engineer_batch_verifier_registry),
                 session_id=record["id"],
                 on_model_change=lambda model_id, sid=session_id:
                     self._persist_model(sid, model_id))

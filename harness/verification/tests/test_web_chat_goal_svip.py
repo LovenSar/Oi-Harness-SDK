@@ -50,6 +50,7 @@ from harness.tools.web_chat.prompt_profiles import (
 from harness.tools.web_chat.server import (
     GOAL_EVENT_KINDS, ChatSession, EventHub, WEB_TOOL_SPECS, serve,
 )
+from harness.tools.web_chat.sessions import SessionManager
 from harness.tools.web_chat.verifier_registry import (
     VerifierDescriptor, VerifierFactoryRegistry, VerifierRegistry,
 )
@@ -6324,6 +6325,44 @@ class GoalWebContractTests(unittest.TestCase):
                     descriptor.to_dict())
             finally:
                 reopened.close()
+
+    def test_session_manager_forwards_factory_to_bound_rubric(self):
+        with TemporaryDirectory() as tmp:
+            builds: list[int] = []
+            calls: list[object] = []
+            factories = self._verifier_factory_registry(builds, calls)
+            manager = SessionManager(
+                Path(tmp), model="deepseek-v4.1-flash-1214",
+                base_url="http://mock.invalid/v1",
+                goal_verifier_factories=factories)
+            try:
+                session = manager.active
+                bundle = self._bundle(required_evidence=(
+                    "verifier:content-marker-check",))
+                descriptor = VerifierDescriptor(
+                    "tests.goal_factory_marker", "1",
+                    _rubric_hash(bundle.engineer_envelope))
+                verifier, resolved = (
+                    session._goal_verifier_binding_for_bundle(bundle))
+                self.assertEqual(resolved, descriptor)
+                self.assertTrue(callable(verifier))
+                self.assertEqual(
+                    verifier(None)["evidence_refs"],
+                    ["verifier:content-marker-check"])
+                self.assertEqual(builds, [1])
+                self.assertEqual(calls, [None])
+                # 第二条会话共享宿主工厂声明，但默认各自持有独立注册表。
+                second = manager.create("second")
+                self.assertIsNot(
+                    second.goal_verifier_registry,
+                    session.goal_verifier_registry)
+                second_verifier, second_descriptor = (
+                    second._goal_verifier_binding_for_bundle(bundle))
+                self.assertEqual(second_descriptor, descriptor)
+                self.assertTrue(callable(second_verifier))
+                self.assertEqual(builds, [1, 1])
+            finally:
+                manager.close_all()
 
     def test_goal_replan_binds_factory_only_for_generated_bundle(self):
         adapter = _ReplanAdvisorFakeModel(

@@ -9,6 +9,9 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from harness.tools.web_chat.sessions import SessionManager, _open_readonly_sqlite
+from harness.tools.web_chat.verifier_registry import (
+    VerifierDescriptor, VerifierFactoryRegistry, VerifierRegistry,
+)
 
 
 class SessionManagerTests(unittest.TestCase):
@@ -334,6 +337,80 @@ class SessionManagerTests(unittest.TestCase):
                     ro.execute("INSERT INTO items (val) VALUES ('fail')")
             finally:
                 ro.close()
+
+    def test_goal_verifier_injection_is_forwarded_to_every_session(self):
+        def goal_verifier(result):
+            return {"verified": True}
+
+        def batch_verifier(result):
+            return {"verified": True}
+
+        goal_descriptor = VerifierDescriptor("tests.goal", "1", "a" * 64)
+        batch_descriptor = VerifierDescriptor("tests.batch", "1", "b" * 64)
+        goal_registry = VerifierRegistry()
+        goal_registry.register(goal_descriptor, goal_verifier)
+        batch_registry = VerifierRegistry()
+        batch_registry.register(batch_descriptor, batch_verifier)
+        with TemporaryDirectory() as tmp:
+            manager = SessionManager(
+                Path(tmp), model="qa-a", base_url="http://mock.invalid/v1",
+                goal_verifier=goal_verifier,
+                goal_verifier_descriptor=goal_descriptor,
+                goal_verifier_registry=goal_registry,
+                engineer_batch_verifier=batch_verifier,
+                engineer_batch_verifier_descriptor=batch_descriptor,
+                engineer_batch_verifier_registry=batch_registry)
+            try:
+                first = manager.active
+                second = manager.create("second")
+                for session in (first, second):
+                    self.assertIs(session.goal_verifier, goal_verifier)
+                    self.assertEqual(
+                        session.goal_verifier_descriptor, goal_descriptor)
+                    self.assertIs(session.goal_verifier_registry, goal_registry)
+                    self.assertIs(
+                        session.engineer_batch_verifier, batch_verifier)
+                    self.assertEqual(
+                        session.engineer_batch_verifier_descriptor,
+                        batch_descriptor)
+                    self.assertIs(
+                        session.engineer_batch_verifier_registry,
+                        batch_registry)
+            finally:
+                manager.close_all()
+
+    def test_only_factories_injected_keeps_per_session_registries(self):
+        factories = VerifierFactoryRegistry()
+        factories.register(
+            verifier_id="tests.session_factory", version="1",
+            evidence_refs=("verifier:session-marker",),
+            factory=lambda: (lambda _result: {
+                "verified": True,
+                "evidence_refs": ["verifier:session-marker"],
+            }),
+        )
+        with TemporaryDirectory() as tmp:
+            manager = SessionManager(
+                Path(tmp), model="qa-a", base_url="http://mock.invalid/v1",
+                goal_verifier_factories=factories)
+            try:
+                first = manager.active
+                second = manager.create("second")
+                self.assertIs(first.goal_verifier_factories, factories)
+                self.assertIs(second.goal_verifier_factories, factories)
+                self.assertIsNot(
+                    first.goal_verifier_registry,
+                    second.goal_verifier_registry)
+            finally:
+                manager.close_all()
+
+    def test_invalid_goal_verifier_factory_injection_fails_closed(self):
+        with TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(
+                    TypeError, "goal_verifier_factories must expose build"):
+                SessionManager(
+                    Path(tmp), model="qa-a", base_url="http://mock.invalid/v1",
+                    goal_verifier_factories=object())
 
 
 if __name__ == "__main__":
