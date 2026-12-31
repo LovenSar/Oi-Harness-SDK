@@ -5108,6 +5108,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　同一确定性Verifier在窗口3000下也能稳定完成真实Fable写任务。当前Verifier验证的是授权文件包含标记，不是字节级精确内容；若业务需要精确换行和完整SHA，必须收紧Rubric与Verifier，不能从本批次5/5推导字节级一致性。
 - **适用边界**　该批次只覆盖单文件、包含式Verifier和Fable工程师，不覆盖精确字节Verifier、多文件事务、冲突写入、回滚或跨进程恢复。
 
+### 2026-12-31　Fable写工具严格字节Verifier五次真实复测
+
+- **原始问题**　包含式Verifier允许CRLF样本通过，不能证明写入结果满足固定字节合同。需要在同一授权写入夹具上改用`read_bytes() == b'OI_WRITE_AUTHORIZED\\n'`，连续5次真实运行，并把Provider过滤和Goal验收停滞分开记录。
+- **实验条件**　复用真实顾问→Fable工程师Goal运行器、相同`write_file`工具和路径白名单，仅将验收改为严格LF字节比较，固定`claude-fable-5-1`、上下文窗口3000、压缩预算2400，每次独立工作区，连续5次运行。
+- **原始证据**　`_temp/real-svip-fable-write-strictsha-20261231-083818-summary.json`、5个独立工作区的`journal/events.jsonl`、`goal-state.json`和`result.txt`。Journal实际模型字段为`claude-fable-5-1`，可复算输入输出Token、TTFT、工具调用和终态。
+- **结果**　5/5文件字节内容均为`OI_WRITE_AUTHORIZED\\n`，SHA-256均为`50ab13c833429def6df68dd8ed46a1704f99a3640c731db43cbe1d62aff33bd6`。4次工程师运行完成两轮模型调用和1次`write_file`，累计输入Token为3860、3914、3915、3902，输出Token为1266、1486、1543、1371，耗时11.883、12.472、12.647、12.601秒；第1次第二轮被Provider返回`PROVIDER_CONTENT_FILTER`，耗时9.751秒。Goal层仅第4次进入`completed/done`并生成`last_grade.status=accepted`，其余3次停在`awaiting_verification`，第1次停在安全闭锁。
+- **结论**　严格字节Verifier确实排除了换行差异，保留了“文件字节正确”和“Goal已验收”两道门。该批次的字节级副作用成功率为5/5，工程师模型完成率为4/5，Goal验收完成率为1/5。Provider过滤是独立的Provider结果，不能算作OI能力失败，也不能从分母中删除后宣称5/5；3次`awaiting_verification`暴露的是Goal验收收敛问题，不能由文件存在或模型自述替代。
+- **适用边界**　该批次只覆盖单文件严格LF字节Verifier和Fable工程师，不证明多文件事务、Verifier跨进程一致性、Provider缓存复用或长程恢复。当前严格Verifier的证据引用仍使用通用`tool_success:result.txt`，后续若要让验收可审计，应把实际SHA写入结构化证据而不是只写在运行日志中。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
