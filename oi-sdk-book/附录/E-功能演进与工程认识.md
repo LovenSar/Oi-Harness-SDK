@@ -5090,6 +5090,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　单独提高工程师上限或父级总预算均未改变写工具的安全闭锁。当前行为是有意的安全边界，不应为追求完成率放宽。要让写任务完成，必须提供可复算的确定性Verifier并在证据齐全时走既有验收路径。
 - **适用边界**　该A/B只覆盖Fable单文件写入，不覆盖Verifier已注册时的真实闭环、多文件事务、回滚、冲突写入或跨进程恢复。
 
+### 2026-12-31　真实Fable写工具显式Verifier五次闭环
+
+- **原始问题**　无Verifier时，Fable写工具虽然4/5落盘，但Receipt全部因预算或长度失败，Goal不能安全完成。已有Web Goal支持显式父Verifier，需要验证它能否在真实Fable写入后按证据收敛。
+- **实验条件**　复用`real_svip_write_tool_goal_verified.py`的确定性`verify_write`、BinaryRubric和`tool_success:result.txt`证据，只将工程师profile和目标模型设为真实`claude-fable-5-1`，为每次创建独立Goal和工作区，将上下文窗口设为6000、压缩预算2400，连续5次运行。
+- **原始证据**　`_temp/real-svip-fable-write-verified-ctx6000-20261231-083334-summary.json`及5个独立运行目录的Goal快照、Journal和工具事件。
+- **结果**　5/5文件内容正确，SHA-256均为`8a372029ec074c33000d37afa3022eeccb52ebc5be28009a11929ff5a4a6ee18`；5/5最终状态为`completed/done`，原因`verified`；5/5`last_grade.status=accepted`、`authority=automated_check`、Rubric得分1，证据引用为`tool_success:result.txt`。耗时15.687、16.089、17.007、17.028、14.881秒。
+- **结论**　在真实Fable写工具任务中，显式确定性Verifier能把文件副作用、授权路径和BinaryGrade证据安全收敛为Goal完成。成功来自Verifier和充足上下文窗口的组合，不能把它外推为无Verifier写任务也能完成。
+- **适用边界**　该批次只覆盖单文件写入、一个确定性Verifier和Fable工程师，不覆盖多文件事务、冲突写入、回滚、跨进程恢复或Provider缓存复用。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
