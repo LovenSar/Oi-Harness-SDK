@@ -5879,3 +5879,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **单因素消融**　A基线新增回归把一个同`goal_id`、修订号更高但目标被替换的SQLite快照作为恢复权威，旧入口没有抛错且把该状态写入侧车，目标合同与未验证完成两项回归最初为`1 failed, 1 passed`。随后只读复核发现首个候选把校验放在采用判断之前，两条旧快照路径均失败：更早的无Handoff检查点会误拦较新的磁盘Handoff，旧的异Handoff检查点会污染尚未采用的`spec`。最终候选先判断采用，再以无副作用方式校验，四项全部通过：篡改高修订快照在写侧车前拒绝且不构建runtime；被忽略的旧快照既不误拦合法恢复，也不改写当前Handoff绑定。正常高修订恢复、崩溃后修复损坏侧车、同修订分叉修复和合法Handoff重绑定保持通过。
 - **验证结果**　定向回归`4 passed`；`test_goal_durable.py`、`test_goal.py`与`test_context_handoff.py`合计`228 passed, 8 subtests passed`；`test_web_goal_persistence.py`为`13 passed`。`arch_guard.py` 7/7、`py_compile`与`git diff --check`通过。
 - **适用边界**　这是确定性恢复控制面修复，不改变Prompt、模型、预算、工具权限、安全路由或评分规则，因此不追加真实SVIP抽样，也不宣称完成率或性能收益。SQLite的task与Goal快照仍处于同一事务，`goal-state.json`与`goal.json`仍是独立投影，不存在跨文件单原子事务。本项不验证Provider内部KV缓存迁移、跨模型缓存复用、响应级接管确认或真实跨会话回放。
+
+### 2027-01-01　OpenAI兼容适配器不把不透明缓存句柄映射为prompt_cache_key
+
+- **原始问题**　`AgentRuntime`会把可信Handoff中的`provider_cache_handle`作为不透明值放入`ModelRequestContext`，但内置`OpenAIChatAdapter`没有消费它。需要判断能否直接把该值写入Chat Completions的`prompt_cache_key`，从而宣称真实缓存句柄复用。
+- **协议证据**　OpenAI官方Prompt Caching指南把`prompt_cache_key`定义为调用方提供的稳定分组/路由键，用于让共享前缀的请求获得更好的缓存路由或独立统计；它不是Provider返回、可跨会话交还的不透明句柄，也不保证命中。见<https://developers.openai.com/api/docs/guides/prompt-caching>。当前`OpenAIChatAdapter`使用Chat Completions，不拥有Responses API的`previous_response_id`续写语义。
+- **取舍**　不修改适配器，也不把任意`provider_cache_handle`自动写入`prompt_cache_key`。两类值的所有权、生命周期和协议保证不同；直接映射会把OI内部的opaque handle误写成Provider自定义路由键，在OpenAI兼容网关上还可能导致参数拒绝或产生伪复用结论。
+- **保留位置**　`provider_cache_handle`继续只作为内核不解释、不持久化的传输字段。只有明确掌握某个Provider真实交换协议的专用适配器才能使用它；内置OpenAI兼容适配器与Anthropic Messages适配器继续忽略未知句柄。真实优化若需使用`prompt_cache_key`，应由Provider适配器从稳定任务/租户身份单独派生，并记录真实缓存Token变化，不能拿本字段冒充。
+- **验证与边界**　现有`provider_cache_handle`传输和私有性回归继续作为契约证据；本项没有生产逻辑变更，因此不制造伪A/B性能结果，也不宣称Provider缓存命中或Token节省。真实SVIP是否支持某一非标准句柄协议仍需Provider文档和实测，未证实前保持不消费。
