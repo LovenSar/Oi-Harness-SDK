@@ -188,3 +188,172 @@ def test_advisor_plan_accepts_canonical_evidence_references(evidence):
 
     assert bundle.engineer_envelope.required_evidence == (evidence,)
     assert bundle.engineer_envelope.acceptance_rubric[0].required_evidence == (evidence,)
+
+
+def test_replan_increments_generation_binds_previous_intent_and_keeps_evidence():
+    previous = _planner().parse(_plan(_step()))[0]
+    replanner = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:read-failed", "tool_output_sha256:call-1"))
+    step = _step(
+        task_id="goal-1:step-2", step_id="step-2",
+        objective="在原授权范围内核对失败原因",
+        acceptance="保留失败证据并完成核对",
+    )
+    bundle = replanner.parse({**_plan(step), "generation": 3})[0]
+    assert replanner.generation == previous.intent_slice.generation + 1
+    assert replanner.parent_intent_hash == previous.intent_hash
+    assert replanner.authorized_tools == frozenset(
+        previous.engineer_envelope.tool_allowlist)
+    assert replanner.authorized_paths == frozenset(
+        previous.engineer_envelope.path_allowlist)
+    assert bundle.intent_slice.generation == 3
+    assert bundle.intent_slice.parent_intent_hash == previous.intent_hash
+    assert bundle.intent_slice.evidence_refs == (
+        "tool_output_sha256:call-1", "verifier:read-failed")
+    assert bundle.engineer_envelope.path_allowlist == previous.engineer_envelope.path_allowlist
+    assert bundle.engineer_envelope.tool_allowlist == previous.engineer_envelope.tool_allowlist
+
+
+def test_replan_preserves_prior_evidence_order_and_appends_only_new_refs():
+    first = _planner().parse(_plan(_step()))[0]
+    second_planner = AdvisorIntentPlanner.for_replan(
+        first, ("verifier:third-failure", "verifier:first-failure",
+                "verifier:third-failure"))
+    second = second_planner.parse({
+        **_plan(_step(
+            task_id="goal-1:step-2", step_id="step-2",
+            objective="核对第一次失败",
+            acceptance="保留第一次失败证据",
+        )),
+        "generation": 3,
+    })[0]
+    third_planner = AdvisorIntentPlanner.for_replan(second, (
+        "verifier:second-failure",
+        "verifier:first-failure",
+    ))
+    third = third_planner.parse({
+        **_plan(_step(
+            task_id="goal-1:step-3", step_id="step-3",
+            objective="核对第二次失败",
+            acceptance="保留历次失败证据",
+        )),
+        "generation": 4,
+    })[0]
+
+    assert third.intent_slice.evidence_refs == (
+        "verifier:first-failure",
+        "verifier:third-failure",
+        "verifier:second-failure",
+    )
+
+
+@pytest.mark.parametrize("generation", [2, 4])
+def test_replan_rejects_previous_or_skipped_generation(generation):
+    previous = _planner().parse(_plan(_step()))[0]
+    replanner = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:read-failed",))
+
+    with pytest.raises(AdvisorPlanError, match="Goal binding"):
+        replanner.parse({**_plan(_step()), "generation": generation})
+
+
+def test_replan_accepts_narrowed_tool_and_path_allowlists():
+    previous = _planner().parse(_plan(_step(
+        tool_allowlist=["read_file", "write_file"],
+        path_allowlist=["src/a.txt", "src/b.txt"],
+        authorization_scope=["src/a.txt"],
+    )))[0]
+    replanner = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:write-failed",))
+    narrowed = _step(
+        task_id="goal-1:step-2", step_id="step-2",
+        tool_allowlist=["read_file"],
+        path_allowlist=["src/a.txt"],
+        authorization_scope=["src/a.txt"],
+    )
+    bundle = replanner.parse({**_plan(narrowed), "generation": 3})[0]
+
+    assert bundle.engineer_envelope.tool_allowlist == ("read_file",)
+    assert bundle.engineer_envelope.path_allowlist == ("src/a.txt",)
+
+
+def test_replan_rejects_tool_expansion_beyond_previous_envelope():
+    previous = _planner().parse(_plan(_step()))[0]
+    replanner = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:read-failed",))
+
+    with pytest.raises(AdvisorPlanError, match="unauthorized tool"):
+        replanner.parse({**_plan(_step(
+            task_id="goal-1:step-2", step_id="step-2",
+            tool_allowlist=["read_file", "write_file"],
+        )), "generation": 3})
+
+
+def test_replan_rejects_path_expansion_and_missing_failure_evidence():
+    previous = _planner().parse(_plan(_step()))[0]
+    replanner = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:read-failed",))
+    expanded = _step(
+        task_id="goal-1:step-2", step_id="step-2",
+        path_allowlist=["src/a.txt", "src/b.txt"],
+        authorization_scope=["src/a.txt", "src/b.txt"],
+    )
+    with pytest.raises(AdvisorPlanError, match="unauthorized path"):
+        replanner.parse({**_plan(expanded), "generation": 3})
+    with pytest.raises(AdvisorPlanError, match="failure_evidence"):
+        AdvisorIntentPlanner.for_replan(previous, ())
+
+
+def test_replan_carries_or_explicitly_rebinds_engineer_prompt_profile():
+    original = PromptProfile(
+        prompt_id="engineer.authorization_first",
+        prompt_version="1",
+        model_id="gpt-6.3-astra",
+        task_types=("goal_engineer",),
+        template_sha256="c" * 64,
+    )
+    replacement = PromptProfile(
+        prompt_id="engineer.privacy_first",
+        prompt_version="1",
+        model_id="claude-fable-5-2",
+        task_types=("goal_engineer",),
+        template_sha256="d" * 64,
+    )
+    previous = AdvisorIntentPlanner(
+        goal_id="goal-1", parent_intent_hash="a" * 64, generation=2,
+        authorized_tools=("read_file",), authorized_paths=("src/a.txt",),
+        engineer_prompt_profile=original,
+    ).parse(_plan(_step()))[0]
+    step = _step(
+        task_id="goal-1:step-2", step_id="step-2",
+        objective="原授权范围内复核失败",
+        acceptance="保留证据并完成复核",
+    )
+    carried = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:read-failed",),
+    ).parse({**_plan(step), "generation": 3})[0]
+    rebound = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:read-failed",),
+        engineer_prompt_profile=replacement,
+    ).parse({**_plan(step), "generation": 3})[0]
+
+    assert carried.engineer_envelope.prompt_profile == original
+    assert rebound.engineer_envelope.prompt_profile == replacement
+
+
+@pytest.mark.parametrize("failure_evidence", ["verifier:read-failed", [""], [1]])
+def test_replan_rejects_malformed_failure_evidence(failure_evidence):
+    previous = _planner().parse(_plan(_step()))[0]
+
+    with pytest.raises(AdvisorPlanError, match="failure.?evidence"):
+        AdvisorIntentPlanner.for_replan(previous, failure_evidence)
+
+
+def test_replan_is_only_a_pending_contract_proposal():
+    previous = _planner().parse(_plan(_step()))[0]
+    replanner = AdvisorIntentPlanner.for_replan(
+        previous, ("verifier:read-failed",))
+
+    assert not hasattr(replanner, "persist")
+    assert not hasattr(replanner, "execute")
+    assert not hasattr(replanner, "approve")

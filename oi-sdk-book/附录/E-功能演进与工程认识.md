@@ -5583,3 +5583,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　完整Goal链保留了失败工具、未完成推理和重复失败闭锁的区别，未把子代理回执状态或模型自述当成验收。现有`resume`入口可以在满足条件时继续，但本批没有把它写成自动重规划。
 - **适用边界**　本批证明父Goal失败安全终态，不证明顾问会自动生成新的IntentSlice，也不覆盖写入副作用、并行工程师恢复、Provider过滤和跨模型缓存迁移。`INCOMPLETE_REASONING`仍单独归类，不能算Provider容量失败。
 - **原始证据**　`_temp/real-web-goal-missing-read-5x-20261231.json`及`_temp/real-missing-read-goal-1`至`-5`目录中的Goal快照和Journal。
+
+### 2026-12-31　工程师失败后的安全重规划纯契约
+
+- **原始问题**　现有`AdvisorIntentPlanner`只能一次性解析顾问计划，失败后的`resume`/`recover`仍沿用原Goal与原合同，不能生成下代IntentSlice。若直接把“重规划”接进执行循环，可能出现跳代、脱离父Intent、扩大工具或路径权限、丢失失败证据等越权路径。
+- **原有认识**　现有契约已经能约束单次计划的工具Allowlist、路径Allowlist、授权范围、上报协议和Prompt profile，但缺少从失败Bundle生成下一代有界规划入口的契约；`GoalContractBundleSet`也强调同一代次只能共享同一父Intent哈希。
+- **最小方案**　复用现有`AdvisorIntentPlanner`、`IntentSlice`和`EngineerTaskEnvelope`，不新建第二套计划器或状态机。`for_replan`只从上一份失败Bundle派生一件“候选规划器”，固定新代次为旧代次加一、`parent_intent_hash`为旧Intent哈希、工具与路径授权上限为旧Envelope的Allowlist，并保留旧证据顺序后追加新的失败证据。新计划仍须通过现有严格JSON、步骤唯一性、授权子集和Binary Rubric校验。
+- **消融证据**　定向测试覆盖合法换代、保留旧证据并去重追加、拒绝旧代次和跳代、接受工具与路径收窄、拒绝工具与路径扩张、拒绝空或畸形失败证据，以及Prompt profile默认继承和显式重绑。未派生`for_replan`时，调用方没有带父链与收缩上限的入口；若去掉代次、父哈希、Allowlist或证据合并约束之一，对应负例会被错误接受或历史证据被覆盖。`test_orchestration_intent_planner.py`最终为29项通过。
+- **位置与批准边界**　重规划推导留在内核纯契约层，不调用模型、不写数据库、不启动任务。它只返回待审提案，不能自行持久化或执行；宿主仍须走现有Goal提案审批，先创建`pending`提案，再经显式`approve_plan`后才能绑定并启动，相关既有回归位于`harness/tools/web_chat/server.py`与`test_web_chat_goal_svip.py`。
+- **适用边界**　本次只闭合“上一份失败Bundle到下一代有界候选计划”的契约，不证明顾问已能自动产出重规划文本，也没有接入Web API/SSE、自动调度或真实SVIP重规划流程。失败证据由可信宿主提供；`PromptProfile`可在派生时显式重绑，但不会自动触发上下文交接，也不处理跨模型Provider缓存迁移。后续应先做离线端到端夹具，再用同一真实SVIP任务做五次同口径消融。

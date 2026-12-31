@@ -3,7 +3,8 @@
 The advisor may propose a plan, but the host remains the authority for the
 parent Goal hash and the tools and paths that can be delegated.  This module
 only validates a completed JSON plan and produces immutable contract bundles.
-It does not call a model, execute tools, or attach anything to the Web API.
+It does not call a model, execute tools, persist approvals, or attach anything
+to the Web API.
 """
 from __future__ import annotations
 
@@ -35,6 +36,26 @@ _EVIDENCE_BASES = frozenset({
 })
 _VERIFIER_PREFIX = "verifier:"
 _MAX_STEPS = 8
+
+
+def _replan_evidence(previous: Sequence[str], failure: Sequence[str]) -> tuple[str, ...]:
+    """Keep prior evidence in order and append only new failure evidence."""
+    if isinstance(failure, (str, bytes)) or not isinstance(failure, Sequence) or not failure:
+        raise AdvisorPlanError("failure_evidence must be non-empty")
+    for name, items in (("previous evidence", previous),
+                        ("failure evidence", failure)):
+        if isinstance(items, (str, bytes)) or not isinstance(items, Sequence):
+            raise AdvisorPlanError(f"{name} must be a sequence")
+        for item in items:
+            if not isinstance(item, str) or not item.strip() or len(item) > 1024:
+                raise AdvisorPlanError(f"{name} contains invalid evidence")
+    previous_items = tuple(previous)
+    if len(set(previous_items)) != len(previous_items):
+        raise AdvisorPlanError("previous evidence must not contain duplicates")
+    known = set(previous_items)
+    return previous_items + tuple(
+        item for item in sorted(set(failure)) if item not in known
+    )
 
 
 def _text(name: str, value: Any) -> str:
@@ -126,6 +147,7 @@ class AdvisorIntentPlanner:
         self.authorized_paths = frozenset(_ordered_items(
             "authorized_paths", authorized_paths, required=True))
         self.report_schema = _text("report_schema", report_schema)
+        self.inherited_evidence_refs: tuple[str, ...] = ()
         if (engineer_prompt_profile is not None
                 and not isinstance(engineer_prompt_profile, PromptProfile)):
             raise AdvisorPlanError(
@@ -135,6 +157,36 @@ class AdvisorIntentPlanner:
             raise AdvisorPlanError(
                 "engineer_prompt_profile task_types must include goal_engineer")
         self.engineer_prompt_profile = engineer_prompt_profile
+
+    @classmethod
+    def for_replan(
+            cls, previous_bundle: GoalContractBundle,
+            failure_evidence: Sequence[str],
+            *, engineer_prompt_profile: PromptProfile | None = None,
+    ) -> "AdvisorIntentPlanner":
+        """Create a next-generation planner from one failed engineer bundle.
+
+        This pure contract helper never persists or executes a plan. Its output
+        remains a pending proposal until the host explicitly approves it.
+        """
+        if not isinstance(previous_bundle, GoalContractBundle):
+            raise AdvisorPlanError("previous_bundle must be a GoalContractBundle")
+        intent = previous_bundle.intent_slice
+        envelope = previous_bundle.engineer_envelope
+        inherited = _replan_evidence(intent.evidence_refs, failure_evidence)
+        planner = cls(
+            goal_id=intent.parent_goal_id,
+            parent_intent_hash=intent.intent_hash,
+            generation=intent.generation + 1,
+            authorized_tools=envelope.tool_allowlist,
+            authorized_paths=envelope.path_allowlist,
+            report_schema=envelope.report_schema,
+            engineer_prompt_profile=(
+                envelope.prompt_profile
+                if engineer_prompt_profile is None else engineer_prompt_profile),
+        )
+        planner.inherited_evidence_refs = inherited
+        return planner
 
     def _bundle(self, step: Mapping[str, Any]) -> GoalContractBundle:
         task_id = _text("task_id", step["task_id"])
@@ -181,6 +233,7 @@ class AdvisorIntentPlanner:
             prohibitions=_ordered_items(
                 "prohibitions", step["prohibitions"], required=True),
             acceptance=_text("acceptance", step["acceptance"]),
+            evidence_refs=self.inherited_evidence_refs,
             generation=self.generation,
         )
         envelope = EngineerTaskEnvelope(
