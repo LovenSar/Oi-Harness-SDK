@@ -5855,3 +5855,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **单因素消融**　A基线只核对逻辑Provider ID、模型和适配器能力；只读复审用真实`ChatSession.provider_action(update)`复现了同ID更新端点和凭据后仍注入旧句柄、报告`reused`，并指出修订号重置的新Provider实例可能再次碰撞。B候选增加不可变配置绑定，回归覆盖同ID原地更新端点与API Key、同ID重建Provider对象、共享Provider经SVIP初始化换凭据三条身份变化路径，均不再设置`_provider_cache_handle`，事件只报告`unavailable/replay_prefix`；另用“绑定有效但能力开关为`false`”独立证明能力门没有被身份门替代。匹配绑定、模型、Provider与能力的正例仍报告`reused`，缺失Provider、Provider不匹配和模型不匹配继续失败关闭。
 - **验证结果**　定向契约、正反例与配置变更回归 `20 passed`。`test_context_handoff.py`、`test_goal.py`、`test_goal_durable.py`、`test_web_goal_persistence.py` 与 `test_agent_runtime_engine.py` 合计 `292 passed, 10 subtests passed`。完整Goal与Provider组合回归为`328 passed, 111 subtests passed`。`arch_guard.py` 7/7通过，`py_compile`与`git diff --check`通过。
 - **适用边界**　这是运行时句柄交付边界的确定性修复，不改变Prompt、模型、预算、工具权限或安全路由，未追加真实SVIP抽样，也不宣称缓存命中率或性能收益。Provider修订号只用于进程内绑定，活跃句柄及其绑定不跨持久化恢复；它不实现Provider内部KV缓存迁移或跨进程句柄恢复，也不让内置`OpenAIChatAdapter`自动消费`request_context.provider_cache_handle`。当前只能证明身份变化时不会误交句柄，不能证明真实Provider返回了可复用句柄、句柄仍然有效或复用能减少Token。
+
+### 2027-01-01　压缩降级Handoff时同步清空Provider缓存绑定
+
+- **原始问题**　`GoalController._on_runtime_event()`在`context_compacted`后将已有Handoff通过`dataclasses.replace()`降级为`replay_prefix`，原实现清空了`cache_handle`与缓存Token，却没有清空前一项新增的`provider_cache_binding_sha256`。新契约禁止非`provider_cache`模式携带绑定，因此带完整绑定的活跃Handoff会在`replace()`构造阶段抛出`ContextHandoffError`，被控制器收敛为握手失败。
+- **复用与位置取舍**　复用现有控制器降级分支和`ContextHandoff`构造校验，只在同一次`replace()`中增加`provider_cache_binding_sha256=""`。不新增状态、字段、钩子或第二套降级路径；内存态`provider_cache`仍要求非空绑定，持久化`to_dict()`清空规则不变。
+- **单因素消融**　A基线直接以原参数执行`replace()`，得到`ContextHandoffError: provider_cache_binding_sha256 is only valid for provider_cache`，控制器回归不能完成压缩降级。B候选只清空该字段后，先降级为`replay_prefix`，缓存句柄、缓存绑定均为空，缓存Token归零，原未缓存与缓存Token总数为800，控制器以`paused/context_handoff`保存新握手。相邻连续握手、持久化拒绝活跃缓存和阈值回归保持通过。
+- **验证结果**　新回归与相邻三项定向用例`3 passed`；`test_goal.py`与`test_context_handoff.py`合计`95 passed, 8 subtests passed`。`arch_guard.py` 7/7通过，`py_compile`与`git diff --check`通过。
+- **适用边界**　这是确定性契约一致性修复，不改变Prompt、模型、预算、权限、路由或真实缓存能力，因此没有追加真实SVIP抽样。它只保证活跃缓存Handoff可以在压缩时安全降级；仍不实现真实Provider缓存句柄获取、流转或Token节省证明。

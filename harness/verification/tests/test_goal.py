@@ -219,6 +219,7 @@ def _provider_cache_handoff(bundle: GoalContractBundle) -> ContextHandoff:
         context_digest_sha256="c" * 64,
         handoff_mode="provider_cache",
         cache_handle="cache-opaque-1",
+        provider_cache_binding_sha256="d" * 64,
         cached_input_tokens=800,
         uncached_input_tokens=200,
         context_window_tokens=1000,
@@ -344,6 +345,29 @@ def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
     restored = restarted.load_state()
     assert restored.context_handoff == handoff
     assert restarted.spec.contract_bundle.context_handoff == handoff
+
+
+def test_provider_cache_compaction_downgrades_without_stale_binding(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    active = _provider_cache_handoff(bundle)
+    bundle = GoalContractBundle(
+        bundle.intent_slice, bundle.engineer_envelope, active)
+    controller = GoalController(
+        tmp_path / "provider-cache-downgrade.json",
+        _spec(contract_bundle=bundle),
+        _CompactionAdapter(_compact_payload()),
+    )
+
+    result = controller.run()
+
+    handoff = controller.spec.contract_bundle.context_handoff
+    assert result["status"] == "paused"
+    assert handoff.handoff_mode == "replay_prefix"
+    assert handoff.cache_handle == ""
+    assert handoff.provider_cache_binding_sha256 == ""
+    assert handoff.cached_input_tokens == 0
+    assert handoff.uncached_input_tokens == 800
 
 
 def test_context_compaction_uses_compact_budget_for_handoff_ratios(tmp_path: Path):

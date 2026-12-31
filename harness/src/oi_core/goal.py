@@ -1222,6 +1222,7 @@ class GoalController:
                 handoff_id=handoff_id,
                 handoff_mode="replay_prefix",
                 cache_handle="",
+                provider_cache_binding_sha256="",
                 cached_input_tokens=0,
                 uncached_input_tokens=trigger,
                 context_window_tokens=window,
