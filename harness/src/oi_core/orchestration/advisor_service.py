@@ -25,6 +25,14 @@ from .intent_planner import AdvisorIntentPlanner, AdvisorPlanError
 _REFUSAL = ModelResponseErrorKind.MODEL_REFUSAL.value
 _FILTER = ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value
 _INCOMPLETE = ModelResponseErrorKind.INCOMPLETE_REASONING.value
+_BLOCKED_REPLAN_CLASSIFICATIONS = {
+    _REFUSAL: "previous model refusal cannot be bypassed by replanning",
+    _FILTER: "previous provider content filter cannot be bypassed by replanning",
+    ModelResponseErrorKind.MISSING_AUTHORIZATION.value:
+        "previous authorization gap must be resolved before replanning",
+    ModelResponseErrorKind.AMBIGUOUS_REQUEST.value:
+        "previous request ambiguity must be resolved before replanning",
+}
 _INCOMPLETE_REQUEST = ModelErrorKind.INCOMPLETE_RESPONSE.value
 _DEADLINE_REQUEST = ModelErrorKind.DEADLINE_EXCEEDED.value
 _BUDGET_REQUEST = ModelErrorKind.BUDGET_EXCEEDED.value
@@ -305,6 +313,7 @@ class AdvisorPlanService:
     def replan(
             self, previous_bundle: GoalContractBundle,
             failure_evidence: Sequence[str], *,
+            failure_classification: str,
             objective: str, acceptance: str,
             prohibitions: Sequence[str] | None = None,
             prompt_profile: PromptProfile | None = None,
@@ -316,13 +325,29 @@ class AdvisorPlanService:
             deadline: float | None = None,
             request_budget: RequestAttemptBudget | None = None,
     ) -> AdvisorPlanResult:
-        """Generate one bounded next-generation proposal without executing it."""
+        """Generate one bounded next-generation proposal without executing it.
+
+        Refusals, provider filters, and unresolved host intent are rejected
+        before planner construction or model invocation.  Other failure
+        classifications retain the existing bounded request contract.
+        """
         started = time.monotonic()
         profile = prompt_profile if prompt_profile is not None else self.prompt_profile
         if not isinstance(previous_bundle, GoalContractBundle):
             return self._failure(
                 "ADVISOR_PLAN_INVALID", started=started,
                 reason="host replan contract is invalid", profile=profile)
+        if (not isinstance(failure_classification, str)
+                or not failure_classification.strip()):
+            return self._failure(
+                "ADVISOR_PLAN_INVALID", started=started,
+                reason="host replan contract is invalid", profile=profile)
+        normalized_failure = failure_classification.strip().upper()
+        blocked_reason = _BLOCKED_REPLAN_CLASSIFICATIONS.get(normalized_failure)
+        if blocked_reason is not None:
+            return self._failure(
+                normalized_failure, started=started,
+                reason=blocked_reason, profile=profile)
         previous_intent = previous_bundle.intent_slice
         previous_envelope = previous_bundle.engineer_envelope
         host_classification = self._host_input_classification(

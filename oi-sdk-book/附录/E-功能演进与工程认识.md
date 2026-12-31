@@ -5627,3 +5627,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　用新解析路径回放历史真实失败原文`_temp/real-svip-safe-replan-5x-20261231-195149/raw-response-01.txt`，其原始SHA-256为`3db7b3ef4d74a88d8591afde851bc6a63e0dbb9afda777601f3423224f2be76b`。旧结果为`ADVISOR_PLAN_INVALID`，新复算为`FORMAT_ERROR / advisor_plan_schema_invalid`且Bundle数量为0。该负例改变了分类与控制边界；去掉`category`映射时，格式失败和越权输出会重新共享同一个可重试类别。
 - **测试与真实复测**　规划器和顾问服务定向70项通过，Web重试边界定向6项、6个子测试通过，全量Web Goal测试217项、71个子测试通过，相邻编排、Goal和持久化回归299项通过，`arch_guard.py` 7/7通过。相同安全重规划夹具真实SVIP复测5次为4次`accepted`、1次`INCOMPLETE_REASONING`，没有Provider容量、内容过滤、模型拒答或传输错误；原始汇总为`_temp/real-svip-safe-replan-5x-20261231-200420/summary.json`。该批没有自然出现格式失败，因此只证明当前链路可运行，不写成成功率提升。
 - **适用边界**　本次只闭合失败分类和已有Web重试边界，不静默补字段，不把权限或Goal绑定违规交给模型重写，也不把`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`混成格式错误。尚未把安全重规划接入Web审批替换、执行调度、自动恢复或多代工程师续跑，也未验证跨模型交接和Provider缓存句柄复用。
+
+### 2026-12-31　阻止明确拒答、过滤和未决宿主意图进入自动重规划
+
+- **原始问题**　`AdvisorPlanService.replan`会判断本次模型返回是否为`MODEL_REFUSAL`或`PROVIDER_CONTENT_FILTER`，但调用前没有接收上一闭环的失败分类。宿主若把明确拒绝、Provider过滤、缺失授权或请求歧义作为普通失败交给重规划，服务会先再次调用顾问模型。明确拒绝和内容过滤不应通过改写后的计划请求重新进入模型。
+- **最小改动**　要求调用方显式提供`failure_classification`，在构造`AdvisorIntentPlanner.for_replan`和模型请求前校验并接住`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`MISSING_AUTHORIZATION`和`AMBIGUOUS_REQUEST`。分类先去除首尾空白并统一大小写，命中时返回原分类、空Bundle和零模型调用。空分类或非法宿主值同样在模型调用前拒绝。其他分类保持原请求、Prompt、预算、解析和权限上限不变，不新增模型上下文或第二套状态机。
+- **消融证据**　新增负例的假适配器配置了合法下一代计划。单因素消融只临时清空阻断分类表并保持输入为`MODEL_REFUSAL`。无门时结果为`accepted=true`、1个Bundle、1次模型调用。恢复分类表后，同一输入得到`MODEL_REFUSAL`、0个Bundle、0次模型调用。正式负例还把`AdvisorIntentPlanner.for_replan`替换为一旦构造即失败的探针，并覆盖四类阻断分类及大小写空白变体。合法`TOOL_FAILURE`路径仍只调用一次，并保留父Intent、证据追加、权限上限、Profile继承和请求内容断言。顾问服务41项通过，与Intent planner、Goal和持久化测试合计275项通过，`arch_guard.py` 7条规则全部通过，`git diff --check`通过。
+- **设计决策与边界**　安全优先级高于重规划次数，明确拒绝、Provider过滤、缺失授权和歧义不得由同一自动重规划入口自行越过。缺失授权和歧义应由宿主先补齐信息，再发起新的规划。`failure_classification`属于可信宿主输入，服务无法从旧Bundle独立证明上一代真实分类。未来接入Web时必须由服务端持久化运行结果或受控分类函数派生，不能直接采信客户端请求体。该门控不自动允许或禁止`INCOMPLETE_REASONING`、`CAPABILITY_GAP`和技术故障，也尚未接入Web审批提案生命周期。它改变的是确定性调用门，没有改变允许路径的真实模型输入，因此没有追加模型成功率抽样，也没有把离线测试写成性能收益。

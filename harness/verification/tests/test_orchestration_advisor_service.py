@@ -485,6 +485,7 @@ def test_advisor_service_replan_uses_bounded_next_generation_and_shared_gates():
 
     result = _service(adapter).replan(
         previous, ("verifier:prior-read-failure",),
+        failure_classification="TOOL_FAILURE",
         objective="只核对失败原因并保留证据",
         acceptance="返回当前授权范围内的确定性证据",
         system_prompt="只输出计划JSON",
@@ -536,12 +537,14 @@ def test_advisor_service_replan_inherits_or_explicitly_rebinds_engineer_profile(
     inherited_result = AdvisorPlanService(
         inherited_adapter, _profile()).replan(
             previous, ("verifier:prior-read-failure",),
+            failure_classification="TOOL_FAILURE",
             objective="复核失败", acceptance="返回证据",
         )
     replaced_adapter = _FakeAdapter(ModelResponse(
         text=json.dumps(_next_plan()), finish_reason="stop"))
     replaced_result = _service(replaced_adapter).replan(
         previous, ("verifier:prior-read-failure",),
+        failure_classification="TOOL_FAILURE",
         objective="复核失败", acceptance="返回证据",
         engineer_prompt_profile=replacement,
     )
@@ -570,6 +573,7 @@ def test_advisor_service_replan_fails_closed_on_model_boundary_violation(
 
     result = _service(adapter).replan(
         _previous_bundle(), ("verifier:prior-read-failure",),
+        failure_classification="TOOL_FAILURE",
         objective="复核失败", acceptance="返回证据",
     )
 
@@ -591,6 +595,7 @@ def test_advisor_service_replan_preserves_refusal_and_provider_filter(
 
     result = _service(adapter).replan(
         _previous_bundle(), ("verifier:prior-read-failure",),
+        failure_classification="TOOL_FAILURE",
         objective="复核失败", acceptance="返回证据",
     )
 
@@ -608,14 +613,27 @@ def test_advisor_service_replan_rejects_bad_host_inputs_before_model_call():
 
     invalid_previous = service.replan(
         "not-a-bundle", ("verifier:prior-read-failure",),
+        failure_classification="TOOL_FAILURE",
         objective="复核失败", acceptance="返回证据",
     )
     missing_failure = service.replan(
-        previous, (), objective="复核失败", acceptance="返回证据",
+        previous, (), failure_classification="TOOL_FAILURE",
+        objective="复核失败", acceptance="返回证据",
     )
     ambiguous = service.replan(
         previous, ("verifier:prior-read-failure",),
+        failure_classification="TOOL_FAILURE",
         objective="", acceptance="",
+    )
+    missing_classification = service.replan(
+        previous, ("verifier:prior-read-failure",),
+        failure_classification=" ",
+        objective="复核失败", acceptance="返回证据",
+    )
+    invalid_classification = service.replan(
+        previous, ("verifier:prior-read-failure",),
+        failure_classification=None,
+        objective="复核失败", acceptance="返回证据",
     )
 
     assert invalid_previous.classification == "ADVISOR_PLAN_INVALID"
@@ -624,4 +642,61 @@ def test_advisor_service_replan_rejects_bad_host_inputs_before_model_call():
     assert missing_failure.reason == "host replan contract is invalid"
     assert ambiguous.classification == "AMBIGUOUS_REQUEST"
     assert ambiguous.reason == "objective_and_acceptance_required"
+    assert missing_classification.classification == "ADVISOR_PLAN_INVALID"
+    assert missing_classification.reason == "host replan contract is invalid"
+    assert invalid_classification.classification == "ADVISOR_PLAN_INVALID"
+    assert invalid_classification.reason == "host replan contract is invalid"
+    assert adapter.calls == []
+
+
+@pytest.mark.parametrize(("failure_classification", "expected", "reason"), [
+    (
+        "MODEL_REFUSAL",
+        "MODEL_REFUSAL",
+        "previous model refusal cannot be bypassed by replanning",
+    ),
+    (
+        "PROVIDER_CONTENT_FILTER",
+        "PROVIDER_CONTENT_FILTER",
+        "previous provider content filter cannot be bypassed by replanning",
+    ),
+    (
+        "MISSING_AUTHORIZATION",
+        "MISSING_AUTHORIZATION",
+        "previous authorization gap must be resolved before replanning",
+    ),
+    (
+        "AMBIGUOUS_REQUEST",
+        "AMBIGUOUS_REQUEST",
+        "previous request ambiguity must be resolved before replanning",
+    ),
+    (
+        " model_refusal ",
+        "MODEL_REFUSAL",
+        "previous model refusal cannot be bypassed by replanning",
+    ),
+])
+def test_advisor_service_replan_blocks_unsafe_failures_before_model_call(
+        failure_classification, expected, reason, monkeypatch):
+    def unexpected_planner(*args, **kwargs):
+        raise AssertionError("blocked replan must not construct a planner")
+
+    monkeypatch.setattr(
+        AdvisorIntentPlanner, "for_replan", staticmethod(unexpected_planner))
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(_next_plan()), finish_reason="stop"))
+
+    result = _service(adapter).replan(
+        _previous_bundle(), ("verifier:prior-read-failure",),
+        failure_classification=failure_classification,
+        objective="复核失败", acceptance="返回证据",
+    )
+
+    assert result.accepted is False
+    assert result.classification == expected
+    assert result.reason == reason
+    assert result.bundles == ()
+    assert result.prompt_profile == _profile()
+    assert result.input_tokens is None
+    assert result.output_tokens is None
     assert adapter.calls == []
