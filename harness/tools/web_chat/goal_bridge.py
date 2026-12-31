@@ -891,7 +891,12 @@ class WebGoalTaskAdapter:
                 next_action=next_action, reason=error_kind, failure=False,
                 failure_classification=error_kind)
         if status == RunStatus.COMPLETED.value:
-            verifier = getattr(self.session, "goal_verifier", None)
+            binding = getattr(
+                self.session, "_goal_verifier_binding_for_bundle", None)
+            if callable(binding):
+                verifier = binding(self.contract_bundle)[0]
+            else:
+                verifier = getattr(self.session, "goal_verifier", None)
             if self.contract_bundle is not None and not callable(verifier):
                 batch_verdict = self._engineer_batch_verifier_verdict()
                 if batch_verdict is not None:

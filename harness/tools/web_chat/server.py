@@ -240,7 +240,7 @@ GOAL_FIELDS = (
     "execution", "task_id", "task_status",
     "task_generation", "contract_bound", "intent_hash", "envelope_hash",
     "handoff_id", "last_grade",
-    "verifier_descriptor",
+    "verifier_descriptor", "goal_verifier_descriptor",
 )
 _REPLAN_PARENT_FIELDS = frozenset({
     "parent_bundle",
@@ -668,6 +668,8 @@ class ChatSession:
                  engineer_prompt_profile: PromptProfile | None = None,
                  prompt_profile_resolver: PromptProfileResolver | Any | None = None,
                  goal_verifier: Any | None = None,
+                 goal_verifier_descriptor: VerifierDescriptor | Mapping[str, Any] | None = None,
+                 goal_verifier_registry: VerifierRegistry | Any | None = None,
                  engineer_batch_verifier: Any | None = None,
                  engineer_batch_verifier_descriptor: VerifierDescriptor | Mapping[str, Any] | None = None,
                  engineer_batch_verifier_registry: VerifierRegistry | Any | None = None,
@@ -691,6 +693,34 @@ class ChatSession:
                 "engineer_prompt_profile must be a PromptProfile or None")
         if goal_verifier is not None and not callable(goal_verifier):
             raise TypeError("goal_verifier must be callable or None")
+        if goal_verifier_descriptor is not None:
+            if isinstance(goal_verifier_descriptor, VerifierDescriptor):
+                goal_descriptor = goal_verifier_descriptor
+            elif isinstance(goal_verifier_descriptor, Mapping):
+                if set(goal_verifier_descriptor) != {
+                        "verifier_id", "version", "rubric_hash"}:
+                    raise ValueError(
+                        "goal_verifier_descriptor has unsupported fields")
+                goal_descriptor = VerifierDescriptor.from_dict(
+                    goal_verifier_descriptor)
+            else:
+                raise TypeError(
+                    "goal_verifier_descriptor must be a VerifierDescriptor or mapping")
+        else:
+            goal_descriptor = None
+        goal_registry = (goal_verifier_registry
+                         if goal_verifier_registry is not None
+                         else VerifierRegistry())
+        if not callable(getattr(goal_registry, "resolve", None)):
+            raise TypeError("goal_verifier_registry must expose resolve(descriptor)")
+        if goal_descriptor is not None:
+            # A descriptor is a strict registry key.  Never pair it with an
+            # unregistered callable supplied alongside it.
+            try:
+                resolved = goal_registry.resolve(goal_descriptor)
+            except Exception:
+                resolved = None
+            goal_verifier = resolved if callable(resolved) else None
         if (engineer_batch_verifier is not None
                 and not callable(engineer_batch_verifier)):
             raise TypeError("engineer_batch_verifier must be callable or None")
@@ -729,6 +759,9 @@ class ChatSession:
                 "prompt_profile_resolver must be callable or expose resolve(profile)")
         self.prompt_profile_resolver = candidate_resolver
         self.goal_verifier = goal_verifier
+        self.goal_verifier_descriptor = goal_descriptor
+        self.goal_verifier_registry = goal_registry
+        self._goal_verifier_explicit_descriptor = goal_descriptor
         self.engineer_batch_verifier = engineer_batch_verifier
         self.engineer_batch_verifier_descriptor = descriptor
         self.engineer_batch_verifier_registry = verifier_registry
@@ -883,6 +916,7 @@ class ChatSession:
         self._goal_projection_conflict = ""
         self._goal: dict[str, Any] | None = self._load_goal_snapshot()
         self._restore_engineer_batch_verifier_from_goal()
+        self._restore_goal_verifier_from_goal()
         self._mark_restarted_engineer_batches()
         self._goal_controller: GoalController | None = None
         self._goal_adapter: WebGoalTaskAdapter | None = None
@@ -1068,7 +1102,7 @@ class ChatSession:
         }
         allowed = (
             required
-            | {"bundle_set_hash", "advisor_budget"}
+            | {"bundle_set_hash", "advisor_budget", "goal_verifier_descriptor"}
             | _REPLAN_PARENT_FIELDS
         )
         proposal_keys = set(proposal)
@@ -1139,6 +1173,18 @@ class ChatSession:
             return None
         normalized = dict(proposal)
         normalized["bundle_set_hash"] = bundle_set.bundle_set_hash
+        if "goal_verifier_descriptor" in proposal:
+            try:
+                raw_descriptor = proposal["goal_verifier_descriptor"]
+                if (not isinstance(raw_descriptor, Mapping)
+                        or set(raw_descriptor) != {
+                            "verifier_id", "version", "rubric_hash"}):
+                    raise ValueError("invalid Goal verifier descriptor fields")
+                normalized["goal_verifier_descriptor"] = (
+                    VerifierDescriptor.from_dict(
+                        raw_descriptor).to_dict())
+            except (TypeError, ValueError):
+                return None
         return normalized
 
     @staticmethod
@@ -1268,6 +1314,19 @@ class ChatSession:
                 # Keep a bounded marker so recovery fails closed with the
                 # normal verifier-required response instead of guessing.
                 goal["verifier_descriptor"] = {"invalid": True}
+        raw_goal_verifier_descriptor = goal.get("goal_verifier_descriptor")
+        if raw_goal_verifier_descriptor is not None:
+            try:
+                if (not isinstance(raw_goal_verifier_descriptor, Mapping)
+                        or set(raw_goal_verifier_descriptor) != {
+                            "verifier_id", "version", "rubric_hash"}):
+                    raise ValueError("invalid Goal verifier descriptor fields")
+                goal["goal_verifier_descriptor"] = VerifierDescriptor.from_dict(
+                    raw_goal_verifier_descriptor).to_dict()
+            except (TypeError, ValueError):
+                # Host verifier metadata is required for restart recovery.
+                # Retain only a bounded invalid sentinel and fail closed.
+                goal["goal_verifier_descriptor"] = {"invalid": True}
         if not isinstance(goal.get("objective"), str) or not goal["objective"].strip():
             return None
         if not isinstance(goal.get("acceptance"), str) or not goal["acceptance"].strip():
@@ -1386,6 +1445,156 @@ class ChatSession:
             resolved = None
         if callable(resolved):
             self.engineer_batch_verifier = resolved
+
+    @staticmethod
+    def _stored_verifier_descriptor(value: Any) -> VerifierDescriptor | None:
+        if not isinstance(value, Mapping) or value.get("invalid"):
+            return None
+        if set(value) != {"verifier_id", "version", "rubric_hash"}:
+            return None
+        try:
+            return VerifierDescriptor.from_dict(value)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _goal_snapshot_matches_contract(
+            goal: Mapping[str, Any], bundle: GoalContractBundle) -> bool:
+        return bool(
+            goal.get("goal_id") == bundle.intent_slice.parent_goal_id
+            and goal.get("intent_hash") == bundle.intent_hash
+            and goal.get("envelope_hash") == bundle.envelope_hash
+            and goal.get("handoff_id") == bundle.handoff_id
+        )
+
+    @staticmethod
+    def _stored_goal_verifier_metadata(
+            value: Any) -> tuple[bool, VerifierDescriptor | None]:
+        """Distinguish absent metadata from a stored but invalid descriptor."""
+        if value is None:
+            return False, None
+        return True, ChatSession._stored_verifier_descriptor(value)
+
+    def _goal_verifier_persisted_metadata(
+            self, bundle: GoalContractBundle,
+    ) -> tuple[bool, list[VerifierDescriptor]]:
+        found = False
+        candidates: list[VerifierDescriptor] = []
+        proposal = getattr(self, "_goal_proposal", None)
+        if isinstance(proposal, Mapping):
+            try:
+                proposal_bundle = self._proposal_bundle(
+                    proposal, str(proposal["task_id"]))
+            except (KeyError, TypeError, ValueError):
+                proposal_bundle = None
+            if (isinstance(proposal_bundle, GoalContractBundle)
+                    and self._same_contract_binding(proposal_bundle, bundle)):
+                stored, parsed = self._stored_goal_verifier_metadata(
+                    proposal.get("goal_verifier_descriptor"))
+                found = found or stored
+                if parsed is not None:
+                    candidates.append(parsed)
+        current_goal = getattr(self, "goal_contract_bundle", None)
+        goal = getattr(self, "_goal", None)
+        if (isinstance(current_goal, GoalContractBundle)
+                and isinstance(goal, Mapping)
+                and self._same_contract_binding(current_goal, bundle)
+                and self._goal_snapshot_matches_contract(goal, current_goal)):
+            stored, parsed = self._stored_goal_verifier_metadata(
+                goal.get("goal_verifier_descriptor"))
+            found = found or stored
+            if parsed is not None and parsed not in candidates:
+                candidates.append(parsed)
+        return found, candidates
+
+    def _goal_verifier_binding_for_bundle(
+            self, bundle: GoalContractBundle | None,
+    ) -> tuple[Any | None, VerifierDescriptor | None]:
+        """Resolve only the verifier bound to this exact contract and rubric."""
+        if not isinstance(bundle, GoalContractBundle):
+            verifier = getattr(self, "goal_verifier", None)
+            descriptor = getattr(self, "goal_verifier_descriptor", None)
+            if descriptor is None and callable(verifier):
+                return verifier, None
+            return None, None
+        try:
+            expected_rubric = _rubric_hash(bundle.engineer_envelope)
+        except Exception:
+            return None, None
+        registry = getattr(self, "goal_verifier_registry", None)
+        resolve = getattr(registry, "resolve", None)
+        explicit_descriptor = getattr(
+            self, "_goal_verifier_explicit_descriptor", None)
+        if isinstance(explicit_descriptor, VerifierDescriptor):
+            if explicit_descriptor.rubric_hash != expected_rubric:
+                return None, None
+            try:
+                resolved = resolve(explicit_descriptor)
+            except Exception:
+                resolved = None
+            if callable(resolved):
+                return resolved, explicit_descriptor
+            return None, explicit_descriptor
+
+        persisted, candidates = self._goal_verifier_persisted_metadata(bundle)
+        if persisted:
+            matching = next((candidate for candidate in candidates
+                             if candidate.rubric_hash == expected_rubric), None)
+            if not callable(resolve):
+                return None, matching
+            for candidate in candidates:
+                if candidate.rubric_hash != expected_rubric:
+                    continue
+                try:
+                    resolved = resolve(candidate)
+                except Exception:
+                    continue
+                if callable(resolved):
+                    return resolved, candidate
+            return None, matching
+
+        if not callable(resolve):
+            return None, None
+        verifier = getattr(self, "goal_verifier", None)
+        descriptor = getattr(self, "goal_verifier_descriptor", None)
+        if descriptor is None and callable(verifier):
+            # Bare callables remain an in-process compatibility path only when
+            # the current contract has no persisted descriptor metadata.
+            return verifier, None
+        return None, None
+
+    @staticmethod
+    def _same_contract_binding(
+            left: GoalContractBundle, right: GoalContractBundle) -> bool:
+        return bool(
+            left.intent_hash == right.intent_hash
+            and left.envelope_hash == right.envelope_hash
+            and left.handoff_id == right.handoff_id
+        )
+
+    def _restore_goal_verifier_from_goal(self) -> None:
+        """Resolve Goal verifier metadata without persisting executable code."""
+        if isinstance(getattr(
+                self, "_goal_verifier_explicit_descriptor", None),
+                VerifierDescriptor):
+            return
+        bundles: list[GoalContractBundle] = []
+        proposal = getattr(self, "_goal_proposal", None)
+        if isinstance(proposal, Mapping):
+            try:
+                bundles.append(self._proposal_bundle(
+                    proposal, str(proposal["task_id"])))
+            except (KeyError, TypeError, ValueError):
+                pass
+        bundle = getattr(self, "goal_contract_bundle", None)
+        if isinstance(bundle, GoalContractBundle):
+            bundles.append(bundle)
+        for bundle in bundles:
+            resolved, descriptor = self._goal_verifier_binding_for_bundle(bundle)
+            if callable(resolved) and descriptor is not None:
+                self.goal_verifier = resolved
+                self.goal_verifier_descriptor = descriptor
+                return
 
     def _persist_goal_locked(self) -> bool:
         if self.store is None:
@@ -2293,14 +2502,22 @@ class ChatSession:
 
     def _goal_verifier_capability_error(
             self, bundles: tuple[GoalContractBundle, ...], *,
-            mode: str) -> dict[str, Any] | None:
+            mode: str,
+            selected_bundle: GoalContractBundle | None = None) -> dict[str, Any] | None:
         """Reject verifier-backed evidence when the host cannot produce it."""
         if mode not in {"goal", "batch", "either"}:
             raise ValueError("unsupported verifier capability mode")
         required = self._goal_required_verifier_refs(bundles)
         if not required:
             return None
-        goal_ready = callable(getattr(self, "goal_verifier", None))
+        goal_ready = False
+        if mode in {"goal", "either"}:
+            selected = selected_bundle
+            if selected is None and len(bundles) == 1:
+                selected = bundles[0]
+            resolved, _descriptor = self._goal_verifier_binding_for_bundle(
+                selected)
+            goal_ready = callable(resolved)
         batch_ready = callable(
             getattr(self, "engineer_batch_verifier", None))
         if ((mode == "goal" and goal_ready)
@@ -2507,11 +2724,12 @@ class ChatSession:
             )
             if error is not None:
                 return error
+            selected = planned_bundles[0]
             capability_error = self._goal_verifier_capability_error(
-                planned_bundles, mode="either")
+                planned_bundles, mode="either",
+                selected_bundle=selected)
             if capability_error is not None:
                 return capability_error
-            selected = planned_bundles[0]
             bundle_set = GoalContractBundleSet(planned_bundles)
             proposal = {
                 "proposal_id": uuid4().hex,
@@ -2527,6 +2745,11 @@ class ChatSession:
                 "bundles": [bundle.to_dict() for bundle in planned_bundles],
                 "bundle_set_hash": bundle_set.bundle_set_hash,
             }
+            _bound_verifier, goal_descriptor = (
+                self._goal_verifier_binding_for_bundle(selected))
+            if goal_descriptor is not None:
+                proposal["goal_verifier_descriptor"] = (
+                    goal_descriptor.to_dict())
             budget_projection = self._goal_advisor_budget_projection(
                 advisor_budget, request_budget)
             if budget_projection is not None:
@@ -2842,7 +3065,8 @@ class ChatSession:
                 f"replan proposal bundle is invalid: {exc}",
                 "proposal_bundle_invalid")
         capability_error = self._goal_verifier_capability_error(
-            tuple(bundle_set.bundles), mode="goal")
+            tuple(bundle_set.bundles), mode="goal",
+            selected_bundle=selected)
         if capability_error is not None:
             return None, capability_error
         if (selected.engineer_envelope.task_id != record.get("task_id")
@@ -3221,6 +3445,12 @@ class ChatSession:
             if current_provider:
                 execution["provider_source"] = current_provider
             last_run_id = str(task_runs[-1].get("run_id") or "") if task_runs else ""
+            _bound_verifier, adopted_goal_descriptor = (
+                self._goal_verifier_binding_for_bundle(selected))
+            if (callable(_bound_verifier)
+                    and adopted_goal_descriptor is not None):
+                self.goal_verifier = _bound_verifier
+                self.goal_verifier_descriptor = adopted_goal_descriptor
             self._goal.update({
                 "goal_id": snapshot_state.goal_id,
                 "objective": snapshot_state.objective,
@@ -3245,6 +3475,9 @@ class ChatSession:
                 "last_grade": self._safe_goal_grade(
                     None if snapshot_state.last_grade is None
                     else snapshot_state.last_grade.to_dict()),
+                "goal_verifier_descriptor": (
+                    adopted_goal_descriptor.to_dict()
+                    if adopted_goal_descriptor is not None else None),
                 "run_id": last_run_id,
             })
         return {
@@ -3406,11 +3639,12 @@ class ChatSession:
             )
             if error is not None:
                 return error
+            selected = planned_bundles[0]
             capability_error = self._goal_verifier_capability_error(
-                planned_bundles, mode="goal")
+                planned_bundles, mode="goal",
+                selected_bundle=selected)
             if capability_error is not None:
                 return capability_error
-            selected = planned_bundles[0]
             bundle_set = GoalContractBundleSet(planned_bundles)
             proposal = {
                 "proposal_id": uuid4().hex,
@@ -3426,6 +3660,11 @@ class ChatSession:
                 "bundles": [bundle.to_dict() for bundle in planned_bundles],
                 "bundle_set_hash": bundle_set.bundle_set_hash,
             }
+            _bound_verifier, goal_descriptor = (
+                self._goal_verifier_binding_for_bundle(selected))
+            if goal_descriptor is not None:
+                proposal["goal_verifier_descriptor"] = (
+                    goal_descriptor.to_dict())
             proposal.update(parent_binding["fields"])
             budget_projection = self._goal_advisor_budget_projection(
                 advisor_budget, request_budget)
@@ -3574,7 +3813,8 @@ class ChatSession:
             else "either"
         )
         capability_error = self._goal_verifier_capability_error(
-            tuple(bundle_set.bundles), mode=capability_mode)
+            tuple(bundle_set.bundles), mode=capability_mode,
+            selected_bundle=bundle)
         if capability_error is not None:
             return capability_error
         previous_record = self._goal_proposal
@@ -3687,9 +3927,14 @@ class ChatSession:
             return self._goal_error(str(exc), "invalid_execution")
         if isinstance(self.goal_contract_bundle, GoalContractBundle):
             capability_error = self._goal_verifier_capability_error(
-                (self.goal_contract_bundle,), mode="either")
+                (self.goal_contract_bundle,), mode="either",
+                selected_bundle=self.goal_contract_bundle)
             if capability_error is not None:
                 return capability_error
+        _bound_verifier, goal_descriptor = (
+            self._goal_verifier_binding_for_bundle(self.goal_contract_bundle)
+            if isinstance(self.goal_contract_bundle, GoalContractBundle)
+            else (None, None))
         with self.lock:
             if self.busy:
                 return self._goal_error("a run is active", "busy")
@@ -3699,6 +3944,9 @@ class ChatSession:
             if svip_guard is not None:
                 error, error_code = svip_guard
                 return self._goal_error(error, error_code)
+            if callable(_bound_verifier) and goal_descriptor is not None:
+                self.goal_verifier = _bound_verifier
+                self.goal_verifier_descriptor = goal_descriptor
             self._goal = {
                 "goal_id": goal_id or uuid4().hex,
                 "objective": objective,
@@ -3733,6 +3981,9 @@ class ChatSession:
                 "verifier_descriptor": (
                     self.engineer_batch_verifier_descriptor.to_dict()
                     if self.engineer_batch_verifier_descriptor is not None else None),
+                "goal_verifier_descriptor": (
+                    goal_descriptor.to_dict()
+                    if goal_descriptor is not None else None),
             }
         self._publish_goal_state()
         accepted, error = self._start_durable_goal(prompt)
@@ -5233,7 +5484,8 @@ class ChatSession:
                     return False, "goal contract bundle binding mismatch"
                 capability_error = self._goal_verifier_capability_error(
                     (self.goal_contract_bundle,),
-                    mode="goal" if adopted else "either")
+                    mode="goal" if adopted else "either",
+                    selected_bundle=self.goal_contract_bundle)
                 if capability_error is not None:
                     return False, str(capability_error.get("error") or "")
             spec = GoalSpec(
@@ -5816,7 +6068,8 @@ class ChatSession:
         if (action == "resume" and not busy
                 and isinstance(self.goal_contract_bundle, GoalContractBundle)):
             capability_error = self._goal_verifier_capability_error(
-                (self.goal_contract_bundle,), mode="either")
+                (self.goal_contract_bundle,), mode="either",
+                selected_bundle=self.goal_contract_bundle)
             if capability_error is not None:
                 return capability_error
         with self.lock:
@@ -6091,7 +6344,7 @@ class ChatSession:
                 "engineer batch recovery is still required",
                 "engineer_batch_recovery_required")
         capability_error = self._goal_verifier_capability_error(
-            (bundle,), mode="either")
+            (bundle,), mode="either", selected_bundle=bundle)
         if capability_error is not None:
             return capability_error
         state.status = "paused"
@@ -6198,7 +6451,8 @@ class ChatSession:
                 and initial_goal.get("contract_bound")
                 and isinstance(initial_bundle, GoalContractBundle)):
             deferred_capability_error = self._goal_verifier_capability_error(
-                (initial_bundle,), mode="either")
+                (initial_bundle,), mode="either",
+                selected_bundle=initial_bundle)
         if deferred_capability_error is None:
             self._promote_engineer_terminal_markers()
 
@@ -6347,7 +6601,8 @@ class ChatSession:
                         "contract bundle required for recovery",
                         "contract_bundle_required")
                 capability_error = self._goal_verifier_capability_error(
-                    (recovery_bundle,), mode="either")
+                    (recovery_bundle,), mode="either",
+                    selected_bundle=recovery_bundle)
                 if capability_error is not None:
                     return capability_error
             if runner_allowed:
