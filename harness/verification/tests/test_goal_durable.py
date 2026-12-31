@@ -2585,6 +2585,29 @@ def test_goal_snapshot_repairs_same_revision_divergent_json_without_rerun(
     assert repaired["status"] == "completed"
 
 
+def test_goal_snapshot_rejects_lower_revision_without_advancing_task(
+        runtime_store: SQLiteRuntimeStore):
+    """A stale same-generation snapshot cannot overwrite a newer commit."""
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued")
+    high = {"revision": 2, "status": "running", "checkpoint_ref": "high"}
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "high", high)
+
+    low = {"revision": 1, "status": "completed", "checkpoint_ref": "low"}
+    assert not runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "completed", "low", low)
+
+    task = runtime_store.get_task("task-1")
+    assert task is not None
+    assert task["status"] == "running"
+    assert task["checkpoint_ref"] == "high"
+    snapshot = runtime_store.get_goal_snapshot("task-1")
+    assert snapshot is not None
+    assert snapshot["revision"] == 2
+    assert snapshot["state"] == high
+
+
 def test_hard_process_exit_before_task_commit_uses_one_safe_retry(
         tmp_path: Path):
     """An intent without a committed task is retried conditionally once."""

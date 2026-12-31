@@ -5507,3 +5507,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线消融证据**　新增全量预算耗尽和“一个成功、一个预算耗尽”两个夹具。前者保持批次失败且无Grade，后者保留成功子任务Grade并标记预算子任务失败。定向4项通过，全文件`test_web_chat_goal_svip.py`为215 passed、69 subtests，`arch_guard.py`为7/7，`git diff --check`通过。
 - **适用边界**　本修复只改善错误解释，不增加预算、不自动重试，也不把预算耗尽算作业务成功。真实SVIP重新验证应关注批次事件是否显示独立分类，不能只看批次`failed`状态。
 - **真实SVIP复核**　使用同一意图分片夹具，将父子请求尝试次数固定为1，两个子任务均真实返回`budget_exceeded`。`summary.json`中聚合分类为`BUDGET_EXCEEDED`、错误码为`budget_exceeded`，批次仍为`failed`且两个子任务均无Grade。这是错误分类回归证据，不代表Provider容量或OI业务能力结论。
+
+### 2026-12-31　同代次Goal快照拒绝低revision覆盖
+
+- **原始问题**　`commit_task_turn_with_goal_snapshot`原先只按`task_id + generation`做条件写入。两个同代次调用者提交不同Goal revision时，低revision可能在后续写入中覆盖高revision快照，并同步推进任务状态。
+- **最小改动**　复用现有SQLite事务和同revision更新语义，在任务状态更新前读取当前快照。只有同代次且新revision低于已落盘revision时返回`False`，不改变任务状态、checkpoint或快照；同revision仍保持原有修复能力。
+- **离线消融证据**　新增高revision先提交、低revision后提交的顺序回归。低revision提交被拒绝，任务保持`running/high`，快照保持revision 2。`test_goal_durable.py`全文件121项通过。
+- **适用边界**　本修复覆盖同一SQLite账本中的条件写入顺序，不宣称跨文件事务或Provider缓存迁移安全。跨进程仍依赖SQLite的`BEGIN IMMEDIATE`串行化，真实多进程压力尚未在本条目中验证。
