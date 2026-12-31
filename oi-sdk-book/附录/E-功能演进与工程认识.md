@@ -5556,3 +5556,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　新增安全生命周期回归，注入包含敏感参数、输出、错误和路径的子事件后，父级只看到`tool_started`和`tool_completed`元数据，敏感字段均不出现。工程师Prompt profile与子代理定向测试10项和异步子代理测试34项通过，`arch_guard.py`通过。
 - **真实复测**　同一SVIP工程师夹具修正统计集合后连续5次运行，5/5完成，5/5父级收到`tool_started`加`tool_completed`，工具名为`read_file`，错误标记为false。该证据支持事件级工具观测链已经接通。
 - **适用边界**　安全投影不提供工具参数或结果正文，也不替代确定性文件验收。复杂多工具任务、工具失败恢复、跨进程长程任务和Provider缓存迁移仍需独立验证。
+
+### 2026-12-31　真实SVIP工程师工具失败与BinaryGrade拒绝五次验证
+
+- **原始问题**　成功夹具只证明`read_file`完成时的工具事件投影，尚未证明授权范围内的工具失败不会被回执状态误判为成功。
+- **实验条件**　固定DeepSeek SVIP、`model_prompt.deepseek.engineer_authorization_first`、同一IntentSlice、同一`read_file`工具和同一Allowlist。授权路径保持合法，但文件在工作区中不存在，工程师最多2轮、2次请求。该变量只改变文件是否存在。
+- **真实结果**　5/5均收到`tool_started`和`tool_completed`，完成事件均为`status=failed`且`has_error=true`。5/5`bridge_records`没有`grade`，BinaryGrade接受数为0/5。子回执状态为4次`completed`、1次`incomplete`，说明回执状态不能替代确定性验收。Token为2727、2431、2539、2632、2422。
+- **消融证据**　失败工具事件仍能安全投影到父级，参数、错误正文和文件路径没有进入父事件。复用现有`_record_receipt`的`tool_seen`和证据门，不新增失败状态机，也没有把失败工具生成的结果写成`accepted` Grade。
+- **适用边界**　本批证明的是单个授权读取失败的事件和Grade门，尚未证明完整Web Goal在该失败后自动重规划或恢复，也不覆盖副作用工具、并行失败和Provider过滤。Provider容量失败若出现仍需单独分类。
+- **原始证据**　`_temp/real-svip-deepseek-engineer-missing-file-5x-20261231.json`及各运行目录中的摘要。
