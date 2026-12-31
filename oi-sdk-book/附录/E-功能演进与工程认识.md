@@ -5413,3 +5413,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小消融**　不改生产代码，只新增2505条跨连接事件夹具。读端两次调用`wait`，分别验证2000条和505条分页，检查序号与业务索引严格连续且无重复。
 - **结果**　定向测试2项通过，首页2000条、第二页505条，序号1至2505连续。该证据支持当前轮询分页实现可处理超过单页上限的事件积压。
 - **适用边界**　只覆盖SQLite保留事件未删除的顺序分页，不证明历史删除后的非连续序列补偿，也不改变SSE游标的丢失事件提示语义。
+
+### 2026-12-31　Fable 5.2真实SVIP Prompt profile五次验收
+
+- **原始问题**　内置Fable profile刚从`claude-fable-5-1`对齐到`claude-fable-5-2`，此前真实证据只覆盖旧模型标识，不能证明新契约可运行。
+- **实验条件**　复用既有严格写文件夹具，保持相同IntentSlice、EngineerTaskEnvelope、`model_prompt.fable.privacy_first@1`、授权路径、写工具和确定性文件内容Rubric，只将交接目标模型固定为`claude-fable-5-2`。每次使用独立工作区并保留Journal和Goal快照。
+- **真实结果**　5/5真实SVIP运行完成，5/5 Goal状态为`completed/verified`，5/5 Binary Grade为`accepted`，文件SHA-256均为`50ab13c833429def6df68dd8ed46a1704f99a3640c731db43cbe1d62aff33bd6`。5次均出现`handoff_confirmed=true`，未出现`PROVIDER_CONTENT_FILTER`、`TRANSPORT_ERROR`或`INCOMPLETE_REASONING`。
+- **原始证据**　`_temp/real-svip-fable-write-strictsha-5-2-5x-summary.json`，以及`_temp/real-fable-write-strictsha-5-2-0`至`-4`目录下的`journal/events.jsonl`、`journal/goal-state.json`和运行stdout。
+- **适用边界**　本批只验证单文件写入、单个Fable 5.2 profile和一次上下文交接，不证明多文件长任务、并行工程师、跨进程强杀恢复或Fable在其他任务类型上的完成率。结论只针对本夹具，不外推为模型全面能力。
