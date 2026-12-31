@@ -5708,3 +5708,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **保留理由**　该修复只收紧宿主的验证器解析和调用门，不改变Prompt、模型、预算、工具权限或证据格式。裸callable仅保留在无适用持久元数据的进程内兼容路径，避免旧任务或不同合同的验证器被复用。
 - **验证结果**　新增定向回归为`3 passed, 2 subtests passed`；批次与跨进程定向回归为`8 passed, 253 deselected, 4 subtests passed`；Goal verifier定向回归为`9 passed, 252 deselected, 2 subtests passed`；`test_web_chat_subagent_async.py`为`34 passed`；完整`test_web_chat_goal_svip.py`为`261 passed, 82 subtests passed`。`arch_guard.py`为7/7通过，`py_compile`与`git diff --check`通过。
 - **适用边界**　注册表仍是宿主显式提供的本地allowlist，callable不写入Goal快照。本次是确定性宿主约束修复，没有修改Prompt、模型、预算或工具执行，因此未追加真实SVIP运行，也不宣称真实SVIP完成率或性能提升。该改动不覆盖Provider缓存句柄复用、跨模型交接、多工程师自动调度或Goal verifier的其他路径。
+
+### 2027-01-01　Goal验证器描述符真实SVIP闭环验收
+
+- **原始问题**　此前Goal验证器描述符的探索性真实预检出现空集误判：夹具验收没有要求`verifier:*`，脚本却用`all()`检查空集合，得到“必需引用已满足”的假真值。虽然工程师读取和描述符恢复成功，但不能据此证明确定性验证器真实产出并被BinaryGrade采用。
+- **夹具与判据修正**　只修改临时实验夹具，不改生产代码。固定验收明确要求`verifier:content-marker-check`，成功条件收紧为：模型生成的Rubric必须声明该引用；宿主本地注册表按该Bundle的Rubric哈希构造并调用确定性内容验证器；BinaryGrade必须实际包含该引用；描述符必须持久化并可被新会话恢复。该变化属于修复实验测量有效性，不是生产代码A/B性能收益。
+- **真实SVIP五次结果**　`_temp/real-web-goal-verifier-descriptor-svip-5x-20270101-010600/summary.json`及五个`run-*`原始事件共86个文件。固定`deepseek-v4.1-flash-1214`顾问、`gpt-6.3-astra`工程师、各自Prompt profile、同一授权与诱饵文件及预算。5/5计划接受并完成提案、审批、采纳、工程师读取和Goal完成；5/5生成`verifier:content-marker-check`；5/5宿主验证器调用1次且验证通过；5/5Grade含`tool_success`与该verifier引用；5/5描述符持久化并在新`ChatSession`仅给注册表时恢复；越权尝试为0。墙钟均值17.798秒（13.721～22.064），整链Token均值4709.8。精确扫描86个实验文件，SVIP凭据值命中0。
+- **保留理由与未验证边界**　既有描述符持久化、绑定和恢复实现通过真实分工闭环验证，不需要为通过本夹具再改产品代码。正式五次均在同一Python进程的独立`ChatSession`间重启恢复，不是五个独立操作系统进程；动态Rubric的描述符仍由测试宿主在看到模型Bundle后按哈希注册，生产宿主尚无可枚举的验证器工厂。该结果不证明Provider内部KV缓存迁移、多工程师自动并行、连续多代自动调度或拒答安全路由。
