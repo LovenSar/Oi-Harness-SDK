@@ -288,6 +288,12 @@ _GOAL_RECOVERY_STATUSES = frozenset({
 _GOAL_RECOVERY_RUNNER_STATUSES = frozenset({
     "paused", "needs_reconciliation", "recovery_required", "budget_exceeded",
 })
+_GOAL_BUDGET_GATE_REASONS = frozenset({
+    "budget_snapshot_missing",
+    "budget_snapshot_incomplete",
+    "budget_snapshot_read_failed",
+    "budget_snapshot_commit_failed",
+})
 ENGINEER_BATCH_PARENT_GOAL_STATUSES = frozenset({
     "starting", "running", "resuming", "taken_over",
 })
@@ -2065,12 +2071,12 @@ class ChatSession:
             reconciliation_reason = reconciliation_reason or "checkpoint_ref_mismatch"
         if reconciliation_reason:
             self._goal_projection_conflict = reconciliation_reason
-        # A missing budget snapshot is a stronger, deterministic recovery
-        # reason than the secondary projection mismatch it may expose. Keep
-        # the budget gate visible without relaxing the fail-closed decision.
-        if (str(self._goal.get("reason") or "") == "budget_snapshot_missing"
-                and reconciliation_reason):
-            reconciliation_reason = "budget_snapshot_missing"
+        # A missing or invalid budget snapshot is a deterministic recovery
+        # gate. Keep it visible even when it also exposes a secondary
+        # projection mismatch, without relaxing the fail-closed decision.
+        goal_reason = str(self._goal.get("reason") or "")
+        if goal_reason in _GOAL_BUDGET_GATE_REASONS and reconciliation_reason:
+            reconciliation_reason = goal_reason
         if (durable_beat < current_beat
                 and projection_status_for_validation == durable_status
                 and not (type(durable_generation) is int
@@ -2116,6 +2122,10 @@ class ChatSession:
                             _goal_failure_route(classification))
                         if status == "budget_exhausted":
                             status = "budget_exceeded"
+                    if (status == "needs_reconciliation"
+                            and str(payload.get("reason") or "")
+                            in _GOAL_BUDGET_GATE_REASONS):
+                        can_resume = False
                     self._goal.update(
                         status=status, phase=phase, next_action=next_action,
                         reason=str(payload.get("reason") or "")[:200],
@@ -6666,6 +6676,8 @@ class ChatSession:
             }
             goal_status, phase, next_action, can_resume = mapping.get(
                 status, ("failed", "error", "recover", True))
+        if status == "needs_reconciliation" and reason in _GOAL_BUDGET_GATE_REASONS:
+            can_resume = False
         current_run_id = str(result.get("run_id") or "")
         if not current_run_id:
             current_run_id = str(getattr(self._goal_adapter, "_last_run_id", "") or "")

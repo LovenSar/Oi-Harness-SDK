@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 import json
 from pathlib import Path
+import time
 from unittest.mock import patch
 
 import pytest
@@ -44,6 +45,16 @@ class _FakeModel:
 
     def format_tool_results(self, results):
         return []
+
+
+class _RecordingModel(_FakeModel):
+    def __init__(self) -> None:
+        super().__init__()
+        self.requests: list[list[dict]] = []
+
+    def complete_with_context(self, messages, request_context):
+        self.requests.append([dict(item) for item in messages])
+        return super().complete_with_context(messages, request_context)
 
 
 class _FakeExecutor:
@@ -99,6 +110,7 @@ def _rollback_state(
         bundle: GoalContractBundle,
         *,
         failure_classification: str = "",
+        failure_count: int = 3,
 ) -> tuple[GoalState, ContextHandoff]:
     old_handoff = bundle.context_handoff
     assert old_handoff is not None
@@ -156,7 +168,7 @@ def _rollback_state(
         beat_count=8,
         progress_revision=5,
         stagnation_count=2,
-        failure_count=3,
+        failure_count=failure_count,
         evidence_refs=("evidence-web-1", "evidence-web-2"),
         checkpoint_ref="context-handoff:handoff-web-new",
         last_verified_at=321.0,
@@ -181,10 +193,11 @@ def _new_session(
         root: Path,
         *,
         bundle: GoalContractBundle | None = None,
+        adapter: _FakeModel | None = None,
 ) -> ChatSession:
     return ChatSession(
         root,
-        adapter=_FakeModel(),
+        adapter=adapter if adapter is not None else _FakeModel(),
         executor=_FakeExecutor(),
         use_journal=True,
         defer_catalog=True,
@@ -196,11 +209,15 @@ def _seed_session(
         root: Path,
         *,
         failure_classification: str = "",
+        failure_count: int = 3,
+        adapter: _FakeModel | None = None,
 ) -> tuple[ChatSession, GoalState, GoalContractBundle]:
-    session = _new_session(root)
+    session = _new_session(root, adapter=adapter)
     base = _bundle()
     state, _ = _rollback_state(
-        base, failure_classification=failure_classification,
+        base,
+        failure_classification=failure_classification,
+        failure_count=failure_count,
     )
     current = GoalContractBundle(
         base.intent_slice,
@@ -260,6 +277,27 @@ def _seed_session(
     with session.lock:
         assert session._persist_goal_locked()
     return session, state, current
+
+
+def _wait_idle(session: ChatSession, timeout: float = 8.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not session.busy:
+            return
+        time.sleep(0.01)
+    raise AssertionError("session did not become idle")
+
+
+def _save_budget_checkpoint(session: ChatSession, budget: dict) -> int:
+    return session.store.save_checkpoint(
+        session.session_id,
+        {
+            "unfinished_calls": [],
+            "pending_approvals": [],
+            "budget": budget,
+            "subtask_refs": [],
+        },
+    )
 
 
 def _assert_rolled_back(
@@ -431,3 +469,100 @@ def test_rollback_handoff_rejects_busy_and_non_confirmation_failure(
         assert result["error_code"] == "no_goal"
     finally:
         no_goal.close()
+
+
+def test_rollback_then_resume_continues_from_restored_confirmed_handoff(
+        tmp_path: Path):
+    model = _RecordingModel()
+    session, original, _ = _seed_session(
+        tmp_path, failure_count=1, adapter=model,
+    )
+    try:
+        _save_budget_checkpoint(session, {
+            "max_attempts": None,
+            "attempts_used": None,
+            "max_tokens": 2048,
+            "tokens_used": 0,
+        })
+        rolled = session.goal_action({"action": "rollback_handoff"})
+        assert rolled["ok"] is True
+        assert rolled["goal"]["status"] == "paused"
+
+        resumed = session.goal_action(
+            {"action": "resume", "message": "continue"},
+        )
+        assert resumed["ok"] is True
+        assert resumed["resumed"] is True
+        _wait_idle(session)
+
+        assert model.calls == 1
+        assert len(model.requests) == 1
+        system = model.requests[0][0]
+        assert system["role"] == "system"
+        content = system["content"]
+        assert "handoff-web-old" in content
+        assert "handoff-web-new" not in content
+        assert "接管确认协议" not in content
+
+        goal = session.goal_snapshot()["goal"]
+        assert goal["status"] == "paused"
+        assert goal["phase"] == "verification"
+        assert goal["reason"] == "awaiting_verification"
+        assert goal["handoff_id"] == "handoff-web-old"
+        assert goal["failure_classification"] == ""
+        assert goal["beat_count"] == original.beat_count + 1
+        assert goal["task_generation"] == original.task_generation + 1
+        assert goal["task_status"] == "running"
+        assert goal["can_resume"] is True
+        assert goal["evidence_refs"] == ["evidence-web-1", "evidence-web-2"]
+
+        snapshot = session.store.get_goal_snapshot(original.task_id)
+        assert snapshot is not None
+        restored = GoalState.from_dict(snapshot["state"])
+        assert restored.handoff_confirmed is True
+        assert restored.handoff_rollback is None
+        assert (
+            restored.context_handoff
+            == original.handoff_rollback.context_handoff
+        )
+        assert restored.evidence_refs == original.evidence_refs
+        assert restored.last_grade == original.last_grade
+        task = session.store.get_task(original.task_id)
+        assert task["status"] == "running"
+        assert task["generation"] == original.task_generation + 1
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize(
+    ("budget", "expected_reason"),
+    [
+        (None, "budget_snapshot_missing"),
+        ({}, "budget_snapshot_incomplete"),
+    ],
+)
+def test_resume_after_rollback_requires_complete_budget_snapshot(
+        tmp_path: Path, budget, expected_reason: str):
+    session, original, _ = _seed_session(tmp_path, failure_count=1)
+    try:
+        if budget is not None:
+            _save_budget_checkpoint(session, budget)
+        assert session.goal_action(
+            {"action": "rollback_handoff"},
+        )["ok"] is True
+
+        resumed = session.goal_action(
+            {"action": "resume", "message": "continue"},
+        )
+        assert resumed["ok"] is True
+        _wait_idle(session)
+
+        assert session.adapter.calls == 0
+        goal = session.goal_snapshot()["goal"]
+        assert goal["status"] == "needs_reconciliation"
+        assert goal["phase"] == "reconciliation"
+        assert goal["reason"] == expected_reason
+        assert goal["handoff_id"] == "handoff-web-old"
+        assert goal["can_resume"] is False
+    finally:
+        session.close()

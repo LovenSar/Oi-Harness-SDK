@@ -441,6 +441,8 @@ Goal安全投影仍由`DurableGoalRunner`、Goal JSON和SQLite账本共同提供
 
 `rollback_handoff` 以 SQLite 中该任务的 Goal 快照为权威输入，先核对 Goal、任务代次、Intent/Envelope 摘要、当前 Handoff 与恢复点绑定，再用 `commit_task_turn_with_goal_snapshot()` 对快照修订号、快照 SHA-256、任务状态和任务代次做精确 CAS。只有 CAS 成功后才刷新 `goal-state.json`、`goal.json` 和会话内安全投影；冲突或写失败不得先用内存或侧车改写状态。恢复只回退 Handoff、确认摘要、`phase`、`next_action`、`checkpoint_ref` 与 `reason`，持续保留计数、证据、Binary Grade、任务绑定和预算配置；最终 Goal 为 `paused`，任务状态回到 `running` 以匹配现有投影映射，`can_resume=true`。该动作不会调用 `_start_durable_goal()`、`recover_session()`、模型或工具，后续执行必须由显式恢复动作触发。JSON 文件始终是 SQLite 提交后的投影，不构成跨文件原子事务。
 
+预算快照门禁（`budget_snapshot_missing`、`budget_snapshot_incomplete`、`budget_snapshot_read_failed`、`budget_snapshot_commit_failed`）进入 `needs_reconciliation` 时，Web 安全投影固定 `can_resume=false`，不得显示为可直接恢复，必须经显式对账或预算确认流程重新武装 Goal。该投影只决定对外可见的可恢复性，不替代运行器内的 fail-closed 预算检查。
+
 宿主若要通过Web控制台装配确定性Goal验证器，可在构造`SessionManager`时显式注入`goal_verifier_factories`、`goal_verifier_registry`、`goal_verifier`、`goal_verifier_descriptor`以及对应的`engineer_batch_verifier*`参数。`SessionManager`会把这些能力原样转发给每个新建的`ChatSession`，并复用其严格校验、Rubric哈希绑定与失败闭锁逻辑。未显式传入注册表时，每个会话各自持有独立的`VerifierRegistry`；只有宿主主动传入同一个注册表实例时才会共享。验证器callable、工厂与注册表只在进程内存在，不写入会话索引、Goal JSON或SQLite快照，进程重启后需由宿主重新注入同一工厂集合。
 
 Provider 返回的 `cache_read_tokens` 只表示上游报告的缓存读取量，不表示 OI 已获得可跨请求复用的 opaque cache handle。只有适配器明确支持并实际收到句柄，且 `provider_cache_binding_sha256` 与当前会话绑定的 Provider 逻辑身份、进程内配置修订、仅内存实例随机标识、规范化端点、协议、模型和适配器类型一致时，ContextHandoff 才允许走 `provider_cache`；否则统一使用 `replay_prefix` 或 `sparse_projection`，不得把缓存读取统计写成 OI 的 KV Cache 复用收益。该绑定不包含密钥，实例随机标识不进入Provider公开投影或配置文件，活跃句柄及其绑定也不会经 `to_dict()` 持久化。
