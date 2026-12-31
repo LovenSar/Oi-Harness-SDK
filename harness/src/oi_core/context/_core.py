@@ -29,6 +29,8 @@ SUMMARY_PREFIX = "[COMPACTED CONTEXT]"
 _TOOL_SUCCESS_STATUSES = frozenset({"completed", "success", "ok"})
 _TOOL_SUCCESS_REMINDER = (
     "工具结果已成功记录，除非验收明确要求重试，不要重复同一工具调用")
+_TOOL_PATH_SUCCESS_REMINDER = (
+    "工具正文未保留时按授权路径重读恢复证据；路径列表不是文件内容")
 _TOOL_NAME_EVIDENCE_PREFIX = "- 已完成工具："
 _TOOL_PATH_EVIDENCE_PREFIX = "- 已完成授权文件路径："
 # The summary is the only long-lived copy of folded history, so size it from
@@ -886,6 +888,7 @@ def _old_summary_body(old_summary: str, reminder: str) -> str:
     return "\n".join(
         line for line in body.splitlines()
         if line.strip() not in reminder_lines
+        and line.strip() != _TOOL_PATH_SUCCESS_REMINDER
         and not line.strip().startswith(_TOOL_NAME_EVIDENCE_PREFIX)
         and not line.strip().startswith(_TOOL_PATH_EVIDENCE_PREFIX))
 
@@ -988,17 +991,22 @@ def _build_compacted_summary(
     old_tool_reminder = any(
         line.strip() == _TOOL_SUCCESS_REMINDER
         for line in old_summary.splitlines())
-    tool_reminder = (
-        _TOOL_SUCCESS_REMINDER
-        if _has_successful_tool_result(dropped) or old_tool_reminder else "")
     tool_names = _summary_tool_names(old_summary)
     for name in _successful_tool_names(dropped):
         if name not in tool_names:
             tool_names.append(name)
     tool_paths = _summary_tool_paths(old_summary)
-    for path in _successful_tool_paths(dropped):
+    new_tool_paths = [
+        path for path in _successful_tool_paths(dropped)
+        if path not in tool_paths]
+    for path in new_tool_paths:
         if path not in tool_paths:
             tool_paths.append(path)
+    has_successful_tool = _has_successful_tool_result(dropped)
+    tool_reminder = (
+        _TOOL_PATH_SUCCESS_REMINDER
+        if new_tool_paths else _TOOL_SUCCESS_REMINDER
+        if has_successful_tool or old_tool_reminder or tool_paths else "")
     tool_name_lines = _tool_name_lines(tool_names)
     tool_path_lines = _tool_path_lines(tool_paths)
     all_reminders = "\n".join(

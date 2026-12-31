@@ -18,6 +18,7 @@ from oi_core.context import (
 
 SUMMARY_CHARS = 300
 TOOL_SUCCESS_REMINDER = "工具结果已成功记录，除非验收明确要求重试，不要重复同一工具调用"
+TOOL_PATH_SUCCESS_REMINDER = "工具正文未保留时按授权路径重读恢复证据；路径列表不是文件内容"
 
 
 def _assistant_history(count: int) -> list[dict]:
@@ -194,6 +195,70 @@ def test_successful_tool_paths_project_only_authorized_call_arguments():
     assert "- 已完成授权文件路径：workspace/not-authorized.txt" not in summary
     assert "output C:" not in summary
     assert len(summary) <= SUMMARY_CHARS
+    assert summary.splitlines()[-1] == TOOL_PATH_SUCCESS_REMINDER
+    assert TOOL_SUCCESS_REMINDER not in summary
+
+
+def test_path_reread_reminder_is_one_shot_across_later_compaction():
+    initial = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "tool_calls": [{
+            "id": "c1", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": json.dumps({"path": "workspace/a.txt"}),
+            },
+        }]},
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file",
+         "status": "completed", "content": "body"},
+        {"role": "user", "content": "recent request"},
+    ]
+    compacted, _ = compact_messages(
+        initial, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+    _, summary = compact_messages(
+        compacted + [
+            {"role": "assistant", "content": "more history"},
+            {"role": "user", "content": "new request"},
+        ],
+        max_messages=2,
+        keep_recent=1,
+        summary_chars=SUMMARY_CHARS,
+    )
+
+    assert TOOL_SUCCESS_REMINDER in summary
+    assert TOOL_PATH_SUCCESS_REMINDER not in summary
+
+
+def test_repeated_success_for_known_path_does_not_restore_reread_reminder():
+    initial = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "tool_calls": [{
+            "id": "c1", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": json.dumps({"path": "workspace/a.txt"}),
+            },
+        }]},
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file",
+         "status": "completed", "content": "body"},
+        {"role": "user", "content": "recent request"},
+    ]
+    compacted, _ = compact_messages(
+        initial, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+    repeated = compacted + [
+        {"role": "assistant", "tool_calls": [{
+            "id": "c2", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": json.dumps({"path": "workspace/a.txt"}),
+            },
+        }]},
+        {"role": "tool", "tool_call_id": "c2", "name": "read_file",
+         "status": "completed", "content": "body again"},
+        {"role": "user", "content": "new request"},
+    ]
+    _, summary = compact_messages(
+        repeated, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    assert TOOL_SUCCESS_REMINDER in summary
+    assert TOOL_PATH_SUCCESS_REMINDER not in summary
 
 
 def test_repeated_compaction_deduplicates_tool_path_evidence_with_budget():
