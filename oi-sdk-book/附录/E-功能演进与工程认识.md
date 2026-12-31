@@ -5027,6 +5027,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　Fable在该低窗口夹具上接管机制可触发，但完成率为1/5，预算与父级验证证据不足是主要可观察边界。不能把接管确认等同于Goal完成，也不能把这组结果外推为Fable稳定能力或Provider缓存复用收益。
 - **适用边界**　该批次只覆盖一个只读文件和一次低窗口接管，不覆盖写副作用、多工程师并行、跨进程强杀恢复或其他Fable任务类型。
 
+### 2026-12-31　Fable接管上下文窗口单因素A/B
+
+- **原始问题**　上一轮Fable低窗口接管5次仅1次完成，3次出现等待验收或预算不足。需要区分上下文窗口容量是否是主要限制。
+- **实验条件**　复用完全相同的Fable接管夹具、DeepSeek顾问、目标模型、Prompt profile、IntentSlice、Envelope、工具和验收规则，只将运行时上下文窗口从3000提高到6000，连续5次真实SVIP运行。
+- **原始证据**　`_temp/real-svip-fable-handoff-ab6000-20261231-080309-summary.json`及5个工作区的Journal文件。
+- **结果**　6000窗口组0/5完成，3次为`budget_exceeded`，2次为`paused/awaiting_verification`。5次均保留接管摘要哈希，发生压缩的运行包含摘要标记，未出现Provider容量错误。对照的3000窗口组为1/5完成、2次`budget_exceeded`、2次`awaiting_verification`。
+- **结论**　单独扩大上下文窗口没有改善该夹具的完成率，预算不足和父级验收证据缺口仍然存在。不能把窗口扩大当作Fable接管稳定性的解决方案，也不能把两组差异外推为一般性能结论。
+- **适用边界**　该A/B只覆盖一个Fable只读任务和一次窗口参数变化，不覆盖输出预算、Verifier设计、写工具或其他模型。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
