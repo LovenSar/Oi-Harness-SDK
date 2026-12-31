@@ -5201,3 +5201,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　A到B证明证据白名单提示能消除描述性证据造成的格式拒绝。B到C只增加输出压缩约束，在同一2048上限下消除了本批次的截断，且输出Token显著低于上限。C的5/5只证明当前固定任务的顾问结构化计划闭环，不证明复杂多步骤任务的拆分质量。
 - **结论**　OI现在能在真实SVIP上让DeepSeek生成可解析的IntentSlice和EngineerTaskEnvelope，且在固定小任务中5/5通过。关键收益来自把已有安全合同显式投影给顾问并限制输出冗余，没有放宽权限或解析器。
 - **适用边界**　该批次覆盖一个只读文件任务和一个DeepSeek顾问，不覆盖复杂工程拆分、多顾问并行、拒答任务、Provider缓存迁移或工程师真实执行成功率。A批次摘要由当次终端结果整理，C批次保留了可直接读取的原始JSON摘要。
+
+### 2026-12-31　真实SVIP多路径IntentSlice拆分与步骤标识约束五次复测
+
+- **原始问题**　单文件顾问计划已达到5/5，但多路径目标仍会生成无路径汇总步骤或重复`task_id`、`step_id`，被严格解析器拒绝。把这些格式失败混为Provider容量失败会误判OI能力。
+- **复用与位置取舍**　继续复用`AdvisorIntentPlanner`的非空路径、授权投影和唯一性校验，不放宽`EngineerTaskEnvelope`。只在顾问系统Prompt补充三个上游约束：每个步骤是一个最小闭环，多个授权路径拆成多个步骤，不创建summary-only步骤，每个`task_id`和`step_id`唯一且按执行顺序区分。
+- **消融证据**　基线多步批次中出现`path_allowlist must be non-empty`和`task_id and step_id must be unique`，部分响应还以`finish_reason=length`结束。加入上述Prompt约束后，固定两个授权文件、一个`read_file`工具、同一DeepSeek模型和8192输出上限，连续5次均生成2个可解析Bundle，每个Bundle只含一个授权路径，无summary-only步骤，标识唯一。
+- **真实SVIP证据**　`_temp/real-svip-advisor-multistep-unique-20261231.json`。5/5`accepted`，每次均为2个Bundle，路径分别为`workspace/a.txt`和`workspace/b.txt`，输入Token均769，输出Token为1041、1578、1751、1988、1603，耗时7.460、8.658、10.746、12.175、10.008秒，`finish_reason`均为`stop`。本批次没有Provider容量失败、内容过滤或传输错误。
+- **结论**　当前Prompt约束消除了这组固定多路径夹具中的三类已观察格式问题，证明的是顾问计划可解析性和授权路径拆分，不证明复杂工程的拆分正确率或工程师执行成功率。Provider容量失败若出现，应单独记为环境证据，不能计入OI能力结论。
+- **适用边界**　只覆盖两个只读文件、一个工具和一个DeepSeek顾问，不覆盖多工程师并行执行、长会话接管、Provider缓存复用、拒答路由或跨进程恢复。

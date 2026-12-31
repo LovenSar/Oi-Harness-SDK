@@ -209,6 +209,11 @@ def test_default_advisor_prompt_spells_out_json_field_types_without_changing_gat
     assert "只拆分完成目标所需的最少步骤" in prompt
     assert "字段使用简洁准确的文本，不重复解释" in prompt
     assert "不要输出合同外文字" in prompt
+    assert "每个step只处理一个最小可验收闭环" in prompt
+    assert "多个授权路径必须拆成多个step" in prompt
+    assert "不要创建没有工具或路径的summary-only step" in prompt
+    assert "汇总要求必须附着在最后一个" in prompt
+    assert "每个step的task_id和step_id必须唯一" in prompt
     assert context.allow_tool_calls is False
 
 
