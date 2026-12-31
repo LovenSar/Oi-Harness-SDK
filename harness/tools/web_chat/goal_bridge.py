@@ -787,6 +787,11 @@ class WebGoalTaskAdapter:
         status = str(status or "failed")
         raw_error_kind = getattr(result, "error_kind", "")
         error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "").strip()
+        # The runtime reports a length-truncated response as INCOMPLETE while
+        # leaving error_kind empty. Preserve that stable safety route instead
+        # of collapsing the result into a generic failed/recover state.
+        if status == RunStatus.INCOMPLETE.value and not error_kind:
+            error_kind = ModelResponseErrorKind.INCOMPLETE_REASONING.value
         route = _SAFE_ERROR_ROUTES.get(error_kind)
         classification = _stable_run_error_classification(error_kind or "")
         with self.session.lock:

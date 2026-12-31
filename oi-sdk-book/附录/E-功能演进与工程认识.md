@@ -5445,3 +5445,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　六文件压力组出现`INCOMPLETE_REASONING`并暂停，三文件窄窗口组出现`length`失败。提高输出上限后，三文件夹具恢复为一次压缩并完成，但没有触发第二次压缩。所有失败均未出现Provider容量、内容过滤或传输错误。
 - **新增认识**　当前证据只支持“单次压缩后可恢复”，不支持“连续多次压缩长任务稳定完成”。失败更接近模型输出预算与压缩后剩余任务之间的交互，不应被归因于Provider容量，也不能简单通过继续增大窗口掩盖。
 - **下一步**　需要在OI控制内核中记录压缩代次和剩余Rubric，针对`INCOMPLETE_REASONING`设计可审计的分段恢复或顾问重规划消融，再用同一Fable 5.2任务验证，不能直接放宽安全边界或无条件重试。
+
+### 2026-12-31　真实截断结果的INCOMPLETE_REASONING路由与恢复复测
+
+- **原始问题**　真实Fable 5.2六文件压力夹具返回`RunStatus.INCOMPLETE`且`finish_reason=length`时，运行结果没有携带`error_kind`。适配器因此把它落成`failed/recover`，没有进入已有的`incomplete/review_or_retry`安全路由，无法区分模型未完成与Provider容量失败。
+- **最小改动**　复用已有`_SAFE_ERROR_ROUTES`，仅在`status=INCOMPLETE`且`error_kind`为空时补稳定分类`INCOMPLETE_REASONING`。明确拒答和Provider过滤路径没有改变，未新增自动绕过或无条件重试循环。
+- **离线消融证据**　新增无`error_kind`的`RunStatus.INCOMPLETE`夹具，验证事件分类、`incomplete/review_or_retry`路由和失败标志。定向测试3项、12个子测试通过。
+- **真实SVIP五次复测**　保持六个授权文件、`claude-fable-5-2`、相同Prompt profile、IntentSlice、EngineerTaskEnvelope、工具集合、1600上下文窗口和1280压缩预算。五次独立运行均先记录真实`INCOMPLETE`/`length`，随后按同一Goal调用`recover`。原始stdout和Journal位于`_temp/recoverprobe_run1.log`至`recoverprobe_run5.log`及`real-durable-handoff-fable52-multi6-recoverprobe-1`至`-5`。3次恢复后保持`recovery_required`，2次恢复后的第二代返回`adapter_error`。未观察到Provider容量、429、内容过滤或传输错误。
+- **结论与边界**　修复证明真实截断现在可被正确分类并进入安全恢复路由，但五次没有形成业务完成证据，不能宣称连续压缩长任务稳定。`recovery_required`和`adapter_error`分别保留为恢复闭环与适配器运行结果，不能归入Provider容量失败，也不能直接等同于OI总体能力分数。下一步应在相同Rubric下补齐恢复后的分段续作或顾问重规划，并继续保存每一代原始证据。

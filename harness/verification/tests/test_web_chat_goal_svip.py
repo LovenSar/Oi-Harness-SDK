@@ -2774,6 +2774,28 @@ class GoalWebContractTests(unittest.TestCase):
                     self.assertEqual(event["error"], kind.value)
                     self.assertNotIn("raw model text", json.dumps(event))
 
+    def test_goal_incomplete_status_without_error_kind_uses_safe_route(self):
+        session = _GoalRoutingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal-incomplete-status", prompt="prompt")
+        bridge._last_run_id = "run-incomplete-status"
+        decision = bridge.handle_result(RunResult(
+            status=RunStatus.INCOMPLETE, messages=[], turns=1,
+            tool_calls=(), tool_results=(), error="length", error_kind="",
+        ))
+
+        self.assertTrue(decision.stop)
+        self.assertEqual(decision.status, "paused")
+        self.assertEqual(decision.phase, "incomplete")
+        self.assertEqual(decision.next_action, "review_or_retry")
+        self.assertEqual(decision.reason, "INCOMPLETE_REASONING")
+        self.assertFalse(decision.failure)
+        event = session.hub.events[-1]
+        self.assertEqual(event["status"], RunStatus.INCOMPLETE.value)
+        self.assertEqual(event["error_kind"], "INCOMPLETE_REASONING")
+        self.assertEqual(event["classification"], "INCOMPLETE_REASONING")
+        self.assertEqual(event["route_action"], "review_or_retry")
+
     def test_goal_safe_error_routes_precede_completed_status(self):
         routes = (
             (ModelResponseErrorKind.MODEL_REFUSAL, "safety", "report_refusal"),
