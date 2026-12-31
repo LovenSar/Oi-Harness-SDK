@@ -5577,6 +5577,41 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_replan_uses_host_binding_when_adapter_omits_echo(self):
+        class _NoBindingEchoAdvisor(_ReplanAdvisorFakeModel):
+            def complete_with_context(self, messages, request_context):
+                response = super().complete_with_context(
+                    messages, request_context)
+                payload = json.loads(response.text)
+                payload.pop("goal_id")
+                payload.pop("generation")
+                return ModelResponse(
+                    text=json.dumps(payload, ensure_ascii=False),
+                    input_tokens=response.input_tokens,
+                    output_tokens=response.output_tokens,
+                    finish_reason=response.finish_reason,
+                )
+
+        with TemporaryDirectory() as tmp:
+            session, parent_bundle, _previous = self._bound_failed_goal_session(
+                tmp, _NoBindingEchoAdvisor())
+            try:
+                result = session.goal_action({"action": "replan"})
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["plan"]["classification"], "accepted")
+                self.assertEqual(result["proposal"]["goal_id"], "goal-web")
+                self.assertEqual(result["proposal"]["generation"], 2)
+                stored = session._goal_proposal["bundles"][0]
+                self.assertEqual(
+                    stored["intent_slice"]["parent_goal_id"], "goal-web")
+                self.assertEqual(stored["intent_slice"]["generation"], 2)
+                self.assertEqual(
+                    stored["intent_slice"]["parent_intent_hash"],
+                    parent_bundle.intent_hash,
+                )
+            finally:
+                session.close()
+
     def test_goal_plan_rejects_verifier_evidence_without_host_verifier(self):
         with TemporaryDirectory() as tmp:
             adapter = _AdvisorFakeModel(

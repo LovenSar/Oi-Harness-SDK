@@ -64,6 +64,32 @@ def test_advisor_plan_builds_immutable_contract_bundle_from_json():
     assert bundle.engineer_envelope.envelope_hash
 
 
+@pytest.mark.parametrize("omitted", [
+    ("goal_id",),
+    ("generation",),
+    ("goal_id", "generation"),
+])
+def test_advisor_plan_uses_host_binding_when_echo_fields_are_omitted(omitted):
+    plan = _plan(_step())
+    for field in omitted:
+        plan.pop(field)
+
+    bundle = _planner().parse(plan)[0]
+
+    assert bundle.intent_slice.parent_goal_id == "goal-1"
+    assert bundle.intent_slice.generation == 2
+
+
+def test_advisor_plan_still_rejects_unknown_top_level_fields():
+    plan = _plan(_step())
+    plan["unexpected"] = True
+
+    with pytest.raises(AdvisorPlanError, match="advisor plan fields") as error:
+        _planner().parse(plan)
+
+    assert error.value.category == "schema"
+
+
 def test_advisor_plan_binds_explicit_engineer_prompt_profile_to_each_envelope():
     profile = PromptProfile(
         prompt_id="engineer.authorization_first",
@@ -146,7 +172,7 @@ def test_advisor_plan_error_categories_separate_format_schema_authority_binding(
     with pytest.raises(AdvisorPlanError) as invalid_json:
         _planner().parse('{"schema_version": 1')
     missing_field = _plan(_step())
-    missing_field.pop("goal_id")
+    missing_field.pop("steps")
     with pytest.raises(AdvisorPlanError) as schema:
         _planner().parse(missing_field)
     with pytest.raises(AdvisorPlanError) as authority:
@@ -258,6 +284,26 @@ def test_replan_increments_generation_binds_previous_intent_and_keeps_evidence()
     assert bundle.intent_slice.evidence_refs == (
         "tool_output_sha256:call-1", "verifier:read-failed")
     assert bundle.engineer_envelope.path_allowlist == previous.engineer_envelope.path_allowlist
+
+
+def test_replan_uses_host_generation_when_model_omits_binding_echo():
+    previous = _planner().parse(_plan(_step()))[0]
+    replanner = AdvisorIntentPlanner.for_replan(
+        previous, ("tool_output_sha256:call-1",))
+    step = _step(
+        task_id="goal-1:step-2", step_id="step-2",
+        objective="在原授权范围内核对失败原因",
+        acceptance="保留失败证据并完成核对",
+    )
+    plan = _plan(step)
+    plan.pop("goal_id")
+    plan.pop("generation")
+
+    bundle = replanner.parse(plan)[0]
+
+    assert bundle.intent_slice.parent_goal_id == "goal-1"
+    assert bundle.intent_slice.generation == 3
+    assert bundle.intent_slice.parent_intent_hash == previous.intent_hash
     assert bundle.engineer_envelope.tool_allowlist == previous.engineer_envelope.tool_allowlist
 
 

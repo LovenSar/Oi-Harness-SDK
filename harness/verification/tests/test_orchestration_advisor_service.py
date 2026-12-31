@@ -380,7 +380,7 @@ def test_advisor_service_distinguishes_invalid_json_from_schema_error():
         text='{"schema_version": 1', finish_reason="stop"))
     missing_field = _FakeAdapter(ModelResponse(
         text=json.dumps({key: value for key, value in _plan().items()
-                         if key != "goal_id"}), finish_reason="stop"))
+                         if key != "steps"}), finish_reason="stop"))
 
     json_result = _run(_service(invalid_json))
     schema_result = _run(_service(missing_field))
@@ -390,6 +390,20 @@ def test_advisor_service_distinguishes_invalid_json_from_schema_error():
     assert schema_result.classification == "FORMAT_ERROR"
     assert schema_result.reason == "advisor_plan_schema_invalid"
     assert json_result.bundles == schema_result.bundles == ()
+
+
+def test_advisor_service_binds_plan_when_model_omits_host_binding_echo():
+    payload = _plan()
+    payload.pop("goal_id")
+    payload.pop("generation")
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(payload), finish_reason="stop"))
+
+    result = _run(_service(adapter))
+
+    assert result.accepted is True
+    assert result.bundles[0].intent_slice.parent_goal_id == "goal-1"
+    assert result.bundles[0].intent_slice.generation == 2
 
 
 @pytest.mark.parametrize(("field", "value"), [

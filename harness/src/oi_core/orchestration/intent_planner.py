@@ -32,7 +32,9 @@ class AdvisorPlanError(ValueError):
         self.category = category if category in self._CATEGORIES else "schema"
 
 
-_PLAN_FIELDS = frozenset({"schema_version", "goal_id", "generation", "steps"})
+_PLAN_REQUIRED_FIELDS = frozenset({"schema_version", "steps"})
+_PLAN_OPTIONAL_BINDING_FIELDS = frozenset({"goal_id", "generation"})
+_PLAN_FIELDS = _PLAN_REQUIRED_FIELDS | _PLAN_OPTIONAL_BINDING_FIELDS
 _STEP_FIELDS = frozenset({
     "task_id", "step_id", "objective", "authorization_scope", "prohibitions",
     "acceptance", "tool_allowlist", "path_allowlist", "acceptance_rubric",
@@ -292,19 +294,29 @@ class AdvisorIntentPlanner:
 
     def parse(self, value: str | Mapping[str, Any]) -> tuple[GoalContractBundle, ...]:
         """Validate one complete plan. Any invalid step rejects the whole plan."""
-        plan = _exact_object("advisor plan", _decode_plan(value), _PLAN_FIELDS)
+        plan = _decode_plan(value)
+        if (not _PLAN_REQUIRED_FIELDS.issubset(plan)
+                or not set(plan).issubset(_PLAN_FIELDS)):
+            raise AdvisorPlanError(
+                "advisor plan fields do not match the advisor contract",
+                category="schema")
         if plan["schema_version"] != 1:
             raise AdvisorPlanError(
                 "unsupported advisor plan schema version", category="schema")
-        if (not isinstance(plan["goal_id"], str)
+        has_goal_id = "goal_id" in plan
+        has_generation = "generation" in plan
+        if ((has_goal_id and (
+                not isinstance(plan["goal_id"], str)
                 or not plan["goal_id"].strip()
-                or len(plan["goal_id"]) > 4096
-                or type(plan["generation"]) is not int
-                or plan["generation"] < 0):
+                or len(plan["goal_id"]) > 4096))
+                or (has_generation and (
+                    type(plan["generation"]) is not int
+                    or plan["generation"] < 0))):
             raise AdvisorPlanError(
                 "advisor plan binding fields have invalid types or values",
                 category="schema")
-        if plan["goal_id"] != self.goal_id or plan["generation"] != self.generation:
+        if ((has_goal_id and plan["goal_id"] != self.goal_id)
+                or (has_generation and plan["generation"] != self.generation)):
             raise AdvisorPlanError(
                 "advisor plan Goal binding does not match the host",
                 category="binding")
