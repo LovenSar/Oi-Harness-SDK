@@ -5302,3 +5302,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **原始证据**　`_temp/real-svip-output-limit-metrics-20261231-110219.json`。
 - **结果**　5/5请求成功，5/5响应均记录`requested_output_tokens=512`、`effective_output_tokens=256`、`output_limit_clamped=true`。输入Token均35，输出Token为13、9、12、9、9，耗时2.667至4.066秒。`finish_reason`均为`stop`，`error_kind`为空，未出现Provider容量、内容过滤或传输错误。
 - **结论**　新增诊断字段已经从真实SVIP请求链路稳定产出，能够区分调用方请求预算和能力裁剪后的有效预算。该批次验证的是诊断可观察性，不把短任务成功外推成长程完成率或Provider实际遵守上限的证明。
+
+### 2026-12-31　SVIP恢复后DeepSeek→Astra接管夹具五次复测
+
+- **原始问题**　需要在SVIP恢复后，用同一个授权只读夹具验证顾问到阶段工程师的真实模型切换，并把Provider容量故障与OI控制链结果分开记录。
+- **实验条件**　固定同一`allowed.txt`、`read_file`工具、IntentSlice、EngineerTaskEnvelope、Binary Rubric、ContextHandoff和SVIP环境配置。源模型为`deepseek-v4.1-flash-1214`，契约目标模型为`gpt-6.3-astra`，每次独立工作区，输出上限512，Goal预算10000 Token。
+- **原始证据**　`_temp/real-durable-handoff-env-astra-recovered-20261231/run-1.stdout.log`至`run-5.stdout.log`，以及5个工作区下的`journal/events.jsonl`、`goal-state.json`和`runtime.db`。5次均真实完成HTTP模型请求并写入Journal，未出现Provider容量、内容过滤或传输错误。
+- **结果**　5/5保存了`source_model_id=deepseek-v4.1-flash-1214`、`target_model_id=gpt-6.3-astra`和`handoff_confirmed=true`。但5/5最终因OI的`model_tokens`预算耗尽而结束，状态为`budget_exhausted`，不能计为任务完成。Journal中的实际`model_completed.metrics.model`仍是`deepseek-v4.1-flash-1214`，没有观察到请求真正发送到Astra。该批次中预算耗尽不是Provider容量失败，也不应作为OI能力或Astra能力结论。
+- **新增认识与决策**　当前ContextHandoff已经持久化源/目标模型和接管确认，但真实运行链仍缺少可验证的目标适配器切换。后续必须先让目标模型在运行时实际接管，并在Journal记录目标模型请求，再重新做同口径5次验证。未观察到目标请求前，不把契约字段当作机制证据，也不把`replay_prefix`或缓存Token字段写成跨模型KV缓存迁移。
+- **适用边界**　本批次只证明SVIP恢复后夹具可重复运行、预算耗尽和Provider故障可以区分，以及接管契约字段可落盘。它不证明Astra已接入、不证明跨模型上下文缓存复用，也不证明长程任务完成率。
