@@ -5602,3 +5602,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **失败样本与统计**　第1次原始JSON漏掉必需的`goal_id`字段，被契约按`ADVISOR_PLAN_INVALID`拒绝，没有生成Bundle。5次输入Token均为1198，输出Token为780、1012、686、666、814，均值791.6；墙钟为11.091、8.364、5.950、6.664、5.604秒，均值7.535秒。未出现Provider容量、`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`或`INCOMPLETE_REASONING`。
 - **原始证据**　`_temp/real-svip-safe-replan-5x-20261231-195149/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`。首次汇总打印因临时脚本把空`error`当作对象而退出，每次循环已先落盘的5份运行摘要与原始响应完整保留，人工复算确认5/5均有终态；该异常属于临时报告脚本，不是Provider或OI终态。
 - **结论与边界**　服务层接入已经能在真实SVIP上产生受父链、权限和证据约束的下一代提案，但4/5还不是稳定通过。当前唯一失败是模型漏字段的格式错误，不能用自动补字段掩盖，也不能归因于Provider容量。本次没有把`replan`接入Web API/SSE或自动恢复循环，没有执行第三代工程师任务，也未验证跨模型交接与Provider缓存迁移。下一步应先针对必需字段与格式分类做单因素消融，再决定是否调整Prompt或结构化输出。
+
+### 2026-12-31　顶层必需字段提示扩展消融与撤回
+
+- **原始问题**　安全重规划基线真实SVIP为4/5，唯一失败是模型JSON漏掉顶层`goal_id`。尝试确认仅在默认系统提示中明确四个顶层字段是否值得。
+- **单因素条件**　只改`_DEFAULT_SYSTEM_PROMPT`，增加“顶层对象必须且只能包含`schema_version`、`goal_id`、`generation`、`steps`，缺一不可”。其余任务、模型`deepseek-v4.1-flash-1214`、顾问与工程师Profile、证据输入、8192最大输出、1次/30000 Token预算和5次抽样方式保持不变。
+- **真实结果**　改后仍为4/5`accepted`。第1次返回空文本但有265输出Token，分类为`INCOMPLETE_REASONING`；另外4次合法，仍满足第3代、父Intent哈希、工具/路径上限和证据追加。每次输入Token由1198升到1222，平均输出Token由791.6升到942.4，平均墙钟由7.535秒升到7.666秒。未观察到模型拒答、Provider过滤、传输错误或Provider容量失败。
+- **消融结论与决策**　新增提示没有提高5次成功率，还增加每次24输入Token并出现不同失败形态，证据不足以保留。按“效果相当选更简单、收益不足则撤回”的原则，撤回提示扩写，生产响应解析和分类不变；保留失败样本，不把一次空文本改写成成功。
+- **原始证据**　`_temp/real-svip-safe-replan-5x-20261231-195521/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`；基线证据仍为`_temp/real-svip-safe-replan-5x-20261231-195149/`。
+- **下一步边界**　后续若要处理漏字段，应单独比较结构化输出能力、有限格式修复或显式格式分类，不得用服务端静默补字段掩盖模型错误，也不得把一次5样本波动写成稳定收益。
