@@ -446,11 +446,13 @@ class _CompactingDurableAdapter:
         self.runtime = None
         self.engineer_context = None
         self.handle_result_calls = 0
+        self.build_count = 0
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
                       engineer_context=None, resume_plan=None,
                       request_budget=None,
                       handoff_confirmation_required=False):
+        self.build_count += 1
         self.engineer_context = engineer_context
         self.runtime = _CompactingRuntime(self.payload)
         return self.runtime
@@ -1000,6 +1002,57 @@ def test_durable_runtime_events_create_and_persist_context_handoff(
     assert task["status"] == "running"
     assert adapter.engineer_context is not None
     assert adapter.handle_result_calls == 0
+
+
+def test_durable_repeated_context_digest_preserves_block_reason(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    repeated_digest = "c" * 64
+    repeated_payload = {
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": repeated_digest,
+    }
+    adapter = _CompactingDurableAdapter(repeated_payload)
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=4, contract_bundle=_handoff_bundle(),
+        ),
+        adapter,
+    )
+
+    first = _runner(controller, runtime_store).run(resume=False)
+    assert first["status"] == "paused"
+    assert first["reason"] == "context handoff requires takeover"
+    handoff = controller.spec.contract_bundle.context_handoff
+    controller.confirm_handoff(confirmation=HandoffConfirmation.for_contract(
+        handoff, controller.spec.contract_bundle.intent_slice,
+        controller.spec.contract_bundle.engineer_envelope,
+    ))
+
+    repeated = _runner(controller, runtime_store).run(resume=True)
+    state = controller.load_state()
+    assert repeated["status"] == "paused"
+    assert repeated["phase"] == "context_handoff"
+    assert repeated["reason"] == "context_handoff_repeated_digest"
+    assert state.reason == "context_handoff_repeated_digest"
+    assert adapter.build_count == 2
+    assert adapter.handle_result_calls == 0
+
+    fresh_digest = "d" * 64
+    adapter.payload = {
+        **repeated_payload,
+        "summary_sha256": fresh_digest,
+    }
+    fresh = _runner(controller, runtime_store).run(resume=True)
+    assert fresh["status"] == "paused"
+    assert fresh["reason"] == "context handoff requires takeover"
+    assert (
+        controller.spec.contract_bundle.context_handoff.context_digest_sha256
+        == fresh_digest
+    )
+    assert adapter.build_count == 3
 
 
 def test_durable_response_confirmation_is_committed_with_receipt_digest(

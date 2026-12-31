@@ -323,6 +323,9 @@ class _GoalTaskBridge(TaskAdapter):
             self._restore_request_budget(resume_plan)
             if self.runner.request_budget is not None:
                 request_budget = self.runner.request_budget
+        self.controller._handoff_failed = False
+        self.controller._handoff_triggered = False
+        self.controller._handoff_repeat_blocked = False
         kwargs = {"cancel_event": cancel_event}
         if self.controller.contract_bundle is not None:
             # Contract-bound runs receive only the engineer projection.  The
@@ -451,9 +454,14 @@ class _GoalTaskBridge(TaskAdapter):
                 reason=self.controller._require_state().reason,
             ))
         if self.controller._handoff_triggered:
+            reason = (
+                self.controller._require_state().reason
+                if self.controller._handoff_repeat_blocked
+                else "context handoff requires takeover"
+            )
             return self._turn_for_decision(GoalDecision(
                 stop=True, status="paused", phase="context_handoff",
-                next_action="takeover", reason="context handoff requires takeover",
+                next_action="takeover", reason=reason,
             ))
         bundle = self.controller.contract_bundle
         pending_confirmation = (

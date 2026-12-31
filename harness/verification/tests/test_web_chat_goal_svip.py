@@ -760,6 +760,49 @@ class SvitConfigTests(unittest.TestCase):
                 release_second.set()
                 session.close()
 
+    def test_repeated_context_handoff_does_not_start_automatic_continuation(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", defer_catalog=True)
+            finished = threading.Event()
+            calls = 0
+
+            def run_durable(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                finished.set()
+                return {
+                    "status": "paused", "phase": "context_handoff",
+                    "next_action": "takeover",
+                    "reason": "context_handoff_repeated_digest",
+                }
+
+            try:
+                with patch(
+                        "harness.tools.web_chat.server.GoalController.run_durable",
+                        side_effect=run_durable), \
+                        patch.object(
+                            session, "_resume_context_handoff",
+                        ) as resume:
+                    result = session.goal_action({
+                        "action": "start", "objective": "objective",
+                        "acceptance": "acceptance",
+                    })
+                    self.assertTrue(result["ok"])
+                    self.assertTrue(finished.wait(timeout=2))
+                    _wait_idle(session)
+                self.assertEqual(calls, 1)
+                resume.assert_not_called()
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "paused")
+                self.assertEqual(
+                    goal["reason"], "context_handoff_repeated_digest")
+                self.assertFalse(session.busy)
+                self.assertFalse(session._handoff_transitioning)
+            finally:
+                session.close()
+
     def test_goal_controller_and_session_share_cancel_event_per_beat(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(
