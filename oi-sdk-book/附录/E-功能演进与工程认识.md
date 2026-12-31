@@ -5512,5 +5512,6 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 
 - **原始问题**　`commit_task_turn_with_goal_snapshot`原先只按`task_id + generation`做条件写入。两个同代次调用者提交不同Goal revision时，低revision可能在后续写入中覆盖高revision快照，并同步推进任务状态。
 - **最小改动**　复用现有SQLite事务和同revision更新语义，在任务状态更新前读取当前快照。只有同代次且新revision低于已落盘revision时返回`False`，不改变任务状态、checkpoint或快照；同revision仍保持原有修复能力。
-- **离线消融证据**　新增高revision先提交、低revision后提交的顺序回归。低revision提交被拒绝，任务保持`running/high`，快照保持revision 2。`test_goal_durable.py`全文件121项通过。
-- **适用边界**　本修复覆盖同一SQLite账本中的条件写入顺序，不宣称跨文件事务或Provider缓存迁移安全。跨进程仍依赖SQLite的`BEGIN IMMEDIATE`串行化，真实多进程压力尚未在本条目中验证。
+- **离线消融证据**　新增高revision先提交、低revision后提交的顺序回归。低revision提交被拒绝，任务保持`running/high`，快照保持revision 2。`test_goal_durable.py`全文件122项通过。
+- **真实多进程复核**　两个独立`spawn`进程通过不同SQLite连接顺序提交revision 2和revision 1。前者返回成功，后者返回`False`，最终任务仍为`running/high`且快照保持revision 2。
+- **适用边界**　本修复覆盖同一SQLite账本中的条件写入顺序，不宣称跨文件事务或Provider缓存迁移安全。跨进程仍依赖SQLite的`BEGIN IMMEDIATE`串行化；本次只验证顺序提交，尚未覆盖高并发压力和进程崩溃交错。

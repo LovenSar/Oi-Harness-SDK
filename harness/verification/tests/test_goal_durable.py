@@ -43,6 +43,25 @@ def _probe_goal_lease(db_path: str, lease_key: str, output_queue) -> None:
         store.close()
 
 
+def _commit_goal_snapshot_process(db_path: str, revision: int, status: str,
+                                  checkpoint_ref: str, output_queue) -> None:
+    """Commit one Goal snapshot from an independent SQLite process."""
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        state = {
+            "revision": revision,
+            "status": status,
+            "checkpoint_ref": checkpoint_ref,
+        }
+        output_queue.put({
+            "revision": revision,
+            "ok": store.commit_task_turn_with_goal_snapshot(
+                "task-1", 1, status, checkpoint_ref, state),
+        })
+    finally:
+        store.close()
+
+
 def _hold_goal_lease(db_path: str, lease_key: str,
                      ready_queue, release_queue) -> None:
     """Keep the Goal lease while another process attempts a full resume."""
@@ -2606,6 +2625,49 @@ def test_goal_snapshot_rejects_lower_revision_without_advancing_task(
     assert snapshot is not None
     assert snapshot["revision"] == 2
     assert snapshot["state"] == high
+
+
+def test_goal_snapshot_revision_guard_holds_across_spawned_processes(
+        tmp_path: Path):
+    """Independent SQLite connections preserve the higher same-generation revision."""
+    db_path = tmp_path / "runtime.sqlite3"
+    owner = SQLiteRuntimeStore(db_path)
+    owner.create_session("session-1", {})
+    owner.create_task("session-1", "task-1", "request-1", {}, status="queued")
+    owner.close()
+
+    context = multiprocessing.get_context("spawn")
+    output_queue = context.Queue()
+    high = context.Process(
+        target=_commit_goal_snapshot_process,
+        args=(str(db_path), 2, "running", "high", output_queue),
+    )
+    high.start()
+    high.join(20)
+    assert high.exitcode == 0
+    assert output_queue.get(timeout=5) == {"revision": 2, "ok": True}
+
+    low = context.Process(
+        target=_commit_goal_snapshot_process,
+        args=(str(db_path), 1, "completed", "low", output_queue),
+    )
+    low.start()
+    low.join(20)
+    assert low.exitcode == 0
+    assert output_queue.get(timeout=5) == {"revision": 1, "ok": False}
+
+    restored = SQLiteRuntimeStore(db_path)
+    try:
+        task = restored.get_task("task-1")
+        snapshot = restored.get_goal_snapshot("task-1")
+    finally:
+        restored.close()
+    assert task is not None
+    assert task["status"] == "running"
+    assert task["checkpoint_ref"] == "high"
+    assert snapshot is not None
+    assert snapshot["revision"] == 2
+    assert snapshot["state"]["checkpoint_ref"] == "high"
 
 
 def test_hard_process_exit_before_task_commit_uses_one_safe_retry(

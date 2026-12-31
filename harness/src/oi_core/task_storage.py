@@ -162,9 +162,9 @@ class TaskStorageMixin:
             raise RuntimeStoreError("goal state snapshot must be an object")
         state_json = encode_json(dict(goal_state))
         state_sha256 = hashlib.sha256(state_json.encode("utf-8")).hexdigest()
-        snapshot_revision = int(goal_state.get("revision", 0))
         now = time.time()
         with self._transaction() as db:
+            snapshot_revision = int(goal_state.get("revision", 0))
             current_snapshot = db.execute(
                 "SELECT generation,revision FROM goal_snapshots WHERE task_id=?",
                 (task_id,),
