@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "plan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|stop", ...}
+  POST /api/goal      {"action": "plan|replan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -350,6 +350,10 @@ def _safe_goal_failure_classification(value: Any) -> str:
     classification = value.strip()
     return (classification
             if classification in _SAFE_GOAL_FAILURE_CLASSIFICATIONS else "")
+
+
+class _GoalAdvisorBudgetError(ValueError):
+    """A well-formed advisor budget that the host cannot enforce."""
 
 
 class EventHub:
@@ -737,6 +741,7 @@ class ChatSession:
         self.store = (SQLiteRuntimeStore(self.journal_dir / "runtime.db")
                       if use_journal else None)
         self._proposal_persistence_broken = False
+        self._goal_replan_active = False
         self._goal_proposal: dict[str, Any] | None = self._load_goal_proposal()
         if self.goal_contract_bundle is None and self._goal_proposal is not None:
             if self._goal_proposal.get("status") == "approved":
@@ -1070,13 +1075,15 @@ class ChatSession:
             budget = proposal["advisor_budget"]
             if not isinstance(budget, Mapping):
                 return None
-            if set(budget) != {
-                    "max_tokens", "max_attempts", "attempts_used",
-                    "tokens_used", "enforced"}:
+            required_budget = {"attempts_used", "tokens_used", "enforced"}
+            limit_budget = {"max_tokens", "max_attempts"}
+            if (not required_budget.issubset(budget)
+                    or not set(budget).issubset(required_budget | limit_budget)
+                    or not (set(budget) & limit_budget)):
                 return None
             if (any(type(budget.get(key)) is not int or budget[key] < 0
-                    for key in ("max_tokens", "max_attempts", "attempts_used",
-                                "tokens_used"))
+                    for key in ("attempts_used", "tokens_used")
+                    + tuple(set(budget) & limit_budget))
                     or type(budget.get("enforced")) is not bool):
                 return None
         try:
@@ -2144,6 +2151,61 @@ class ChatSession:
             raise ValueError(f"{field} must contain unique sorted strings")
         return items
 
+    @staticmethod
+    def _goal_plan_budget(payload: Mapping[str, Any]) -> tuple[
+            dict[str, int] | None, RequestAttemptBudget | None, int | None]:
+        """Parse one bounded advisor budget shared by plan and replan."""
+        raw_advisor_budget = payload.get("advisor_budget")
+        advisor_budget: dict[str, int] | None = None
+        if raw_advisor_budget is not None:
+            if not isinstance(raw_advisor_budget, Mapping):
+                raise ValueError("advisor_budget must be an object")
+            unknown_budget_fields = set(raw_advisor_budget) - {
+                "max_tokens", "max_attempts"}
+            if unknown_budget_fields:
+                raise ValueError("advisor_budget contains unsupported fields")
+            advisor_budget = {}
+            for key in ("max_tokens", "max_attempts"):
+                value = raw_advisor_budget.get(key)
+                if value is None:
+                    continue
+                if type(value) is not int or value < 0:
+                    raise ValueError(
+                        f"advisor_budget.{key} must be a non-negative integer")
+                advisor_budget[key] = value
+            if not advisor_budget:
+                raise ValueError(
+                    "advisor_budget must include max_tokens or max_attempts")
+        request_budget = (
+            RequestAttemptBudget(**advisor_budget)
+            if advisor_budget is not None else None)
+        requested_max_output_tokens = (
+            payload.get("max_output_tokens")
+            if type(payload.get("max_output_tokens")) is int
+            else None
+        )
+        if (advisor_budget is not None
+                and "max_tokens" in advisor_budget
+                and requested_max_output_tokens is None):
+            raise _GoalAdvisorBudgetError(
+                "advisor_budget.max_tokens requires max_output_tokens")
+        return advisor_budget, request_budget, requested_max_output_tokens
+
+    @staticmethod
+    def _goal_advisor_budget_projection(
+            advisor_budget: Mapping[str, Any] | None,
+            request_budget: RequestAttemptBudget | None,
+    ) -> dict[str, Any] | None:
+        """Return the safe budget projection without adapter-side counters."""
+        if advisor_budget is None or request_budget is None:
+            return None
+        return {
+            **advisor_budget,
+            "attempts_used": request_budget.attempts_used,
+            "tokens_used": request_budget.tokens_used,
+            "enforced": True,
+        }
+
     def _goal_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Propose an advisor plan without starting an engineer runtime."""
         if self._proposal_persistence_broken:
@@ -2204,41 +2266,8 @@ class ChatSession:
                 engineer_prompt_profile=engineer_profile,
                 prompt_profile_resolver=self.prompt_profile_resolver,
             )
-            raw_advisor_budget = payload.get("advisor_budget")
-            advisor_budget: dict[str, int] | None = None
-            if raw_advisor_budget is not None:
-                if not isinstance(raw_advisor_budget, Mapping):
-                    raise ValueError("advisor_budget must be an object")
-                unknown_budget_fields = set(raw_advisor_budget) - {
-                    "max_tokens", "max_attempts"}
-                if unknown_budget_fields:
-                    raise ValueError("advisor_budget contains unsupported fields")
-                advisor_budget = {}
-                for key in ("max_tokens", "max_attempts"):
-                    value = raw_advisor_budget.get(key)
-                    if value is None:
-                        continue
-                    if type(value) is not int or value < 0:
-                        raise ValueError(
-                            f"advisor_budget.{key} must be a non-negative integer")
-                    advisor_budget[key] = value
-                if not advisor_budget:
-                    raise ValueError(
-                        "advisor_budget must include max_tokens or max_attempts")
-            request_budget = (
-                RequestAttemptBudget(**advisor_budget)
-                if advisor_budget is not None else None)
-            requested_max_output_tokens = (
-                payload.get("max_output_tokens")
-                if type(payload.get("max_output_tokens")) is int
-                else None
-            )
-            if (advisor_budget is not None
-                    and "max_tokens" in advisor_budget
-                    and requested_max_output_tokens is None):
-                return self._goal_error(
-                    "advisor_budget.max_tokens requires max_output_tokens",
-                    "invalid_advisor_budget")
+            advisor_budget, request_budget, requested_max_output_tokens = (
+                self._goal_plan_budget(payload))
             result = service.plan(
                 goal_id=goal_id, parent_intent_hash=parent_hash,
                 generation=generation, authorized_tools=tools,
@@ -2249,6 +2278,8 @@ class ChatSession:
                 max_output_tokens=requested_max_output_tokens,
                 request_budget=request_budget,
             )
+        except _GoalAdvisorBudgetError as exc:
+            return self._goal_error(str(exc), "invalid_advisor_budget")
         except (TypeError, ValueError) as exc:
             return self._goal_error(str(exc), "invalid_plan_request")
         plan_retry: dict[str, Any] | None = None
@@ -2356,53 +2387,15 @@ class ChatSession:
                 return self._goal_error(
                     "durable journal is required for a plan proposal",
                     "proposal_unavailable")
-            if not result.bundles:
-                return self._goal_error("advisor returned no engineer bundle",
-                                        "invalid_plan_result")
-            require_advisor_handoff = (
-                isinstance(self.adapter, OpenAIChatAdapter)
-                and isinstance(engineer_profile, PromptProfile)
+            planned_bundles, error = self._goal_enrich_bundles(
+                result, goal_id=goal_id, objective=objective,
+                engineer_profile=engineer_profile,
             )
-            planned_bundles = []
-            for bundle in result.bundles:
-                enriched = bundle
-                bridge = WebGoalTaskAdapter(
-                    self, goal_id=goal_id, prompt=objective,
-                    contract_bundle=bundle,
-                )
-                try:
-                    handoff = bridge.build_advisor_handoff(
-                        response_sha256=result.response_sha256,
-                        input_tokens=result.input_tokens,
-                        context_window_tokens=self.context_window,
-                    )
-                except Exception:
-                    handoff = None
-                if require_advisor_handoff and not isinstance(
-                        handoff, ContextHandoff):
-                    return self._goal_error(
-                        "advisor engineer handoff unavailable",
-                        "handoff_unavailable")
-                if isinstance(handoff, ContextHandoff):
-                    try:
-                        enriched = GoalContractBundle(
-                            bundle.intent_slice, bundle.engineer_envelope, handoff)
-                    except Exception:
-                        if require_advisor_handoff:
-                            return self._goal_error(
-                                "advisor engineer handoff unavailable",
-                                "handoff_unavailable")
-                        enriched = bundle
-                    if (require_advisor_handoff
-                            and not isinstance(enriched.context_handoff,
-                                               ContextHandoff)):
-                        return self._goal_error(
-                            "advisor engineer handoff unavailable",
-                            "handoff_unavailable")
-                planned_bundles.append(enriched)
+            if error is not None:
+                return error
             selected = planned_bundles[0]
-            bundle_set = GoalContractBundleSet(tuple(planned_bundles))
-            self._goal_proposal = {
+            bundle_set = GoalContractBundleSet(planned_bundles)
+            proposal = {
                 "proposal_id": uuid4().hex,
                 "session_id": self.session_id,
                 "goal_id": goal_id,
@@ -2416,41 +2409,20 @@ class ChatSession:
                 "bundles": [bundle.to_dict() for bundle in planned_bundles],
                 "bundle_set_hash": bundle_set.bundle_set_hash,
             }
-            if advisor_budget is not None and request_budget is not None:
-                self._goal_proposal["advisor_budget"] = {
-                    **advisor_budget,
-                    "attempts_used": request_budget.attempts_used,
-                    "tokens_used": request_budget.tokens_used,
-                    "enforced": True,
-                }
-            with self.lock:
-                persisted = self._persist_goal_locked()
-            stored = self._load_goal_proposal() if persisted else None
-            if (stored is None
-                    or stored.get("proposal_id") != self._goal_proposal["proposal_id"]
-                    or stored.get("status") != "pending"):
-                self._goal_proposal = None
-                self._proposal_persistence_broken = True
-                return self._goal_error(
-                    "proposal persistence could not be verified",
-                    "proposal_unavailable")
-            try:
-                self._proposal_bundle(stored, str(stored["task_id"]))
-                self._proposal_bundle_set(stored)
-            except (KeyError, TypeError, ValueError):
-                self._goal_proposal = None
-                self._proposal_persistence_broken = True
-                return self._goal_error(
-                    "proposal bundle persistence could not be verified",
-                    "proposal_unavailable")
+            budget_projection = self._goal_advisor_budget_projection(
+                advisor_budget, request_budget)
+            if budget_projection is not None:
+                proposal["advisor_budget"] = budget_projection
+            stored, error = self._goal_commit_pending_proposal(
+                proposal, restore=None)
+            if error is not None:
+                return error
+            self._goal_proposal = stored
         safe = result.to_dict()
-        if advisor_budget is not None:
-            safe["advisor_budget"] = {
-                **advisor_budget,
-                "attempts_used": request_budget.attempts_used,
-                "tokens_used": request_budget.tokens_used,
-                "enforced": True,
-            }
+        budget_projection = self._goal_advisor_budget_projection(
+            advisor_budget, request_budget)
+        if budget_projection is not None:
+            safe["advisor_budget"] = budget_projection
         if plan_retry is not None:
             safe["retry"] = plan_retry
         if result.accepted and self._goal_proposal is not None:
@@ -2490,13 +2462,8 @@ class ChatSession:
                 if isinstance(bundle.context_handoff, ContextHandoff)
             }),
         }
-        if advisor_budget is not None and request_budget is not None:
-            event_fields["advisor_budget"] = {
-                **advisor_budget,
-                "attempts_used": request_budget.attempts_used,
-                "tokens_used": request_budget.tokens_used,
-                "enforced": True,
-            }
+        if budget_projection is not None:
+            event_fields["advisor_budget"] = budget_projection
         if plan_retry is not None:
             event_fields["plan_retry"] = plan_retry
         if safe_route is not None:
@@ -2514,6 +2481,361 @@ class ChatSession:
             )
         except Exception as exc:
             # 计划和proposal已经完成验证并落盘。事件只负责观测，不能撤销提案。
+            event_publish_error = str(exc)[:200]
+            response["event_publish_failed"] = True
+            response["event_publish_error"] = event_publish_error
+        return response
+
+    def _goal_enrich_bundles(
+            self, result: Any, *, goal_id: str, objective: str,
+            engineer_profile: PromptProfile | None,
+    ) -> tuple[tuple[GoalContractBundle, ...] | None,
+               dict[str, Any] | None]:
+        """Attach sparse advisor handoffs to accepted advisor bundles."""
+        if not result.bundles:
+            return None, self._goal_error(
+                "advisor returned no engineer bundle", "invalid_plan_result")
+        require_advisor_handoff = (
+            isinstance(self.adapter, OpenAIChatAdapter)
+            and isinstance(engineer_profile, PromptProfile)
+        )
+        planned_bundles: list[GoalContractBundle] = []
+        for bundle in result.bundles:
+            enriched = bundle
+            bridge = WebGoalTaskAdapter(
+                self, goal_id=goal_id, prompt=objective,
+                contract_bundle=bundle,
+            )
+            try:
+                handoff = bridge.build_advisor_handoff(
+                    response_sha256=result.response_sha256,
+                    input_tokens=result.input_tokens,
+                    context_window_tokens=self.context_window,
+                )
+            except Exception:
+                handoff = None
+            if require_advisor_handoff and not isinstance(
+                    handoff, ContextHandoff):
+                return None, self._goal_error(
+                    "advisor engineer handoff unavailable",
+                    "handoff_unavailable")
+            if isinstance(handoff, ContextHandoff):
+                try:
+                    enriched = GoalContractBundle(
+                        bundle.intent_slice, bundle.engineer_envelope, handoff)
+                except Exception:
+                    if require_advisor_handoff:
+                        return None, self._goal_error(
+                            "advisor engineer handoff unavailable",
+                            "handoff_unavailable")
+                    enriched = bundle
+                if (require_advisor_handoff
+                        and not isinstance(enriched.context_handoff,
+                                           ContextHandoff)):
+                    return None, self._goal_error(
+                        "advisor engineer handoff unavailable",
+                        "handoff_unavailable")
+            planned_bundles.append(enriched)
+        return tuple(planned_bundles), None
+
+    def _goal_commit_pending_proposal(
+            self, proposal: dict[str, Any],
+            restore: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Persist one pending proposal and verify its bundle round-trip."""
+        with self.lock:
+            self._goal_proposal = proposal
+            persisted = self._persist_goal_locked()
+        stored = self._load_goal_proposal() if persisted else None
+        error: dict[str, Any] | None = None
+        if (stored is None
+                or stored.get("proposal_id") != proposal.get("proposal_id")
+                or stored.get("status") != "pending"):
+            error = self._goal_error(
+                "proposal persistence could not be verified",
+                "proposal_unavailable")
+        else:
+            try:
+                self._proposal_bundle(stored, str(stored["task_id"]))
+                self._proposal_bundle_set(stored)
+            except (KeyError, TypeError, ValueError):
+                error = self._goal_error(
+                    "proposal bundle persistence could not be verified",
+                    "proposal_unavailable")
+        if error is None:
+            return stored, None
+        restored_ok = False
+        if restore is not None:
+            with self.lock:
+                self._goal_proposal = restore
+                restored_ok = self._persist_goal_locked()
+        if restore is None or not restored_ok:
+            with self.lock:
+                self._goal_proposal = None
+                self._proposal_persistence_broken = True
+        return None, error
+
+    def _goal_replan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Propose a next-generation plan from server-owned failure state."""
+        with self.lock:
+            if self._goal_replan_active:
+                return self._goal_error(
+                    "a Goal replan is already in progress",
+                    "replan_in_progress")
+            self._goal_replan_active = True
+        try:
+            return self._goal_replan_impl(payload)
+        finally:
+            with self.lock:
+                self._goal_replan_active = False
+
+    def _goal_replan_impl(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Implement one reserved replan request."""
+        if self._proposal_persistence_broken:
+            return self._goal_error("proposal persistence is unavailable",
+                                    "proposal_unavailable")
+        if self.store is None:
+            return self._goal_error(
+                "durable journal is required for a replan proposal",
+                "proposal_unavailable")
+        allowed = {
+            "action", "prompt_profile", "engineer_prompt_profile",
+            "advisor_budget", "max_output_tokens",
+        }
+        if set(payload) - allowed:
+            return self._goal_error(
+                "replan request contains unsupported fields",
+                "invalid_replan_request")
+        with self.lock:
+            busy = bool(self.busy)
+            goal_ref = self._goal if isinstance(self._goal, dict) else None
+            proposal_ref = self._goal_proposal
+            previous = self.goal_contract_bundle
+            goal = dict(goal_ref) if goal_ref is not None else None
+        if busy:
+            return self._goal_error("a run is active", "busy")
+        if goal is None:
+            return self._goal_error("an active Goal is required", "no_goal")
+        if (isinstance(proposal_ref, Mapping)
+                and proposal_ref.get("status") == "pending"):
+            return self._goal_error(
+                "an existing proposal must be approved or resolved first",
+                "proposal_state_invalid")
+        if (not isinstance(previous, GoalContractBundle)
+                or not goal.get("contract_bound")):
+            return self._goal_error("a bound Goal contract is required",
+                                    "goal_contract_required")
+        previous_intent = previous.intent_slice
+        if str(goal.get("goal_id") or "") != previous_intent.parent_goal_id:
+            return self._goal_error("Goal and contract do not match",
+                                    "goal_binding_mismatch")
+        if isinstance(proposal_ref, Mapping):
+            if (proposal_ref.get("status") != "approved"
+                    or proposal_ref.get("goal_id") != goal.get("goal_id")
+                    or proposal_ref.get("intent_hash") != previous.intent_hash
+                    or proposal_ref.get("envelope_hash") != previous.envelope_hash
+                    or proposal_ref.get("handoff_id") != previous.handoff_id):
+                return self._goal_error(
+                    "proposal state is inconsistent with the bound contract",
+                    "proposal_state_invalid")
+        failure_classification = _safe_goal_failure_classification(
+            goal.get("failure_classification"))
+        if not failure_classification:
+            return self._goal_error(
+                "Goal failure_classification is required for replanning",
+                "replan_not_available")
+        profile = self.prompt_profile
+        raw_profile = payload.get("prompt_profile")
+        if raw_profile is not None:
+            try:
+                profile = PromptProfile.from_dict(raw_profile)
+            except Exception as exc:
+                return self._goal_error(f"invalid prompt_profile: {exc}",
+                                        "invalid_prompt_profile")
+        if profile is None:
+            return self._goal_error("advisor prompt_profile is required",
+                                    "prompt_profile_required")
+        engineer_profile = self.engineer_prompt_profile
+        raw_engineer_profile = payload.get("engineer_prompt_profile")
+        if raw_engineer_profile is not None:
+            try:
+                engineer_profile = PromptProfile.from_dict(raw_engineer_profile)
+            except Exception as exc:
+                return self._goal_error(
+                    f"invalid engineer_prompt_profile: {exc}",
+                    "invalid_engineer_prompt_profile")
+        if engineer_profile is None:
+            engineer_profile = previous.engineer_envelope.prompt_profile
+        if (engineer_profile is not None
+                and "goal_engineer" not in engineer_profile.task_types):
+            return self._goal_error(
+                "engineer prompt_profile task_types must include goal_engineer",
+                "invalid_engineer_prompt_profile")
+        try:
+            advisor_budget, request_budget, requested_max_output_tokens = (
+                self._goal_plan_budget(payload))
+        except _GoalAdvisorBudgetError as exc:
+            return self._goal_error(str(exc), "invalid_advisor_budget")
+        except (TypeError, ValueError) as exc:
+            return self._goal_error(str(exc), "invalid_replan_request")
+        failure_evidence = tuple(sorted({
+            item.strip()
+            for item in (goal.get("evidence_refs") or ())
+            if isinstance(item, str) and item.strip() and len(item.strip()) <= 512
+        } | {f"failure_classification:{failure_classification}"}))
+        service = AdvisorPlanService(
+            self.adapter, profile,
+            engineer_prompt_profile=engineer_profile,
+            prompt_profile_resolver=self.prompt_profile_resolver,
+        )
+        with self.lock:
+            if (self.busy or self._goal is not goal_ref
+                    or self._goal != goal
+                    or self._goal_proposal is not proposal_ref):
+                return self._goal_error(
+                    "Goal state changed during replanning",
+                    "replan_state_changed")
+        result = service.replan(
+            previous, failure_evidence,
+            failure_classification=failure_classification,
+            objective=previous_intent.objective,
+            acceptance=previous_intent.acceptance,
+            prohibitions=previous_intent.prohibitions,
+            engineer_prompt_profile=engineer_profile,
+            max_output_tokens=requested_max_output_tokens,
+            request_budget=request_budget,
+        )
+        planned_bundles: tuple[GoalContractBundle, ...] = ()
+        replan_meta = {
+            "failure_classification": failure_classification,
+            "parent_intent_hash": previous.intent_hash,
+            "parent_generation": previous_intent.generation,
+            "generation": previous_intent.generation + 1,
+        }
+        if result.accepted:
+            planned_bundles, error = self._goal_enrich_bundles(
+                result, goal_id=previous_intent.parent_goal_id,
+                objective=previous_intent.objective,
+                engineer_profile=engineer_profile,
+            )
+            if error is not None:
+                return error
+            selected = planned_bundles[0]
+            bundle_set = GoalContractBundleSet(planned_bundles)
+            proposal = {
+                "proposal_id": uuid4().hex,
+                "session_id": self.session_id,
+                "goal_id": previous_intent.parent_goal_id,
+                "generation": previous_intent.generation + 1,
+                "task_id": selected.engineer_envelope.task_id,
+                "intent_hash": selected.intent_hash,
+                "envelope_hash": selected.envelope_hash,
+                "handoff_id": selected.handoff_id,
+                "response_sha256": result.response_sha256,
+                "status": "pending",
+                "bundles": [bundle.to_dict() for bundle in planned_bundles],
+                "bundle_set_hash": bundle_set.bundle_set_hash,
+            }
+            budget_projection = self._goal_advisor_budget_projection(
+                advisor_budget, request_budget)
+            if budget_projection is not None:
+                proposal["advisor_budget"] = budget_projection
+            with self.lock:
+                if (self.busy or self._goal is not goal_ref
+                        or self._goal != goal
+                        or self._goal_proposal is not proposal_ref):
+                    return self._goal_error(
+                        "Goal state changed during replanning",
+                        "replan_state_changed")
+                self._goal_proposal = proposal
+                persisted = self._persist_goal_locked()
+            stored = self._load_goal_proposal() if persisted else None
+            if (stored is None
+                    or stored.get("proposal_id") != proposal["proposal_id"]
+                    or stored.get("status") != "pending"):
+                with self.lock:
+                    self._goal_proposal = proposal_ref
+                    restored_ok = self._persist_goal_locked()
+                if not restored_ok:
+                    with self.lock:
+                        self._goal_proposal = None
+                        self._proposal_persistence_broken = True
+                return self._goal_error(
+                    "replan proposal persistence could not be verified",
+                    "proposal_unavailable")
+            try:
+                self._proposal_bundle(stored, str(stored["task_id"]))
+                self._proposal_bundle_set(stored)
+            except (KeyError, TypeError, ValueError):
+                with self.lock:
+                    self._goal_proposal = proposal_ref
+                    restored_ok = self._persist_goal_locked()
+                if not restored_ok:
+                    with self.lock:
+                        self._goal_proposal = None
+                        self._proposal_persistence_broken = True
+                return self._goal_error(
+                    "replan proposal bundle persistence could not be verified",
+                    "proposal_unavailable")
+            with self.lock:
+                self._goal_proposal = stored
+        safe = result.to_dict()
+        budget_projection = self._goal_advisor_budget_projection(
+            advisor_budget, request_budget)
+        if budget_projection is not None:
+            safe["advisor_budget"] = budget_projection
+        if result.accepted and self._goal_proposal is not None:
+            safe["bundles"] = [
+                bundle.engineer_projection() for bundle in planned_bundles
+            ]
+        response = {
+            "ok": bool(result.accepted),
+            "status": "needs_review" if result.accepted else "blocked",
+            "review_required": True,
+            "execution_started": False,
+            "plan": safe,
+            "replan": replan_meta,
+        }
+        if result.accepted:
+            response["proposal"] = self._proposal_metadata(self._goal_proposal)
+        safe_route = (_SAFE_ERROR_ROUTES.get(result.classification)
+                      if not result.accepted else None)
+        if safe_route is not None:
+            phase, route_action = safe_route
+            response.update(
+                phase=phase,
+                next_action=route_action,
+                route_action=route_action,
+                reason=result.reason,
+            )
+        event_fields = {
+            "status": response["status"],
+            "review_required": True,
+            "execution_started": False,
+            "classification": result.classification,
+            "model": result.model,
+            "response_sha256": result.response_sha256,
+            "handoff_modes": sorted({
+                bundle.context_handoff.handoff_mode
+                for bundle in planned_bundles
+                if isinstance(bundle.context_handoff, ContextHandoff)
+            }),
+            "replan": replan_meta,
+        }
+        if budget_projection is not None:
+            event_fields["advisor_budget"] = budget_projection
+        if safe_route is not None:
+            phase, route_action = safe_route
+            event_fields.update(
+                phase=phase,
+                next_action=route_action,
+                route_action=route_action,
+                reason=result.reason,
+            )
+        event_publish_error = ""
+        try:
+            self.hub.publish("goal_plan_proposed", **event_fields)
+        except Exception as exc:
             event_publish_error = str(exc)[:200]
             response["event_publish_failed"] = True
             response["event_publish_error"] = event_publish_error
@@ -5245,6 +5567,8 @@ class ChatSession:
         action = str(body.get("action") or "").strip().lower()
         if action == "plan":
             return self._goal_plan(body)
+        if action == "replan":
+            return self._goal_replan(body)
         if action == "approve_plan":
             return self._goal_approve_plan(body)
         if action == "start_engineer_batch":
@@ -5263,7 +5587,7 @@ class ChatSession:
             return self._goal_continue_after_reconciliation(body)
         if action == "stop":
             return self._goal_stop()
-        return self._goal_error("action must be plan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/continue_after_reconciliation/stop",
+        return self._goal_error("action must be plan/replan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/continue_after_reconciliation/stop",
                                 "invalid_action")
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,
@@ -7083,7 +7407,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             action = str(body.get("action") or "").strip().lower()
             result = self.session.goal_action(body)
             if not result.get("ok"):
-                status = 409 if result.get("error_code") == "busy" else 400
+                status = (409 if result.get("error_code") in {
+                    "busy", "replan_in_progress"} else 400)
             elif action in {"start", "start_engineer_batch"}:
                 status = 202
             else:

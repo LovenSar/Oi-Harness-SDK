@@ -5642,3 +5642,14 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **信任边界**　`goal.json`只是可编辑Web投影，其中分类始终被丢弃；只有与当前`goal_id`匹配、位于服务端白名单内的`goal-state.json`值才能恢复。安全路由、传输、格式、预算、工具失败和未知运行时错误分别归类，不能识别值归为`UNKNOWN_ERROR`，拒答与Provider过滤仍由各自安全路由拥有控制权。
 - **确定性与兼容验证**　负例覆盖小写、空白、连字符、Unicode、超长、非文本及非法首字符；旧Goal快照和旧pending commit缺失新字段仍可读取，新快照保持严格字段集合。Web持久化测试证明伪造`goal.json`无效、匹配且白名单内的持久值可恢复、非法持久值被清空；成功决策和rejected binary grade会清除旧分类。`test_goal.py`与`test_goal_durable.py`合计198项通过，`test_web_chat_goal_svip.py`为219项通过、72个子测试通过，`test_web_goal_persistence.py`为13项通过，`arch_guard.py` 7/7通过，`git diff --check`通过。
 - **适用边界**　该改动只闭合服务端分类的写入、清理与恢复，不改变模型请求、Prompt、预算或工具执行，因此没有真实SVIP成功率或性能收益结论。尚未把已恢复分类接入Web自动重规划提案生命周期，也不证明与Provider内部KV缓存迁移或跨模型交接已经联动。Astra只读审查子代理因使用限额未启动，主进程完成独立复核，未形成子代理二审。
+
+### 2026-12-31　Web Goal安全重规划提案生命周期与真实SVIP五次验证
+
+- **原始问题**　`AdvisorIntentPlanner.for_replan`和`AdvisorPlanService.replan`已经能生成受父链、权限和证据约束的下一代计划，但Web入口仍只有首次规划。若让浏览器提交失败分类、父Intent或权限范围，就可能伪造失败来源、越权或替换已批准提案。
+- **最小复用与位置取舍**　在现有`goal_action`和`POST /api/goal`中增加`action="replan"`，复用`AdvisorPlanService.replan`、`GoalContractBundleSet`、现有提案持久化、`ContextHandoff`和`goal_plan_proposed`事件，没有新建状态机、提案账本或模型客户端。请求白名单拒绝客户端提供分类、目标、验收、父Intent、工具和路径；分类只从服务端Goal状态读取。新提案固定为下一代`pending`，保留父哈希、授权上限、Binary Rubric与失败证据，未经显式`approve_plan`不得启动工程师。
+- **消融与状态证据**　伪造分类和额外字段在零模型调用下被拒绝；`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`MISSING_AUTHORIZATION`与`AMBIGUOUS_REQUEST`四类也在模型调用前阻断并保留旧提案。模型尝试扩大路径时被现有权限门拒绝且不替换旧提案。单因素并发探针对比表明，无在途闸门时两个请求会先后调用模型，最终仅一个成功；加入闸门后第二个请求在第一次模型调用尚未结束前返回`replan_in_progress`，适配器总调用次数为1。合法`TOOL_FAILURE`路径只调用一次模型，生成待审第二代提案，审批前启动被拒绝。
+- **HTTP、持久化与回归**　实际本地HTTP路由对合法提案返回`200 / needs_review`并发布`goal_plan_proposed`；事件只含受控`replan`元数据，不含原始模型响应。重新打开会话后，待审状态、父Intent哈希、Bundle Set哈希、Binary Rubric与Handoff ID保持一致，显式审批后才完成提案绑定。`test_web_chat_goal_svip.py`为`228 passed, 76 subtests passed`；Goal、持久化、顾问服务和Intent planner相邻回归为`286 passed`。
+- **真实SVIP五次验证**　固定`deepseek-v4.1-flash-1214`、顾问`model_prompt.deepseek.structured@5`、工程师`model_prompt.astra.authorization_first@2`、服务端`TOOL_FAILURE`分类、上一代Bundle、同一只读授权文件、1次请求/30000 Token预算和8192最大输出，五次均经真实HTTP `POST /api/goal`调用SVIP。4/5返回HTTP 200并生成合法第二代`pending`提案；1/5返回HTTP 400，分类`FORMAT_ERROR / advisor_plan_schema_invalid`，原始合法JSON缺少顶层`goal_id`。四次成功均未启动工程师，事件不含原始响应，重启后4/4保持`pending`及父哈希、Bundle Set哈希、Rubric和Handoff ID，4/4完成显式审批绑定。
+- **耗时与Token**　五次输入Token均为1195；输出Token为820、2309、1387、1244、883，总6643、平均1328.6；墙钟为11.295、13.805、10.240、11.254、10.732秒，总57.326、平均11.465。未出现模型拒答、Provider过滤、`INCOMPLETE_REASONING`、传输错误或Provider容量错误，不能把本次结构失败归因于Provider。
+- **原始证据**　`_temp/real-web-goal-replan-svip-5x-20261231-210144/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`、各`run-*`目录的原始模型响应、session摘要和持久化文件。此前用于修正适配器类型和HTTP入口的探索批次不并入该统计。
+- **适用边界**　真实批次使用已批准的上一代合同夹具，只验证重规划入口的生成、事件、持久化、重启和审批绑定；没有创建完整耐用Goal账本、启动第三代工程师、验证连续多代重规划、模型切换、Provider缓存句柄复用或真实恢复完成率。缺少`goal-state.json`时重新打开会保守进入`needs_reconciliation`，所以审批绑定成功不等于完整Goal已可自动续跑。4/5只支持“入口真实接通且格式失败可独立观察”，尚不足以宣称稳定提升。

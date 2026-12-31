@@ -205,6 +205,62 @@ class _RetryAdvisorFakeModel(_AdvisorFakeModel):
         return super().complete_with_context(messages, request_context)
 
 
+def _replan_next_plan(
+        *, goal_id: str = "goal-web", generation: int = 2,
+        paths: tuple[str, ...] = ("workspace/a.txt",),
+        tools: tuple[str, ...] = ("read_file",)) -> dict:
+    return {
+        "schema_version": 1,
+        "goal_id": goal_id,
+        "generation": generation,
+        "steps": [{
+            "task_id": f"{goal_id}:step-{generation}",
+            "step_id": f"step-{generation}",
+            "objective": "复核授权文件",
+            "authorization_scope": list(paths),
+            "prohibitions": ["read unauthorized paths"],
+            "acceptance": "返回受限证据",
+            "tool_allowlist": list(tools),
+            "path_allowlist": list(paths),
+            "acceptance_rubric": [{
+                "rubric_id": "read",
+                "pass_condition": "工具成功返回内容",
+                "required_evidence": ["tool_success"],
+                "rubric_version": 1,
+            }],
+            "required_evidence": ["tool_success"],
+            "report_schema": "oi.engineer.report.v1",
+        }],
+    }
+
+
+class _ReplanAdvisorFakeModel(_FakeModel):
+    model = "deepseek-v4.1-flash-1214"
+
+    def __init__(self, *, goal_id: str = "goal-web", generation: int = 2,
+                 paths: tuple[str, ...] = ("workspace/a.txt",),
+                 tools: tuple[str, ...] = ("read_file",)) -> None:
+        super().__init__()
+        self.plan_goal_id = goal_id
+        self.plan_generation = generation
+        self.plan_paths = tuple(paths)
+        self.plan_tools = tuple(tools)
+        self.last_messages = None
+        self.last_context = None
+
+    def complete_with_context(self, messages, request_context):
+        self.calls += 1
+        self.last_messages = list(messages)
+        self.last_context = request_context
+        plan = _replan_next_plan(
+            goal_id=self.plan_goal_id, generation=self.plan_generation,
+            paths=self.plan_paths, tools=self.plan_tools)
+        return ModelResponse(
+            text=json.dumps(plan, ensure_ascii=False),
+            input_tokens=12, output_tokens=24, finish_reason="stop",
+        )
+
+
 class _FakeExecutor:
     def execute(self, call):
         return "ok"
@@ -1006,6 +1062,36 @@ class GoalWebContractTests(unittest.TestCase):
         with session.lock:
             self.assertTrue(session._persist_goal_locked())
         return proposal
+
+    def _bound_failed_goal_session(
+            self, tmp: str, adapter, *,
+            classification: str = "TOOL_FAILURE",
+            evidence_refs: tuple[str, ...] = (
+                "tool_success:read_file", "verifier:failed-read",
+            ),
+    ) -> tuple[ChatSession, GoalContractBundle, dict]:
+        advisor = self._advisor_profile(getattr(
+            adapter, "model", "deepseek-v4.1-flash-1214"))
+        engineer = self._engineer_profile()
+        session = ChatSession(
+            Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+            prompt_profile=advisor, engineer_prompt_profile=engineer,
+            context_window=2048, defer_catalog=True)
+        bundle = self._bundle(prompt_profile=engineer)
+        proposal = self._persist_approved_batch_proposal(session, (bundle,))
+        session._goal.update(
+            status="paused", phase="verification",
+            next_action="review_or_retry", can_resume=True,
+            objective=bundle.intent_slice.objective,
+            acceptance=bundle.intent_slice.acceptance,
+            evidence_refs=list(evidence_refs),
+            failure_classification=classification,
+        )
+        with session.lock:
+            if not session._persist_goal_locked():
+                session.close()
+                raise AssertionError("goal fixture persistence failed")
+        return session, bundle, proposal
 
     def _reconcile_grade_snapshot(self, mutate_grade):
         with TemporaryDirectory() as tmp:
@@ -4832,6 +4918,437 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertIsNone(adapter.last_context.response_format)
                 self.assertFalse(session.busy)
                 self.assertIsNone(session.goal_snapshot()["goal"])
+            finally:
+                session.close()
+
+    def test_goal_replan_tool_failure_proposes_pending_next_generation(self):
+        with TemporaryDirectory() as tmp:
+            raw_plan = json.dumps(_replan_next_plan(), ensure_ascii=False)
+            response = ModelResponse(
+                text=raw_plan, input_tokens=17, output_tokens=29,
+                finish_reason="stop")
+            adapter = OpenAIChatAdapter(
+                base_url="https://openai.example/v1",
+                model="deepseek-v4.1-flash-1214", api_key="", stream=False)
+            calls = []
+
+            def complete(messages, request_context):
+                calls.append((list(messages), request_context))
+                return response
+
+            adapter.complete_with_context = complete
+            session, bundle, _previous = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                forged = session.goal_action({
+                    "action": "replan",
+                    "failure_classification": "TRANSPORT_ERROR",
+                })
+                self.assertFalse(forged["ok"])
+                self.assertEqual(
+                    forged["error_code"], "invalid_replan_request")
+                self.assertEqual(calls, [])
+
+                result = session.goal_action({"action": "replan"})
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["status"], "needs_review")
+                self.assertTrue(result["review_required"])
+                self.assertFalse(result["execution_started"])
+                self.assertEqual(result["plan"]["classification"], "accepted")
+                self.assertEqual(len(calls), 1)
+                request = json.loads(calls[0][0][1]["content"])
+                self.assertEqual(request["goal_id"], "goal-web")
+                self.assertEqual(request["generation"], 2)
+                self.assertEqual(request["authorized_tools"], ["read_file"])
+                self.assertEqual(
+                    request["authorized_paths"], ["workspace/a.txt"])
+                self.assertEqual(
+                    request["prohibitions"], ["read unauthorized paths"])
+                context = request["replan_context"]
+                self.assertEqual(context["parent_intent_hash"], bundle.intent_hash)
+                self.assertEqual(context["failure_evidence"], [
+                    "failure_classification:TOOL_FAILURE",
+                    "tool_success:read_file",
+                    "verifier:failed-read",
+                ])
+                self.assertFalse(calls[0][1].allow_tool_calls)
+                proposal = result["proposal"]
+                self.assertEqual(proposal["status"], "pending")
+                self.assertEqual(proposal["goal_id"], "goal-web")
+                self.assertEqual(proposal["generation"], 2)
+                self.assertEqual(result["replan"], {
+                    "failure_classification": "TOOL_FAILURE",
+                    "parent_intent_hash": bundle.intent_hash,
+                    "parent_generation": 1,
+                    "generation": 2,
+                })
+                stored = session._goal_proposal
+                self.assertEqual(stored["proposal_id"], proposal["proposal_id"])
+                stored_bundle = stored["bundles"][0]
+                self.assertEqual(
+                    stored_bundle["intent_slice"]["parent_intent_hash"],
+                    bundle.intent_hash)
+                self.assertEqual(
+                    stored_bundle["intent_slice"]["generation"], 2)
+                self.assertEqual(
+                    stored_bundle["intent_slice"]["evidence_refs"], [
+                        "intent_verified",
+                        "failure_classification:TOOL_FAILURE",
+                        "tool_success:read_file",
+                        "verifier:failed-read",
+                    ])
+                self.assertEqual(
+                    stored_bundle["engineer_envelope"]["tool_allowlist"],
+                    ["read_file"])
+                self.assertEqual(
+                    stored_bundle["engineer_envelope"]["path_allowlist"],
+                    ["workspace/a.txt"])
+                self.assertEqual(
+                    stored_bundle["engineer_envelope"]["acceptance_rubric"][0]
+                    ["rubric_id"], "read")
+                handoff = stored_bundle["context_handoff"]
+                self.assertEqual(handoff["handoff_id"], proposal["handoff_id"])
+                self.assertEqual(handoff["source_generation"], 2)
+                projected = result["plan"]["bundles"][0]
+                self.assertEqual(
+                    projected["intent"]["parent_intent_hash"], bundle.intent_hash)
+                self.assertEqual(projected["intent"]["generation"], 2)
+                self.assertEqual(projected["handoff"]["handoff_id"],
+                                 proposal["handoff_id"])
+                events = [
+                    item for item in session.hub.snapshot()
+                    if item.get("kind") == "goal_plan_proposed"
+                ]
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["status"], "needs_review")
+                self.assertEqual(
+                    events[0]["replan"]["failure_classification"],
+                    "TOOL_FAILURE")
+                self.assertNotIn(
+                    raw_plan, json.dumps(result, ensure_ascii=False))
+                self.assertNotIn(
+                    raw_plan, json.dumps(events[0], ensure_ascii=False))
+
+                blocked = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [proposal["task_id"]],
+                })
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(blocked["error_code"], "proposal_required")
+                approved = session.goal_action({
+                    "action": "approve_plan", **proposal})
+                self.assertTrue(approved["ok"])
+                self.assertEqual(session._goal_proposal["status"], "approved")
+                self.assertEqual(
+                    session.goal_contract_bundle.intent_slice.generation, 2)
+                self.assertEqual(
+                    session.goal_contract_bundle.intent_slice.parent_intent_hash,
+                    bundle.intent_hash)
+                self.assertEqual(
+                    session.goal_contract_bundle.handoff_id,
+                    proposal["handoff_id"])
+            finally:
+                session.close()
+
+    def test_goal_replan_blocks_safety_and_host_intent_classes_before_model(self):
+        cases = {
+            "MODEL_REFUSAL": ("safety", "report_refusal"),
+            "PROVIDER_CONTENT_FILTER": ("safety", "report_provider_filter"),
+            "MISSING_AUTHORIZATION": (
+                "authorization", "request_authorization"),
+            "AMBIGUOUS_REQUEST": (
+                "clarification", "request_clarification"),
+        }
+        for classification, (phase, route_action) in cases.items():
+            with self.subTest(classification=classification), \
+                    TemporaryDirectory() as tmp:
+                adapter = _ReplanAdvisorFakeModel()
+                session, _bundle, previous = self._bound_failed_goal_session(
+                    tmp, adapter, classification=classification)
+                try:
+                    result = session.goal_action({"action": "replan"})
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(result["status"], "blocked")
+                    self.assertEqual(
+                        result["plan"]["classification"], classification)
+                    self.assertEqual(result["plan"]["bundles"], [])
+                    self.assertEqual(result["phase"], phase)
+                    self.assertEqual(result["next_action"], route_action)
+                    self.assertEqual(result["route_action"], route_action)
+                    self.assertEqual(adapter.calls, 0)
+                    self.assertEqual(
+                        session._goal_proposal["status"], "approved")
+                    self.assertEqual(
+                        session._goal_proposal["proposal_id"],
+                        previous["proposal_id"])
+                    self.assertEqual(
+                        session.goal_snapshot()["goal"]
+                        ["failure_classification"],
+                        classification)
+                finally:
+                    session.close()
+
+    def test_goal_replan_requires_server_classification_and_bound_contract(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel()
+            session, bundle, _previous = self._bound_failed_goal_session(
+                tmp, adapter, classification="")
+            try:
+                missing = session.goal_action({"action": "replan"})
+                self.assertFalse(missing["ok"])
+                self.assertEqual(
+                    missing["error_code"], "replan_not_available")
+                session._goal["failure_classification"] = "tool_failure"
+                invalid = session.goal_action({"action": "replan"})
+                self.assertFalse(invalid["ok"])
+                self.assertEqual(
+                    invalid["error_code"], "replan_not_available")
+                session._goal["failure_classification"] = "TOOL_FAILURE"
+                session.goal_contract_bundle = None
+                unbound = session.goal_action({"action": "replan"})
+                self.assertFalse(unbound["ok"])
+                self.assertEqual(
+                    unbound["error_code"], "goal_contract_required")
+                session.goal_contract_bundle = bundle
+                unsupported = session.goal_action({
+                    "action": "replan", "objective": "改写总目标"})
+                self.assertFalse(unsupported["ok"])
+                self.assertEqual(
+                    unsupported["error_code"], "invalid_replan_request")
+                session.busy = True
+                busy = session.goal_action({"action": "replan"})
+                self.assertFalse(busy["ok"])
+                self.assertEqual(busy["error_code"], "busy")
+                session.busy = False
+                session._goal["goal_id"] = "other-goal"
+                mismatched = session.goal_action({"action": "replan"})
+                self.assertFalse(mismatched["ok"])
+                self.assertEqual(
+                    mismatched["error_code"], "goal_binding_mismatch")
+                self.assertEqual(adapter.calls, 0)
+            finally:
+                session.close()
+
+    def test_goal_replan_rejects_authorization_expansion_without_replacing_proposal(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel(paths=("workspace/b.txt",))
+            session, _bundle, previous = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                result = session.goal_action({"action": "replan"})
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["status"], "blocked")
+                self.assertEqual(
+                    result["plan"]["classification"], "ADVISOR_PLAN_INVALID")
+                self.assertEqual(result["plan"]["bundles"], [])
+                self.assertNotIn("proposal", result)
+                self.assertEqual(adapter.calls, 1)
+                self.assertEqual(
+                    session._goal_proposal["status"], "approved")
+                self.assertEqual(
+                    session._goal_proposal["proposal_id"],
+                    previous["proposal_id"])
+            finally:
+                session.close()
+
+    def test_goal_replan_pending_proposal_survives_restart(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel()
+            session, bundle, _previous = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                created = session.goal_action({"action": "replan"})
+                self.assertTrue(created["ok"])
+                proposal = created["proposal"]
+                stored_hash = session._goal_proposal["bundle_set_hash"]
+                session_id = session.session_id
+            finally:
+                session.close()
+            (Path(tmp) / "journal" / "goal-state.json").write_text(
+                json.dumps({
+                    "goal_id": "goal-web",
+                    "failure_classification": "TOOL_FAILURE",
+                }), encoding="utf-8")
+            reopened = ChatSession(
+                Path(tmp), adapter=_ReplanAdvisorFakeModel(),
+                executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(),
+                engineer_prompt_profile=self._engineer_profile(),
+                context_window=2048, defer_catalog=True,
+                session_id=session_id)
+            try:
+                self.assertEqual(
+                    reopened._goal["failure_classification"], "TOOL_FAILURE")
+                self.assertEqual(reopened._goal_proposal["status"], "pending")
+                self.assertEqual(
+                    reopened._goal_proposal["proposal_id"],
+                    proposal["proposal_id"])
+                self.assertEqual(
+                    reopened._goal_proposal["bundle_set_hash"], stored_hash)
+                restored_set = reopened._proposal_bundle_set(
+                    reopened._goal_proposal)
+                self.assertEqual(restored_set.bundle_set_hash, stored_hash)
+                restored_bundle = restored_set.bundles[0]
+                self.assertEqual(
+                    restored_bundle.intent_slice.parent_intent_hash,
+                    bundle.intent_hash)
+                self.assertEqual(restored_bundle.intent_slice.generation, 2)
+                self.assertEqual(
+                    restored_bundle.engineer_envelope.acceptance_rubric[0]
+                    .rubric_id, "read")
+                again = reopened.goal_action({"action": "replan"})
+                self.assertFalse(again["ok"])
+                self.assertEqual(
+                    again["error_code"], "proposal_state_invalid")
+                approved = reopened.goal_action({
+                    "action": "approve_plan", **proposal})
+                self.assertTrue(approved["ok"])
+                self.assertEqual(
+                    reopened._goal_proposal["status"], "approved")
+                self.assertEqual(
+                    reopened.goal_contract_bundle.intent_slice.generation, 2)
+                self.assertEqual(
+                    reopened.goal_contract_bundle.envelope_hash,
+                    proposal["envelope_hash"])
+            finally:
+                reopened.close()
+
+    def test_goal_replan_reuses_bounded_advisor_budget(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel()
+            session, _bundle, _previous = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                missing_cap = session.goal_action({
+                    "action": "replan",
+                    "advisor_budget": {"max_tokens": 100},
+                })
+                self.assertFalse(missing_cap["ok"])
+                self.assertEqual(
+                    missing_cap["error_code"], "invalid_advisor_budget")
+                result = session.goal_action({
+                    "action": "replan",
+                    "advisor_budget": {"max_attempts": 1},
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["plan"]["advisor_budget"], {
+                    "max_attempts": 1,
+                    "attempts_used": 1,
+                    "tokens_used": 0,
+                    "enforced": True,
+                })
+                self.assertEqual(
+                    session._goal_proposal["advisor_budget"],
+                    result["plan"]["advisor_budget"])
+                self.assertEqual(adapter.calls, 1)
+            finally:
+                session.close()
+
+    def test_goal_replan_rejects_concurrent_request_before_second_model_call(self):
+        class _BlockingReplanAdvisor(_ReplanAdvisorFakeModel):
+            def __init__(self):
+                super().__init__()
+                self.entered = threading.Event()
+                self.release = threading.Event()
+
+            def complete_with_context(self, messages, request_context):
+                self.entered.set()
+                if not self.release.wait(timeout=5):
+                    raise AssertionError("concurrent replan test was not released")
+                return super().complete_with_context(messages, request_context)
+
+        with TemporaryDirectory() as tmp:
+            adapter = _BlockingReplanAdvisor()
+            session, _bundle, _previous = self._bound_failed_goal_session(
+                tmp, adapter)
+            first_result = {}
+            thread = threading.Thread(
+                target=lambda: first_result.update(
+                    session.goal_action({"action": "replan"})),
+                daemon=True,
+            )
+            try:
+                thread.start()
+                self.assertTrue(adapter.entered.wait(timeout=5))
+                second = session.goal_action({"action": "replan"})
+                self.assertFalse(second["ok"])
+                self.assertEqual(
+                    second["error_code"], "replan_in_progress")
+                adapter.release.set()
+                thread.join(timeout=5)
+                self.assertFalse(thread.is_alive())
+                self.assertTrue(first_result.get("ok"))
+                self.assertEqual(adapter.calls, 1)
+            finally:
+                adapter.release.set()
+                thread.join(timeout=5)
+                session.close()
+
+    def test_goal_replan_http_route_returns_needs_review_and_publishes_event(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel()
+            session, _bundle, _previous = self._bound_failed_goal_session(
+                tmp, adapter)
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(
+                target=server.serve_forever,
+                name="web-goal-replan-http-contract",
+                daemon=True,
+            )
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                status, result = _post(
+                    base, "/api/goal", {"action": "replan"})
+                self.assertEqual(status, 200)
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["status"], "needs_review")
+                self.assertFalse(result["execution_started"])
+                self.assertEqual(result["proposal"]["status"], "pending")
+                events = [
+                    item for item in session.hub.snapshot()
+                    if item.get("kind") == "goal_plan_proposed"
+                ]
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["status"], "needs_review")
+                self.assertEqual(
+                    events[0]["replan"]["failure_classification"],
+                    "TOOL_FAILURE",
+                )
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+                session.close()
+
+    def test_goal_plan_persists_attempts_only_advisor_budget(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(adapter.model),
+                engineer_prompt_profile=self._engineer_profile())
+            try:
+                result = session.goal_action({
+                    "action": "plan", "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64, "generation": 1,
+                    "objective": "拆分授权文件闭环", "acceptance": "得到计划",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                    "max_output_tokens": 512,
+                    "advisor_budget": {"max_attempts": 1},
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["proposal"]["status"], "pending")
+                self.assertEqual(
+                    session._load_goal_proposal()["advisor_budget"], {
+                        "max_attempts": 1, "attempts_used": 1,
+                        "tokens_used": 0, "enforced": True,
+                    })
             finally:
                 session.close()
 
