@@ -5018,6 +5018,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　单独提高顾问输出预算没有提高完成率，且失败类别发生变化。`INCOMPLETE_REASONING`与`PROVIDER_CONTENT_FILTER`必须继续分开统计，不能通过放大预算绕过Provider过滤。
 - **适用边界**　该A/B只覆盖一个Fable只读任务，不代表预算对其他任务的收益，也不证明Provider过滤发生率的总体分布。
 
+### 2026-12-31　真实SVIP Fable低窗口上下文接管五次复测
+
+- **原始问题**　Astra已有低窗口上下文接管五次证据，但Fable只完成普通只读任务复测，尚不清楚同一稀疏接管合同在Fable上的预算和验收稳定性。
+- **实验条件**　固定DeepSeek顾问、Fable工程师目标模型、同一只读`allowed.txt`夹具、相同`ContextHandoff`（`sparse_projection`、观察比例0.8）和相同授权Envelope，连续5次独立工作区运行。仅记录真实SVIP返回和本地Journal，不调整失败任务的目的或安全边界。
+- **原始证据**　`_temp/real-svip-fable-handoff-20261231-080006-summary.json`及5个工作区的`journal/events.jsonl`、`goal-state.json`和SQLite Journal。
+- **结果**　5次均确认接管摘要哈希存在，1次最终`completed/verified`，2次停在`paused/awaiting_verification`，2次因`budget_exceeded`终止，原因为模型Token预算不足以覆盖请求输入和一个输出Token。发生压缩的运行均保留`sparse_projection`和摘要标记，未出现Provider容量错误。
+- **结论**　Fable在该低窗口夹具上接管机制可触发，但完成率为1/5，预算与父级验证证据不足是主要可观察边界。不能把接管确认等同于Goal完成，也不能把这组结果外推为Fable稳定能力或Provider缓存复用收益。
+- **适用边界**　该批次只覆盖一个只读文件和一次低窗口接管，不覆盖写副作用、多工程师并行、跨进程强杀恢复或其他Fable任务类型。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
