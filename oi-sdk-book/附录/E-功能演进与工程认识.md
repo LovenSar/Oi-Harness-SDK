@@ -5375,3 +5375,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线消融证据**　新增成功结果哈希、未匹配结果排除和旧摘要伪造哈希排除用例。`test_agent_runtime.py`、`test_context_compaction_split.py`和`test_context_multipass_retention.py`共74项及8个子测试通过，`arch_guard.py`通过7/7，`git diff --check`通过。
 - **真实SVIP证据**　固定三个授权文件、`gpt-6.3-astra`、同一Prompt profile、IntentSlice、EngineerTaskEnvelope和Binary Rubric，连续5次真实运行见`_temp/real-path-projection-digest-astra-1`至`-5`及`real-path-projection-digest-astra-5x-summary.json`。5/5真实请求完成，Journal无Provider容量、内容过滤或传输错误，压缩次数为7、2、6、1、7，工具调用次数为9、4、6、4、7。模型业务结果为1次`verified`、4次`needs_reconciliation`，因此不能把该批次写成5/5业务完成率。
 - **结论与边界**　哈希证据已经能在离线链路中提供不泄露正文的确定性身份线索，但当前5次真实夹具没有证明它能恢复多文件正文语义。`needs_reconciliation`是证据不足时的正确边界，不应被外层`completed`状态覆盖。该批次没有Provider容量失败，故不把失败样本归因于Provider能力；哈希只能证明字节级身份和字符数，不能证明文件内容满足业务Rubric。
+
+### 2026-12-31　Responses工具结果形态的证据投影补齐
+
+- **原始问题**　摘要哈希关联逻辑已经能识别Responses风格的`function_call`，但成功结果判定只接受`role=tool`。Provider或适配器采用`function_call_output`时，工具结果提醒和哈希证据会静默缺失。
+- **最小改动**　复用同一成功状态集合和调用ID关联，只扩展`_is_successful_tool_result`接受`type=function_call_output`，并从其`output`字段取文本。旧的`role=tool/content`路径保持不变，失败、错误和未匹配结果仍被排除。
+- **离线消融证据**　新增Responses风格成功结果夹具，同时保留旧格式、未匹配结果和非法旧摘要测试。压缩、运行时和多趟保留测试共76项及8个子测试通过，`arch_guard.py`通过7/7，`git diff --check`通过。
+- **适用边界**　本次只验证消息形态兼容性，没有新的真实Provider批次。Responses服务的具体字段、流式增量和错误映射仍需在对应适配器的真实SVIP测试中独立确认。

@@ -258,6 +258,27 @@ def test_malformed_old_tool_digest_is_not_retained():
     assert TOOL_DIGEST_PREFIX not in summary
 
 
+def test_responses_function_call_output_projects_digest():
+    output = "responses output body"
+    messages = [
+        {"role": "user", "content": "task"},
+        {"type": "function_call", "call_id": "r1", "name": "read_file",
+         "arguments": json.dumps({"path": "workspace/a.txt"})},
+        {"type": "function_call_output", "call_id": "r1",
+         "status": "completed", "output": output},
+        {"role": "user", "content": "recent request"},
+    ]
+
+    _, summary = compact_messages(
+        messages, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+    expected = hashlib.sha256(output.encode("utf-8")).hexdigest()
+
+    assert (
+        f"{TOOL_DIGEST_PREFIX}read_file sha256={expected} chars={len(output)}"
+        in summary
+    )
+
+
 def test_path_reread_reminder_is_one_shot_across_later_compaction():
     initial = [
         {"role": "user", "content": "task"},

@@ -284,12 +284,21 @@ def _one_line(message: dict, limit: int = 300) -> str:
 
 
 def _is_successful_tool_result(message: Mapping) -> bool:
-    if message.get("role") != "tool":
+    is_legacy_tool = message.get("role") == "tool"
+    is_responses_output = message.get("type") == "function_call_output"
+    if not is_legacy_tool and not is_responses_output:
         return False
     if message.get("is_error") is True or "error" in message:
         return False
     return ("status" not in message
             or message.get("status") in _TOOL_SUCCESS_STATUSES)
+
+
+def _tool_result_text(message: Mapping) -> str | None:
+    """Return text from either legacy tool or Responses output messages."""
+    field = "output" if message.get("type") == "function_call_output" else "content"
+    value = message.get(field)
+    return value if type(value) is str else None
 
 
 def _has_successful_tool_result(messages: Sequence[Mapping]) -> bool:
@@ -483,10 +492,10 @@ def _successful_tool_digests(messages: Sequence[Mapping]) -> list[str]:
         if (not isinstance(message, Mapping)
                 or not _is_successful_tool_result(message)):
             continue
-        content = message.get("content")
+        content = _tool_result_text(message)
         call_id = _tool_result_call_id(message)
         name = call_names.get(call_id) if call_id is not None else None
-        if type(content) is not str or not name:
+        if content is None or not name:
             continue
         digest = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
         line = (f"{_TOOL_DIGEST_EVIDENCE_PREFIX}{name.strip()} "
