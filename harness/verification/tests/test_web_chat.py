@@ -2276,6 +2276,33 @@ class EventHubTests(unittest.TestCase):
                 reader_store.close()
                 writer_store.close()
 
+    def test_event_hub_external_poll_paginates_beyond_two_thousand_events(self):
+        """External polling drains durable events in ordered pages."""
+        with _temp_dir() as tmp:
+            db_path = Path(tmp) / "runtime.db"
+            writer_store = SQLiteRuntimeStore(db_path)
+            writer_store.create_session("session-1", {"kind": "web-chat"})
+            reader_store = SQLiteRuntimeStore(db_path)
+            writer = EventHub(store=writer_store, session_id="session-1")
+            reader = EventHub(store=reader_store, session_id="session-1")
+            try:
+                for index in range(2505):
+                    writer.publish("bulk_ui", index=index)
+
+                first = reader.wait(0, timeout=1.0)
+                second = reader.wait(2000, timeout=1.0)
+                events = first + second
+
+                self.assertEqual(len(first), 2000)
+                self.assertEqual(len(second), 505)
+                self.assertEqual([item["seq"] for item in events],
+                                 list(range(1, 2506)))
+                self.assertEqual(
+                    [item["index"] for item in events], list(range(2505)))
+            finally:
+                reader_store.close()
+                writer_store.close()
+
     def test_event_hub_publish_hydrates_external_tail_before_local_append(self):
         with _temp_dir() as tmp:
             db_path = Path(tmp) / "runtime.db"
