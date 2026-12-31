@@ -33,7 +33,11 @@ from oi_core.tools import ToolEffect, ToolSpec
 from ..subagent_process_broker import ParentSubagentBroker
 from ..subagent_tools import child_tool_specs
 from .anthropic_adapter import AnthropicMessagesAdapter
-from .goal_bridge import _SAFE_ERROR_ROUTES, _stable_run_error_classification
+from .goal_bridge import (
+    _SAFE_ERROR_ROUTES,
+    _safe_blocked_response_classification,
+    _stable_run_error_classification,
+)
 from .model import OpenAIChatAdapter
 from .prompt_profiles import (
     EmptyPromptTemplateError,
@@ -61,24 +65,6 @@ def _safe_engineer_failure(error: BaseException) -> tuple[str, str]:
     except (TypeError, ValueError):
         error_code = ModelErrorKind.UNKNOWN.value
     return _stable_run_error_classification(error_code), error_code
-
-
-def _safe_engineer_blocked_classification(value: Any) -> tuple[str, str] | None:
-    """Project one response-level blocked kind without exposing raw text."""
-    raw = getattr(value, "value", value)
-    if not isinstance(raw, str) or not raw.strip():
-        return None
-    raw = raw.strip()
-    if raw in _SAFE_ERROR_ROUTES:
-        return raw, ModelErrorKind.UNKNOWN.value
-    try:
-        error_code = ModelErrorKind(raw).value
-    except (TypeError, ValueError):
-        return None
-    classification = _stable_run_error_classification(error_code)
-    if classification not in _SAFE_ERROR_ROUTES:
-        return None
-    return classification, error_code
 
 
 def _fill_null_budget_quotas(
@@ -664,7 +650,7 @@ class WebSubagentBridge:
                 self._engineer_tool_evidence_refs.get(receipt.child_id, set()))
             tool_seen = receipt.child_id in self._engineer_tool_seen
             if (engineer and str(getattr(receipt, "status", "") or "") == "blocked"):
-                projected = _safe_engineer_blocked_classification(
+                projected = _safe_blocked_response_classification(
                     getattr(receipt, "error_kind", ""))
                 if projected is not None:
                     classification, error_code = projected

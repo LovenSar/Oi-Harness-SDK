@@ -37,6 +37,9 @@ from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
 from harness.tools.subagent_process_broker import ParentSubagentBroker
 from harness.tools.web_chat.goal_bridge import WebGoalTaskAdapter
 from harness.tools.web_chat.model import OpenAIChatAdapter
+from harness.tools.web_chat.process_subagent import (
+    _EngineerTerminalMarkerRuntime,
+)
 from harness.tools.web_chat.prompt_profiles import (
     PromptProfileModelMismatchError,
     PromptProfileResolverMissingError,
@@ -1385,6 +1388,53 @@ class GoalWebContractTests(unittest.TestCase):
             session, bundles[0], second_bridge, proposal,
             (first["batch_id"], first["children"][0]["child_id"]),
             (second["batch_id"], second["children"][0]["child_id"]),
+            parent_task_id,
+        )
+
+    def _two_child_parent_goal_fixture(
+            self, tmp: str, *, task_id: str,
+    ) -> tuple[ChatSession, tuple[GoalContractBundle, GoalContractBundle],
+               str, dict[str, str], str]:
+        profile = self._engineer_profile()
+        bundles = (
+            self._bundle(
+                f"{task_id}-a", profile, intent_id=f"{task_id}-intent-a",
+                step_id=f"{task_id}-step-a", path="workspace/a.txt"),
+            self._bundle(
+                f"{task_id}-b", profile, intent_id=f"{task_id}-intent-b",
+                step_id=f"{task_id}-step-b", path="workspace/b.txt"),
+        )
+        session = ChatSession(
+            Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+        proposal = self._persist_approved_batch_proposal(session, bundles)
+        bridge = _ReconcileBridge(parent_run_id="parent-run")
+        bridge.finish_run = lambda: None
+        session.subagent_bridge = bridge
+        session.busy = True
+        session.active_run_id = "parent-run"
+        started = session.goal_action({
+            "action": "start_engineer_batch",
+            "proposal_id": proposal["proposal_id"],
+            "bundle_set_hash": proposal["bundle_set_hash"],
+            "task_ids": [
+                bundle.engineer_envelope.task_id for bundle in bundles
+            ],
+        })
+        self.assertTrue(started["ok"], started)
+        child_by_task = {
+            child["task_id"]: child["child_id"]
+            for child in started["children"]
+        }
+        parent_task_id = self._persist_parent_goal_projection(
+            session, bundles[0],
+            status="paused", phase="verification",
+            next_action="verify", reason="awaiting_engineer_batch",
+        )
+        with session.lock:
+            session.busy = False
+            session.active_run_id = ""
+        return (
+            session, bundles, started["batch_id"], child_by_task,
             parent_task_id,
         )
 
@@ -11604,6 +11654,299 @@ class GoalWebContractTests(unittest.TestCase):
                         self.assertNotIn("ERROR_SECRET", public)
                     finally:
                         session.close()
+
+    def test_goal_recover_projects_terminal_marker_safety_classification(self):
+        cases = (
+            ("MODEL_REFUSAL", "report_refusal"),
+            ("PROVIDER_CONTENT_FILTER", "report_provider_filter"),
+        )
+        for classification, next_action in cases:
+            with self.subTest(classification=classification), TemporaryDirectory() as tmp:
+                fixture = self._parent_goal_projection_fixture(
+                    tmp, task_id=f"task-marker-{classification.lower()}")
+                (session, bundle, _bridge, _proposal, batch_id,
+                 parent_task_id, child_id) = fixture
+                try:
+                    runtime = _EngineerTerminalMarkerRuntime(
+                        SimpleNamespace(run=lambda: SimpleNamespace(
+                            status="blocked", run_id="child-run",
+                            error_kind=classification,
+                            error="REFUSAL_SECRET",
+                        )),
+                        SimpleNamespace(evidence_refs=set()),
+                        {
+                            "store_path": str(session.store.path),
+                            "session_id": session.session_id,
+                            "batch_id": batch_id,
+                            "child_id": child_id,
+                        },
+                        bundle.engineer_envelope,
+                        tmp,
+                    )
+                    runtime.run()
+                finally:
+                    session.close()
+
+                reopened = ChatSession(
+                    Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                    goal_contract_bundle=bundle,
+                )
+                try:
+                    with patch.object(
+                        reopened, "recover_session",
+                        side_effect=AssertionError("safety pause must stop recovery"),
+                    ), patch.object(
+                        reopened, "_start_durable_goal",
+                        side_effect=AssertionError("safety pause must not restart runner"),
+                    ):
+                        result = reopened.goal_action({
+                            "action": "recover", "owner": "marker-recovery",
+                        })
+                    self.assertTrue(result["ok"], result)
+                    self.assertFalse(result.get("resumed", False))
+                    self.assertEqual(
+                        result["recovery"]["status"], "paused")
+                    self._assert_parent_goal_failure_projection(
+                        reopened, parent_task_id,
+                        status="paused", phase="safety",
+                        next_action=next_action,
+                        classification=classification,
+                        task_status="running",
+                    )
+                    batch = reopened.store.get_engineer_batch(batch_id)
+                    self.assertEqual(batch["status"], "failed")
+                    self.assertEqual(
+                        batch["outcome"]["classification"], classification)
+                    self.assertEqual(
+                        batch["outcome"]["parent_projection"], "applied")
+                    self.assertEqual(
+                        batch["children"][0]["status"], "failed")
+                    public = json.dumps(
+                        {"result": result, "goal": reopened.goal_snapshot(),
+                         "batch": batch}, ensure_ascii=False)
+                    self.assertNotIn("REFUSAL_SECRET", public)
+                finally:
+                    reopened.close()
+
+    def test_goal_recover_aggregates_staggered_marker_safety_classification(self):
+        cases = (
+            ("failure_first", "MODEL_REFUSAL", "report_refusal"),
+            ("completed_first", "MODEL_REFUSAL", "report_refusal"),
+            ("failure_first", "PROVIDER_CONTENT_FILTER",
+             "report_provider_filter"),
+            ("completed_first", "PROVIDER_CONTENT_FILTER",
+             "report_provider_filter"),
+        )
+        for order, classification, next_action in cases:
+            with self.subTest(
+                    order=order, classification=classification
+            ), TemporaryDirectory() as tmp:
+                fixture = self._two_child_parent_goal_fixture(
+                    tmp, task_id=f"task-stagger-{order}-"
+                                  f"{classification.lower()}")
+                (session, bundles, batch_id, child_by_task,
+                 parent_task_id) = fixture
+                first, second = bundles
+                failing_child = child_by_task[
+                    first.engineer_envelope.task_id]
+                completed_child = child_by_task[
+                    second.engineer_envelope.task_id]
+
+                def record_failure():
+                    session.store.record_engineer_terminal_marker(
+                        session.session_id, batch_id, failing_child,
+                        first.engineer_envelope.task_id,
+                        first.engineer_envelope.generation,
+                        first.envelope_hash, "failed", "child-run-failed",
+                        [], False, classification,
+                    )
+
+                def record_completed():
+                    session.store.record_engineer_terminal_marker(
+                        session.session_id, batch_id, completed_child,
+                        second.engineer_envelope.task_id,
+                        second.engineer_envelope.generation,
+                        second.envelope_hash, "completed",
+                        "child-run-completed", ["tool_success"], False, "",
+                    )
+
+                try:
+                    first_marker, second_marker = (
+                        (record_failure, record_completed)
+                        if order == "failure_first"
+                        else (record_completed, record_failure))
+                    first_marker()
+                    session._promote_engineer_terminal_markers()
+                    batch = session.store.get_engineer_batch(batch_id)
+                    self.assertEqual(batch["status"], "running")
+                    self.assertIsNone(batch["outcome"])
+                    second_marker()
+                finally:
+                    session.close()
+
+                reopened = ChatSession(
+                    Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                )
+                try:
+                    with patch.object(
+                        reopened, "recover_session",
+                        side_effect=AssertionError(
+                            "safety pause must stop recovery"),
+                    ), patch.object(
+                        reopened, "_start_durable_goal",
+                        side_effect=AssertionError(
+                            "safety pause must not restart runner"),
+                    ):
+                        result = reopened.goal_action({
+                            "action": "recover",
+                            "owner": "staggered-marker-recovery",
+                        })
+                    self.assertTrue(result["ok"], result)
+                    self.assertFalse(result.get("resumed", False))
+                    self.assertEqual(
+                        result["recovery"]["status"], "paused")
+                    self._assert_parent_goal_failure_projection(
+                        reopened, parent_task_id,
+                        status="paused", phase="safety",
+                        next_action=next_action,
+                        classification=classification,
+                        task_status="running",
+                    )
+                    batch = reopened.store.get_engineer_batch(batch_id)
+                    self.assertEqual(batch["status"], "failed")
+                    self.assertEqual(
+                        batch["outcome"]["classification"], classification)
+                    self.assertEqual(
+                        batch["outcome"]["parent_projection"], "applied")
+                    statuses = {
+                        child["child_id"]: child["status"]
+                        for child in batch["children"]
+                    }
+                    self.assertEqual(statuses[failing_child], "failed")
+                    self.assertEqual(statuses[completed_child], "completed")
+                finally:
+                    reopened.close()
+
+    def test_terminal_marker_promotion_aggregates_all_failed_children(self):
+        with TemporaryDirectory() as tmp:
+            fixture = self._two_child_parent_goal_fixture(
+                tmp, task_id="task-priority-multi")
+            (session, bundles, batch_id, child_by_task,
+             _parent_task_id) = fixture
+            first, second = bundles
+            try:
+                first_child = child_by_task[first.engineer_envelope.task_id]
+                second_child = child_by_task[second.engineer_envelope.task_id]
+                session.store.record_engineer_terminal_marker(
+                    session.session_id, batch_id, first_child,
+                    first.engineer_envelope.task_id,
+                    first.engineer_envelope.generation,
+                    first.envelope_hash, "failed", "child-run-provider",
+                    [], False, "PROVIDER_CONTENT_FILTER",
+                )
+                session._promote_engineer_terminal_markers()
+                batch = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(batch["status"], "running")
+                self.assertIsNone(batch["outcome"])
+                session.store.record_engineer_terminal_marker(
+                    session.session_id, batch_id, second_child,
+                    second.engineer_envelope.task_id,
+                    second.engineer_envelope.generation,
+                    second.envelope_hash, "failed", "child-run-refusal",
+                    [], False, "MODEL_REFUSAL",
+                )
+                session._promote_engineer_terminal_markers()
+                batch = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(batch["status"], "failed")
+                self.assertEqual(
+                    batch["outcome"]["classification"],
+                    "PROVIDER_CONTENT_FILTER")
+                self.assertEqual(
+                    batch["outcome"]["classifications"],
+                    ["MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER"])
+                self.assertEqual(
+                    batch["outcome"]["parent_projection"], "pending")
+            finally:
+                session.close()
+
+    def test_terminal_failed_batch_backfills_outcome_without_reopening(self):
+        with TemporaryDirectory() as tmp:
+            fixture = self._two_child_parent_goal_fixture(
+                tmp, task_id="task-legacy-outcome")
+            (session, bundles, batch_id, child_by_task,
+             _parent_task_id) = fixture
+            first, _second = bundles
+            try:
+                batch = session.store.get_engineer_batch(batch_id)
+                terminal_children = [
+                    {**child, "status": "failed"}
+                    for child in batch["children"]
+                ]
+                session.store.update_engineer_batch(
+                    session.session_id, batch_id, "failed",
+                    children=terminal_children, expected_status="running",
+                )
+                legacy = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(legacy["status"], "failed")
+                self.assertIsNone(legacy["outcome"])
+                child_id = child_by_task[first.engineer_envelope.task_id]
+                session.store.record_engineer_terminal_marker(
+                    session.session_id, batch_id, child_id,
+                    first.engineer_envelope.task_id,
+                    first.engineer_envelope.generation,
+                    first.envelope_hash, "failed", "child-run-legacy",
+                    [], False, "MODEL_REFUSAL",
+                )
+                session._promote_engineer_terminal_markers()
+                enriched = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(enriched["status"], "failed")
+                self.assertEqual(
+                    enriched["outcome"]["classification"], "MODEL_REFUSAL")
+                self.assertEqual(
+                    enriched["outcome"]["parent_projection"], "pending")
+                self.assertEqual(enriched["children"], legacy["children"])
+                session._promote_engineer_terminal_markers()
+                self.assertEqual(
+                    session.store.get_engineer_batch(batch_id)["outcome"],
+                    enriched["outcome"])
+            finally:
+                session.close()
+
+    def test_goal_recover_keeps_unclassified_blocked_marker_in_reconciliation(self):
+        with TemporaryDirectory() as tmp:
+            fixture = self._parent_goal_projection_fixture(
+                tmp, task_id="task-marker-unclassified")
+            (session, bundle, _bridge, _proposal, batch_id,
+             _parent_task_id, child_id) = fixture
+            try:
+                session.store.record_engineer_terminal_marker(
+                    session.session_id, batch_id, child_id,
+                    bundle.engineer_envelope.task_id,
+                    bundle.engineer_envelope.generation,
+                    bundle.envelope_hash, "failed", "child-run",
+                    [], True, "evidence_incomplete",
+                )
+            finally:
+                session.close()
+
+            reopened = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+            )
+            try:
+                result = reopened.goal_action({
+                    "action": "recover", "owner": "marker-recovery",
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "engineer_batch_recovery_required")
+                batch = reopened.store.get_engineer_batch(batch_id)
+                self.assertEqual(batch["status"], "recovery_required")
+                self.assertEqual(
+                    batch["children"][0]["status"], "needs_reconciliation")
+                self.assertNotIn("classification", batch["outcome"] or {})
+            finally:
+                reopened.close()
 
     def test_reconcile_engineer_batch_keeps_unclassified_blocked_for_recovery(self):
         with TemporaryDirectory() as tmp:

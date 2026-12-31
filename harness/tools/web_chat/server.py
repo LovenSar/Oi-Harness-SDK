@@ -2363,7 +2363,7 @@ class ChatSession:
         return result
 
     def _promote_engineer_terminal_markers(self) -> None:
-        """Promote only fully bound child markers into existing receipts."""
+        """Promote bound child markers into receipts and limited failure outcomes."""
         if self.store is None:
             return
         try:
@@ -2371,7 +2371,11 @@ class ChatSession:
         except Exception:
             return
         for batch in batches:
-            if batch.get("status") in {"completed", "failed"}:
+            batch_status = str(batch.get("status") or "")
+            if batch_status == "completed":
+                continue
+            backfill_outcome_only = batch_status == "failed"
+            if backfill_outcome_only and batch.get("outcome") is not None:
                 continue
             markers = batch.get("terminal_markers")
             children = batch.get("children")
@@ -2466,19 +2470,14 @@ class ChatSession:
                 if isinstance(marker, Mapping)
             }
             projected: list[dict[str, Any]] = []
+            failure_entries: list[tuple[str, str]] = []
             for child in children:
                 child_id = child.get("child_id")
-                if (not isinstance(child_id, str)
-                        or ("receipt_hash" in child and
-                            "receipt_authority" in child)):
+                if not isinstance(child_id, str):
                     continue
                 marker = marker_by_child.get(child_id)
                 if not isinstance(marker, Mapping):
                     continue
-                update: dict[str, Any] = {
-                    "child_id": child_id,
-                    "status": "needs_reconciliation",
-                }
                 bundle = bundles_by_child.get(child_id)
                 envelope = (bundle.engineer_envelope
                             if bundle is not None else None)
@@ -2504,6 +2503,26 @@ class ChatSession:
                             for ref in refs)
                     and marker.get("needs_reconciliation") is False
                 )
+                if bound and str(marker.get("status")) == "failed":
+                    classification = _safe_goal_failure_classification(
+                        marker.get("reason_code"))
+                    failure_entries.append((
+                        classification
+                        if classification in _SAFE_ERROR_ROUTES
+                        else "UNKNOWN_ERROR",
+                        "unknown",
+                    ))
+                # A terminal failed batch may be enriched once with its
+                # durable outcome, but its children are never reopened.
+                if backfill_outcome_only:
+                    continue
+                if ("receipt_hash" in child and
+                        "receipt_authority" in child):
+                    continue
+                update: dict[str, Any] = {
+                    "child_id": child_id,
+                    "status": "needs_reconciliation",
+                }
                 if not bound:
                     projected.append(update)
                     continue
@@ -2529,7 +2548,25 @@ class ChatSession:
                 except Exception:
                     pass
                 projected.append(update)
-            if not projected:
+            durable_outcome = None
+            if any(
+                    classification in _SAFE_ERROR_ROUTES
+                    for classification, _ in failure_entries):
+                selected = sorted(
+                    failure_entries,
+                    key=lambda item: (
+                        -_goal_failure_priority(item[0]), item[0], item[1]),
+                )[0]
+                durable_outcome = {
+                    "classification": selected[0],
+                    "error_code": selected[1],
+                    "classifications": sorted({
+                        classification
+                        for classification, _ in failure_entries
+                    }),
+                    "parent_projection": "pending",
+                }
+            if not projected and durable_outcome is None:
                 continue
             try:
                 self.store.reconcile_engineer_batch(
@@ -2540,6 +2577,7 @@ class ChatSession:
                     evidence_allowlist=evidence_allowlists,
                     rubric_hashes=rubric_hashes,
                     expected_generations=expected_generations,
+                    outcome=durable_outcome,
                 )
             except Exception:
                 continue
@@ -7363,6 +7401,30 @@ class ChatSession:
                 selected_bundle=initial_bundle)
         if deferred_capability_error is None:
             self._promote_engineer_terminal_markers()
+            try:
+                projected_failures = (
+                    self._flush_engineer_batch_failure_projections(
+                        goal_id=str(initial_goal.get("goal_id") or "")
+                        if isinstance(initial_goal, Mapping) else "")
+                )
+            except Exception:
+                projected_failures = 0
+            if projected_failures:
+                with self.lock:
+                    projected_goal = self._goal_copy_locked()
+                recovery_status = (
+                    str(projected_goal.get("status") or "paused")
+                    if isinstance(projected_goal, Mapping) else "paused"
+                )
+                result = self._goal_result(
+                    True, resumed=False, reconciled=True,
+                    recovery={
+                        "kind": "engineer_batch_failure",
+                        "status": recovery_status,
+                    },
+                )
+                self._publish_goal_recovery_result(result)
+                return result
 
         def has_valid_receipts(batch: Mapping[str, Any]) -> bool:
             """Accept recovery only when every persisted child has an OI receipt."""

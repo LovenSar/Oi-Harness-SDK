@@ -18,7 +18,7 @@ from oi_core.engineer_envelope import (
     evidence_ref_satisfies,
     tool_evidence_refs,
 )
-from oi_core.errors import ModelResponseErrorKind
+from oi_core.errors import ModelErrorKind, ModelResponseErrorKind
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet, GoalDecision
 from oi_core.tools import ToolEffect
 
@@ -64,6 +64,24 @@ _GOAL_FAILURE_CLASSIFICATIONS = frozenset({
 def _stable_run_error_classification(error_kind: str) -> str:
     """Map runtime request kinds to stable Web Goal classifications."""
     return _RUN_ERROR_CLASSIFICATIONS.get(error_kind, error_kind)
+
+
+def _safe_blocked_response_classification(value: Any) -> tuple[str, str] | None:
+    """Project one blocked response kind to a whitelisted route or no decision."""
+    raw = getattr(value, "value", value)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    raw = raw.strip()
+    if raw in _SAFE_ERROR_ROUTES:
+        return raw, ModelErrorKind.UNKNOWN.value
+    try:
+        error_code = ModelErrorKind(raw).value
+    except (TypeError, ValueError):
+        return None
+    classification = _stable_run_error_classification(error_code)
+    if classification not in _SAFE_ERROR_ROUTES:
+        return None
+    return classification, error_code
 
 
 class WebGoalTaskAdapter:

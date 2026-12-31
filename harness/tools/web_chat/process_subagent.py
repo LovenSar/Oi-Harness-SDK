@@ -14,6 +14,7 @@ from oi_core.tasks.process_worker import WorkerProduct
 from oi_core.tasks.protocol import outcome_for_run_status
 from oi_core.tasks.process_worker_api import from_wire, tool_specs_from_wire
 from ..subagent_process_runtime import build_agent_runtime
+from .goal_bridge import _safe_blocked_response_classification
 from .model import OpenAIChatAdapter
 from .prompt_profiles import sha256_utf8
 
@@ -78,7 +79,18 @@ class _EngineerTerminalMarkerRuntime:
         except Exception:
             status = "failed"
         needs_reconciliation = status == "needs_reconciliation"
-        if status not in {"completed", "failed", "cancelled", "timed_out", "killed"}:
+        classification = ""
+        if str(raw_status) == "blocked":
+            blocked = _safe_blocked_response_classification(
+                getattr(result, "error_kind", ""))
+            if blocked is not None:
+                classification = blocked[0]
+                status = "failed"
+                needs_reconciliation = False
+        if (not classification
+                and status not in {
+                    "completed", "failed", "cancelled", "timed_out", "killed",
+                }):
             status = "failed"
             needs_reconciliation = True
         refs = set(self._executor.evidence_refs)
@@ -95,7 +107,8 @@ class _EngineerTerminalMarkerRuntime:
             )
             if not refs or not required.issubset(refs):
                 needs_reconciliation = True
-        reason_code = "evidence_incomplete" if needs_reconciliation else ""
+        reason_code = classification or (
+            "evidence_incomplete" if needs_reconciliation else "")
         database = self._marker.get("store_path")
         if not isinstance(database, str) or not database.strip():
             return

@@ -73,6 +73,30 @@ def _run_engineer_terminal_marker_child(
         raise AssertionError("child runtime result contract failed")
 
 
+def _run_blocked_engineer_terminal_marker_child(
+        database: str, bundle_payload: dict, error_kind: str) -> None:
+    """Persist one blocked child's known classification from a spawned process."""
+    bundle = GoalContractBundle.from_dict(bundle_payload)
+    runtime = _EngineerTerminalMarkerRuntime(
+        _InnerRuntime(SimpleNamespace(
+            status="blocked",
+            run_id="child-run",
+            error_kind=error_kind,
+            error="REFUSAL_SECRET",
+        )),
+        SimpleNamespace(evidence_refs=set()),
+        {
+            "store_path": database,
+            "session_id": "web-chat",
+            "batch_id": "batch-marker",
+            "child_id": "child-marker",
+        },
+        bundle.engineer_envelope,
+        "",
+    )
+    runtime.run()
+
+
 def _bundle() -> GoalContractBundle:
     intent = IntentSlice(
         intent_id="intent-marker",
@@ -153,6 +177,124 @@ def _approved_proposal(bundle: GoalContractBundle) -> dict:
 
 
 class EngineerTerminalMarkerTests(unittest.TestCase):
+    def test_blocked_marker_keeps_only_known_classification_after_reopen(self):
+        for error_kind in ("MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER"):
+            with self.subTest(error_kind=error_kind), TemporaryDirectory() as root:
+                bundle = _bundle()
+                database = Path(root) / "runtime.sqlite3"
+                store = SQLiteRuntimeStore(database)
+                try:
+                    _create_running_batch(store, bundle)
+                    runtime = _EngineerTerminalMarkerRuntime(
+                        _InnerRuntime(SimpleNamespace(
+                            status="blocked",
+                            run_id="child-run",
+                            error_kind=error_kind,
+                            error="REFUSAL_SECRET",
+                        )),
+                        SimpleNamespace(evidence_refs=set()),
+                        {
+                            "store_path": str(database),
+                            "session_id": "web-chat",
+                            "batch_id": "batch-marker",
+                            "child_id": "child-marker",
+                        },
+                        bundle.engineer_envelope,
+                        root,
+                    )
+                    runtime.run()
+                finally:
+                    store.close()
+
+                reopened = SQLiteRuntimeStore(database)
+                try:
+                    marker = reopened.list_engineer_terminal_markers(
+                        "web-chat", "batch-marker")[0]
+                    self.assertEqual(marker["status"], "failed")
+                    self.assertFalse(marker["needs_reconciliation"])
+                    self.assertEqual(marker["reason_code"], error_kind)
+                    self.assertNotIn("REFUSAL_SECRET", str(marker))
+                finally:
+                    reopened.close()
+
+    def test_unclassified_blocked_and_waiting_approval_keep_reconciliation(self):
+        cases = (
+            ("blocked", "UNRECOGNIZED_SECRET"),
+            ("waiting_approval", "MODEL_REFUSAL"),
+        )
+        for status, error_kind in cases:
+            with self.subTest(status=status), TemporaryDirectory() as root:
+                bundle = _bundle()
+                database = Path(root) / "runtime.sqlite3"
+                store = SQLiteRuntimeStore(database)
+                try:
+                    _create_running_batch(store, bundle)
+                    runtime = _EngineerTerminalMarkerRuntime(
+                        _InnerRuntime(SimpleNamespace(
+                            status=status,
+                            run_id="child-run",
+                            error_kind=error_kind,
+                            error="REFUSAL_SECRET",
+                        )),
+                        SimpleNamespace(evidence_refs=set()),
+                        {
+                            "store_path": str(database),
+                            "session_id": "web-chat",
+                            "batch_id": "batch-marker",
+                            "child_id": "child-marker",
+                        },
+                        bundle.engineer_envelope,
+                        root,
+                    )
+                    runtime.run()
+                    marker = store.list_engineer_terminal_markers(
+                        "web-chat", "batch-marker")[0]
+                    self.assertEqual(marker["status"], "failed")
+                    self.assertTrue(marker["needs_reconciliation"])
+                    self.assertEqual(marker["reason_code"], "evidence_incomplete")
+                    self.assertNotIn("SECRET", str(marker))
+                finally:
+                    store.close()
+
+    def test_spawned_blocked_marker_preserves_classification_after_reopen(self):
+        for error_kind in ("MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER"):
+            with self.subTest(error_kind=error_kind), TemporaryDirectory() as root:
+                bundle = _bundle()
+                database = Path(root) / "runtime.sqlite3"
+                store = SQLiteRuntimeStore(database)
+                try:
+                    _create_running_batch(store, bundle)
+                finally:
+                    store.close()
+                context = multiprocessing.get_context("spawn")
+                child = context.Process(
+                    target=_run_blocked_engineer_terminal_marker_child,
+                    args=(str(database), bundle.to_dict(), error_kind),
+                )
+                child.start()
+                try:
+                    child.join(timeout=30)
+                    if child.is_alive():
+                        child.terminate()
+                        child.join(timeout=5)
+                        self.fail("blocked marker child did not exit")
+                    self.assertEqual(child.exitcode, 0)
+                finally:
+                    if child.is_alive():
+                        child.terminate()
+                        child.join(timeout=5)
+
+                reopened = SQLiteRuntimeStore(database)
+                try:
+                    marker = reopened.list_engineer_terminal_markers(
+                        "web-chat", "batch-marker")[0]
+                    self.assertEqual(marker["status"], "failed")
+                    self.assertFalse(marker["needs_reconciliation"])
+                    self.assertEqual(marker["reason_code"], error_kind)
+                    self.assertNotIn("REFUSAL_SECRET", str(marker))
+                finally:
+                    reopened.close()
+
     def test_child_terminal_marker_is_secret_free_and_idempotent(self):
         bundle = _bundle()
         with TemporaryDirectory() as root:
