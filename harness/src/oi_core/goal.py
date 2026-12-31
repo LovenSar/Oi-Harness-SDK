@@ -946,8 +946,11 @@ class GoalController:
         """显式恢复最近一次原子快照。"""
         return self.load_state()
 
-    def confirm_handoff(self, *, handoff_id: str, generation: int,
-                        intent_hash: str, envelope_hash: str) -> GoalState:
+    def confirm_handoff(
+            self, *, handoff_id: str, generation: int,
+            intent_hash: str, envelope_hash: str,
+            persist: Callable[[Mapping[str, Any]], bool] | None = None,
+    ) -> GoalState:
         """确认新运行已绑定当前Replay handoff后再恢复执行。"""
         state = self.load_state()
         bundle = self.contract_bundle
@@ -969,13 +972,32 @@ class GoalController:
             state.handoff_confirmed = False
             self._write_state()
             raise ValueError("handoff confirmation binding mismatch")
-        state.handoff_confirmed = True
-        state.status = "running"
-        state.phase = "takeover_confirmed"
-        state.next_action = "continue"
-        state.reason = ""
-        self._write_state()
-        return state
+        if persist is not None and not callable(persist):
+            raise TypeError("handoff persistence callback must be callable")
+        candidate = GoalState.from_dict(state.to_dict())
+        candidate.handoff_confirmed = True
+        candidate.status = "running"
+        candidate.phase = "takeover_confirmed"
+        candidate.next_action = "continue"
+        candidate.reason = ""
+        if persist is None:
+            self._state = candidate
+            self._write_state()
+            return self._require_state()
+        candidate.revision = state.revision + 1
+        try:
+            committed = persist(candidate.to_dict())
+        except Exception as exc:
+            raise ValueError(
+                "handoff confirmation persistence failed"
+            ) from exc
+        if not committed:
+            raise ValueError("handoff confirmation persistence failed")
+        # SQLite snapshot is the transactional authority. Only project the
+        # confirmed sidecar after that paired commit succeeded.
+        self._state = candidate
+        self._replace_state_projection()
+        return candidate
 
     def _write_state(self) -> None:
         state = self._require_state()

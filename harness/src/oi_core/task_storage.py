@@ -234,12 +234,18 @@ class TaskStorageMixin:
             checkpoint_ref: str, goal_state: Mapping[str, Any], *,
             expected_snapshot_revision: int | None = None,
             expected_snapshot_sha256: str | None = None,
-            expected_task_status: str | None = None) -> bool:
+            expected_task_status: str | None = None,
+            allow_context_handoff_generation_advance: bool = False) -> bool:
         """Commit task status and its Goal snapshot in one SQLite transaction.
 
         ``goal.json`` remains a projection file. The snapshot is the durable
         recovery source for the logical Goal/task pair after a crash between
         SQLite commit and projection refresh.
+
+        ``allow_context_handoff_generation_advance`` permits one exact
+        ContextHandoff snapshot from an older nonterminal task generation to
+        advance with the current generation. Ordinary commits still require
+        the snapshot generation to match.
         """
         self._require_identifier("task_id", task_id)
         if type(expected_generation) is not int or expected_generation < 1:
@@ -267,6 +273,13 @@ class TaskStorageMixin:
         if (expected_task_status is not None
                 and expected_task_status not in TASK_STATUSES):
             raise RuntimeStoreError("expected task status is not supported")
+        if type(allow_context_handoff_generation_advance) is not bool:
+            raise RuntimeStoreError(
+                "context handoff generation advance flag must be boolean")
+        if (allow_context_handoff_generation_advance
+                and expected_snapshot_revision is None):
+            raise RuntimeStoreError(
+                "context handoff generation advance requires an exact snapshot CAS")
         state_json = encode_json(dict(goal_state))
         state_sha256 = hashlib.sha256(state_json.encode("utf-8")).hexdigest()
         now = time.time()
@@ -278,9 +291,30 @@ class TaskStorageMixin:
                 (task_id,),
             ).fetchone()
             if expected_snapshot_revision is not None:
+                if allow_context_handoff_generation_advance:
+                    guarded_task = db.execute(
+                        "SELECT generation,status FROM tasks WHERE id=?",
+                        (task_id,),
+                    ).fetchone()
+                    if (guarded_task is None
+                            or int(guarded_task["generation"])
+                            != expected_generation
+                            or guarded_task["status"] in TERMINAL_TASK_STATUSES):
+                        return False
+                current_generation = (
+                    int(current_snapshot["generation"])
+                    if current_snapshot is not None else None
+                )
+                generation_matches = (
+                    current_generation == expected_generation
+                    or (
+                        allow_context_handoff_generation_advance
+                        and current_generation is not None
+                        and 1 <= current_generation < expected_generation
+                    )
+                )
                 if (current_snapshot is None
-                        or int(current_snapshot["generation"])
-                        != expected_generation
+                        or not generation_matches
                         or int(current_snapshot["revision"])
                         != expected_snapshot_revision
                         or current_snapshot["state_sha256"]

@@ -715,6 +715,53 @@ def test_handoff_confirmation_mismatch_requires_recovery(tmp_path: Path):
     assert controller.load_state().status == "recovery_required"
 
 
+def test_confirm_handoff_persists_before_projection(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    state_path = tmp_path / "confirm-atomic.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle),
+        _ScriptedAdapter([GoalDecision(True, "paused")]),
+    )
+    controller.run()
+    before = state_path.read_bytes()
+    seen = []
+
+    def reject(candidate):
+        assert state_path.read_bytes() == before
+        seen.append(candidate)
+        return False
+
+    with pytest.raises(ValueError, match="persistence failed"):
+        controller.confirm_handoff(
+            handoff_id=bundle.handoff_id,
+            generation=bundle.intent_slice.generation,
+            intent_hash=bundle.intent_hash,
+            envelope_hash=bundle.envelope_hash,
+            persist=reject,
+        )
+    assert state_path.read_bytes() == before
+    assert controller.load_state().handoff_confirmed is False
+    assert seen[0]["handoff_confirmed"] is True
+    assert seen[0]["revision"] == controller.load_state().revision + 1
+
+    def accept(candidate):
+        assert state_path.read_bytes() == before
+        assert candidate["revision"] == seen[0]["revision"]
+        return True
+
+    confirmed = controller.confirm_handoff(
+        handoff_id=bundle.handoff_id,
+        generation=bundle.intent_slice.generation,
+        intent_hash=bundle.intent_hash,
+        envelope_hash=bundle.envelope_hash,
+        persist=accept,
+    )
+    assert confirmed.handoff_confirmed is True
+    assert confirmed.revision == seen[0]["revision"]
+    assert GoalState.from_dict(json.loads(
+        state_path.read_text(encoding="utf-8"))) == confirmed
+
+
 def test_verified_completion_rejects_unverified_completed(tmp_path: Path):
     completed = _ScriptedAdapter([
         GoalDecision(True, "completed", progress=True, verified=True, evidence_refs=("e1",)),

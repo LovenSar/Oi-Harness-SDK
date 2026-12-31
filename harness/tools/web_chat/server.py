@@ -258,6 +258,7 @@ GOAL_ACTIVE_STATUSES = frozenset({
     "taken_over", "recovering", "recovery_required", "paused",
 })
 _GOAL_TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed"})
+_TASK_TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed"})
 _GOAL_SEALED_PROJECTION_STATUSES = frozenset({
     "completed", "cancelled", "failed", "deadline", "budget_exhausted",
     "budget_exceeded",
@@ -6458,27 +6459,97 @@ class ChatSession:
                     if pending_handoff is None:
                         return False, "context handoff contract is missing"
                     try:
-                        confirmed_state = controller.confirm_handoff(
+                        confirm_kwargs: dict[str, Any] = {}
+                        persist_snapshot = getattr(
+                            self.store, "commit_task_turn_with_goal_snapshot",
+                            None,
+                        )
+                        get_task = getattr(self.store, "get_task", None)
+                        get_goal_snapshot = getattr(
+                            self.store, "get_goal_snapshot", None,
+                        )
+                        snapshot_commit = callable(persist_snapshot)
+                        snapshot_store = (
+                            snapshot_commit and callable(get_task)
+                            and callable(get_goal_snapshot)
+                        )
+                        if snapshot_commit and not snapshot_store:
+                            return False, "context handoff snapshot store is incomplete"
+                        initial_task = get_task(bridge.task_id) if snapshot_store else None
+                        pending_task_id = str(getattr(
+                            pending_state, "task_id", "") or "")
+                        if snapshot_store and initial_task is None and pending_task_id:
+                            return False, "context handoff bound task is missing"
+                        if snapshot_store and initial_task is not None:
+                            def persist_confirmation(
+                                    candidate: Mapping[str, Any]) -> bool:
+                                task = get_task(bridge.task_id)
+                                if task is None:
+                                    return False
+                                candidate_task_id = str(
+                                    candidate.get("task_id") or "")
+                                if (candidate_task_id
+                                        and candidate_task_id != bridge.task_id):
+                                    return False
+                                task_generation = task.get("generation")
+                                if (type(task_generation) is not int
+                                        or task_generation < 1):
+                                    return False
+                                snapshot = get_goal_snapshot(bridge.task_id)
+                                if (isinstance(snapshot, Mapping)
+                                        and snapshot.get("state") == candidate):
+                                    return (
+                                        snapshot.get("revision")
+                                        == candidate.get("revision")
+                                    )
+                                task_status = str(task.get("status") or "")
+                                if (not task_status
+                                        or task_status in _TASK_TERMINAL_STATUSES):
+                                    return False
+                                cas: dict[str, Any] = {}
+                                if snapshot is not None:
+                                    if not isinstance(snapshot, Mapping):
+                                        return False
+                                    snapshot_generation = snapshot.get("generation")
+                                    snapshot_revision = snapshot.get("revision")
+                                    snapshot_sha256 = snapshot.get("state_sha256")
+                                    candidate_revision = candidate.get("revision")
+                                    if (type(snapshot_generation) is not int
+                                            or snapshot_generation < 1
+                                            or snapshot_generation > task_generation
+                                            or type(snapshot_revision) is not int
+                                            or type(candidate_revision) is not int
+                                            or candidate_revision
+                                            != snapshot_revision + 1
+                                            or not isinstance(snapshot_sha256, str)):
+                                        return False
+                                    cas = {
+                                        "expected_snapshot_revision":
+                                            snapshot_revision,
+                                        "expected_snapshot_sha256":
+                                            snapshot_sha256,
+                                    }
+                                    if snapshot_generation < task_generation:
+                                        cas[
+                                            "allow_context_handoff_generation_advance"
+                                        ] = True
+                                return bool(persist_snapshot(
+                                    bridge.task_id,
+                                    task_generation,
+                                    task_status,
+                                    str(task.get("checkpoint_ref") or ""),
+                                    candidate,
+                                    expected_task_status=task_status,
+                                    **cas,
+                                ))
+                            confirm_kwargs["persist"] = persist_confirmation
+                        controller.confirm_handoff(
                             handoff_id=pending_handoff.handoff_id,
                             generation=self.goal_contract_bundle.intent_slice.generation,
                             intent_hash=self.goal_contract_bundle.intent_hash,
                             envelope_hash=self.goal_contract_bundle.envelope_hash,
+                            **confirm_kwargs,
                         )
-                        persist_snapshot = getattr(
-                            self.store, "commit_task_turn_with_goal_snapshot", None)
-                        get_task = getattr(self.store, "get_task", None)
-                        if callable(persist_snapshot) and callable(get_task):
-                            task = get_task(bridge.task_id)
-                            if task is not None:
-                                if not persist_snapshot(
-                                        bridge.task_id,
-                                        int(task["generation"]),
-                                        str(task["status"]),
-                                        str(task.get("checkpoint_ref") or ""),
-                                        confirmed_state.to_dict()):
-                                    return False, (
-                                        "context handoff confirmation snapshot "
-                                        "could not be persisted")
                     except Exception as exc:
                         return False, (
                             "context handoff confirmation failed: "

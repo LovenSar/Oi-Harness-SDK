@@ -2665,6 +2665,70 @@ def test_goal_snapshot_rejects_lower_revision_without_advancing_task(
     assert snapshot["state"] == high
 
 
+def test_goal_snapshot_cas_advances_context_handoff_generation(
+        runtime_store: SQLiteRuntimeStore):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued")
+    first = {"revision": 1, "status": "paused"}
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "before-handoff", first)
+    before = runtime_store.get_goal_snapshot("task-1")
+    renewed = runtime_store.renew_task_generation("task-1")
+    assert renewed["generation"] == 2
+    second = {"revision": 2, "status": "running"}
+
+    assert not runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 2, "running", "after-handoff", second,
+        expected_snapshot_revision=before["revision"],
+        expected_snapshot_sha256=before["state_sha256"],
+        expected_task_status="running",
+    )
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 2, "running", "after-handoff", second,
+        expected_snapshot_revision=before["revision"],
+        expected_snapshot_sha256=before["state_sha256"],
+        expected_task_status="running",
+        allow_context_handoff_generation_advance=True,
+    )
+
+    snapshot = runtime_store.get_goal_snapshot("task-1")
+    assert snapshot is not None
+    assert snapshot["generation"] == 2
+    assert snapshot["revision"] == 2
+    assert snapshot["state"] == second
+
+
+@pytest.mark.parametrize(
+    "terminal_status", ["completed", "failed", "cancelled"])
+def test_goal_snapshot_cas_rejects_handoff_advance_for_terminal_task(
+        runtime_store: SQLiteRuntimeStore, terminal_status: str):
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued")
+    first = {"revision": 1, "status": "paused"}
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "before-handoff", first)
+    before = runtime_store.get_goal_snapshot("task-1")
+    runtime_store.renew_task_generation("task-1")
+    assert runtime_store.commit_task_turn(
+        "task-1", 2, terminal_status, "before-handoff")
+    second = {"revision": 2, "status": "running"}
+
+    assert not runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 2, terminal_status, "after-handoff", second,
+        expected_snapshot_revision=before["revision"],
+        expected_snapshot_sha256=before["state_sha256"],
+        expected_task_status=terminal_status,
+        allow_context_handoff_generation_advance=True,
+    )
+
+    snapshot = runtime_store.get_goal_snapshot("task-1")
+    assert snapshot == before
+    task = runtime_store.get_task("task-1")
+    assert task is not None
+    assert task["status"] == terminal_status
+    assert task["checkpoint_ref"] == "before-handoff"
+
+
 def test_goal_snapshot_revision_guard_holds_across_spawned_processes(
         tmp_path: Path):
     """Independent SQLite connections preserve the higher same-generation revision."""
