@@ -127,7 +127,8 @@ class AdvisorPlanService:
     def _request_payload(
             *, goal_id: str, generation: int, objective: str, acceptance: str,
             prohibitions: Sequence[str], authorized_tools: Sequence[str],
-            authorized_paths: Sequence[str], report_schema: str) -> str:
+            authorized_paths: Sequence[str], report_schema: str,
+            replan_context: Mapping[str, Any] | None = None) -> str:
         payload = {
             "schema_version": 1,
             "goal_id": goal_id,
@@ -159,6 +160,8 @@ class AdvisorPlanService:
                 },
             },
         }
+        if replan_context is not None:
+            payload["replan_context"] = dict(replan_context)
         return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
     @staticmethod
@@ -267,6 +270,114 @@ class AdvisorPlanService:
             if engineer_prompt_profile is not None
             else self.engineer_prompt_profile
         )
+        try:
+            planner = AdvisorIntentPlanner(
+                goal_id=goal_id, parent_intent_hash=parent_intent_hash,
+                generation=generation, authorized_tools=authorized_tools,
+                authorized_paths=authorized_paths, report_schema=report_schema,
+                engineer_prompt_profile=engineer_profile,
+            )
+            user_content = self._request_payload(
+                goal_id=goal_id, generation=generation, objective=objective,
+                acceptance=acceptance, prohibitions=prohibitions,
+                authorized_tools=authorized_tools, authorized_paths=authorized_paths,
+                report_schema=report_schema,
+            )
+        except (AdvisorPlanError, TypeError, ValueError, KeyError):
+            return self._failure("ADVISOR_PLAN_INVALID", started=started,
+                                 reason="host planning contract is invalid", profile=profile)
+        return self._execute_plan(
+            planner, user_content,
+            started=started, profile=profile,
+            engineer_profile=engineer_profile,
+            system_prompt=system_prompt, max_output_tokens=max_output_tokens,
+            response_format=response_format, cancel_event=cancel_event,
+            deadline=deadline, request_budget=request_budget,
+        )
+
+    def replan(
+            self, previous_bundle: GoalContractBundle,
+            failure_evidence: Sequence[str], *,
+            objective: str, acceptance: str,
+            prohibitions: Sequence[str] | None = None,
+            prompt_profile: PromptProfile | None = None,
+            engineer_prompt_profile: PromptProfile | None = None,
+            system_prompt: str | None = None,
+            max_output_tokens: int | None = None,
+            response_format: str | None = None,
+            cancel_event: Any | None = None,
+            deadline: float | None = None,
+            request_budget: RequestAttemptBudget | None = None,
+    ) -> AdvisorPlanResult:
+        """Generate one bounded next-generation proposal without executing it."""
+        started = time.monotonic()
+        profile = prompt_profile if prompt_profile is not None else self.prompt_profile
+        if not isinstance(previous_bundle, GoalContractBundle):
+            return self._failure(
+                "ADVISOR_PLAN_INVALID", started=started,
+                reason="host replan contract is invalid", profile=profile)
+        previous_intent = previous_bundle.intent_slice
+        previous_envelope = previous_bundle.engineer_envelope
+        host_classification = self._host_input_classification(
+            objective=objective, acceptance=acceptance,
+            authorized_tools=previous_envelope.tool_allowlist,
+            authorized_paths=previous_envelope.path_allowlist,
+        )
+        if host_classification is not None:
+            classification, reason = host_classification
+            return self._failure(
+                classification, started=started, reason=reason, profile=profile)
+        selected_engineer = (
+            engineer_prompt_profile
+            if engineer_prompt_profile is not None
+            else self.engineer_prompt_profile
+        )
+        try:
+            planner = AdvisorIntentPlanner.for_replan(
+                previous_bundle, failure_evidence,
+                engineer_prompt_profile=selected_engineer,
+            )
+            inherited_prohibitions = (
+                previous_intent.prohibitions
+                if prohibitions is None else prohibitions
+            )
+            user_content = self._request_payload(
+                goal_id=planner.goal_id, generation=planner.generation,
+                objective=objective, acceptance=acceptance,
+                prohibitions=inherited_prohibitions,
+                authorized_tools=previous_envelope.tool_allowlist,
+                authorized_paths=previous_envelope.path_allowlist,
+                report_schema=planner.report_schema,
+                replan_context={
+                    "parent_intent_hash": planner.parent_intent_hash,
+                    "failure_evidence": list(failure_evidence),
+                    "inherited_evidence_refs": list(planner.inherited_evidence_refs),
+                },
+            )
+        except (AdvisorPlanError, TypeError, ValueError, KeyError):
+            return self._failure(
+                "ADVISOR_PLAN_INVALID", started=started,
+                reason="host replan contract is invalid", profile=profile)
+        return self._execute_plan(
+            planner, user_content,
+            started=started, profile=profile,
+            engineer_profile=planner.engineer_prompt_profile,
+            system_prompt=system_prompt, max_output_tokens=max_output_tokens,
+            response_format=response_format, cancel_event=cancel_event,
+            deadline=deadline, request_budget=request_budget,
+        )
+
+    def _execute_plan(
+            self, planner: AdvisorIntentPlanner, user_content: str, *,
+            started: float, profile: PromptProfile | None,
+            engineer_profile: PromptProfile | None,
+            system_prompt: str | None,
+            max_output_tokens: int | None,
+            response_format: str | None,
+            cancel_event: Any | None,
+            deadline: float | None,
+            request_budget: RequestAttemptBudget | None,
+    ) -> AdvisorPlanResult:
         model = str(getattr(self.adapter, "model", "") or "")
         if (not isinstance(profile, PromptProfile) or
                 not callable(getattr(self.adapter, "complete_with_context", None)) or
@@ -294,22 +405,6 @@ class AdvisorPlanService:
         if not isinstance(system_prompt, str) or not system_prompt.strip():
             return self._failure("ADVISOR_PLAN_INVALID", started=started,
                                  reason="system_prompt must be non-empty", profile=profile)
-        try:
-            planner = AdvisorIntentPlanner(
-                goal_id=goal_id, parent_intent_hash=parent_intent_hash,
-                generation=generation, authorized_tools=authorized_tools,
-                authorized_paths=authorized_paths, report_schema=report_schema,
-                engineer_prompt_profile=engineer_profile,
-            )
-            user_content = self._request_payload(
-                goal_id=goal_id, generation=generation, objective=objective,
-                acceptance=acceptance, prohibitions=prohibitions,
-                authorized_tools=authorized_tools, authorized_paths=authorized_paths,
-                report_schema=report_schema,
-            )
-        except (AdvisorPlanError, TypeError, ValueError, KeyError):
-            return self._failure("ADVISOR_PLAN_INVALID", started=started,
-                                 reason="host planning contract is invalid", profile=profile)
         if self.prompt_profile_resolver is not None:
             try:
                 resolver = getattr(self.prompt_profile_resolver,

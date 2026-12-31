@@ -5592,3 +5592,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　定向测试覆盖合法换代、保留旧证据并去重追加、拒绝旧代次和跳代、接受工具与路径收窄、拒绝工具与路径扩张、拒绝空或畸形失败证据，以及Prompt profile默认继承和显式重绑。未派生`for_replan`时，调用方没有带父链与收缩上限的入口；若去掉代次、父哈希、Allowlist或证据合并约束之一，对应负例会被错误接受或历史证据被覆盖。`test_orchestration_intent_planner.py`最终为29项通过。
 - **位置与批准边界**　重规划推导留在内核纯契约层，不调用模型、不写数据库、不启动任务。它只返回待审提案，不能自行持久化或执行；宿主仍须走现有Goal提案审批，先创建`pending`提案，再经显式`approve_plan`后才能绑定并启动，相关既有回归位于`harness/tools/web_chat/server.py`与`test_web_chat_goal_svip.py`。
 - **适用边界**　本次只闭合“上一份失败Bundle到下一代有界候选计划”的契约，不证明顾问已能自动产出重规划文本，也没有接入Web API/SSE、自动调度或真实SVIP重规划流程。失败证据由可信宿主提供；`PromptProfile`可在派生时显式重绑，但不会自动触发上下文交接，也不处理跨模型Provider缓存迁移。后续应先做离线端到端夹具，再用同一真实SVIP任务做五次同口径消融。
+
+### 2026-12-31　顾问服务接入安全重规划并完成真实SVIP五次探针
+
+- **原始问题**　上一提交已经提供`for_replan`纯契约，但`AdvisorPlanService`只构造首次规划器。若实验脚本直接调用模型再自行解析，就会绕过统一的工具禁用、Prompt profile模板哈希、Token预算、拒答分类和Provider过滤分类。
+- **最小方案**　从现有`AdvisorPlanService.plan`抽出共享的`_execute_plan`，让`plan`和新增`replan`复用同一条模型请求、预算、分类与解析路径。`replan`只从上一Bundle派生代次、父Intent哈希、工具/路径上限和默认禁止事项，并在稀疏请求中附带不透明失败证据引用；它不发送原始工具输出，不调用工具，不持久化，也不启动工程师。工程师Prompt profile默认沿用上一Envelope，调用方也可显式传入另一个通过校验的profile。
+- **离线消融证据**　新增服务层用例覆盖合法下代计划、证据追加、工具与路径收缩、继承和重绑工程师Profile、拒绝越权或错代模型输出、`MODEL_REFUSAL`与`PROVIDER_CONTENT_FILTER`分离，以及非法宿主输入在模型调用前拒绝。`test_orchestration_advisor_service.py`为28项通过；与Intent planner、Envelope和Goal相邻回归合计148项通过；全量`test_web_chat_goal_svip.py`为216项通过、69个子测试通过。
+- **真实SVIP五次探针**　固定`deepseek-v4.1-flash-1214`、内置`model_prompt.deepseek.structured@5`和工程师`model_prompt.astra.authorization_first@2`，从已有历史证据的第二代Bundle派生第三代计划；每次独立预算1次、30000 Token，最大输出8192，同任务同验收标准。5次中4次为`accepted`，均生成第3代、父哈希绑定上一Intent、仅保留`read_file`与`allowed-1.txt`，并保留`verifier:historical-warning`后追加`verifier:missing-read-evidence`。4次普通规划基线对同一原始响应也通过，但`evidence_refs`为空，证明若没有`for_replan`的继承证据合并会丢失重规划来源。
+- **失败样本与统计**　第1次原始JSON漏掉必需的`goal_id`字段，被契约按`ADVISOR_PLAN_INVALID`拒绝，没有生成Bundle。5次输入Token均为1198，输出Token为780、1012、686、666、814，均值791.6；墙钟为11.091、8.364、5.950、6.664、5.604秒，均值7.535秒。未出现Provider容量、`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`或`INCOMPLETE_REASONING`。
+- **原始证据**　`_temp/real-svip-safe-replan-5x-20261231-195149/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`。首次汇总打印因临时脚本把空`error`当作对象而退出，每次循环已先落盘的5份运行摘要与原始响应完整保留，人工复算确认5/5均有终态；该异常属于临时报告脚本，不是Provider或OI终态。
+- **结论与边界**　服务层接入已经能在真实SVIP上产生受父链、权限和证据约束的下一代提案，但4/5还不是稳定通过。当前唯一失败是模型漏字段的格式错误，不能用自动补字段掩盖，也不能归因于Provider容量。本次没有把`replan`接入Web API/SSE或自动恢复循环，没有执行第三代工程师任务，也未验证跨模型交接与Provider缓存迁移。下一步应先针对必需字段与格式分类做单因素消融，再决定是否调整Prompt或结构化输出。

@@ -9,7 +9,7 @@ import pytest
 
 from oi_core.contracts import ModelResponse, PromptProfile, ToolCall
 from oi_core.errors import ModelErrorKind, ModelRequestError, ModelResponseErrorKind
-from oi_core.orchestration import AdvisorPlanService
+from oi_core.orchestration import AdvisorIntentPlanner, AdvisorPlanService
 
 
 PARENT_HASH = "a" * 64
@@ -69,6 +69,24 @@ def _plan() -> dict:
             "report_schema": "oi.engineer.report.v1",
         }],
     }
+
+
+def _next_plan(generation: int = 3) -> dict:
+    value = _plan()
+    value["generation"] = generation
+    value["steps"][0]["task_id"] = "goal-1:step-2"
+    value["steps"][0]["step_id"] = "step-2"
+    return value
+
+
+def _previous_bundle(engineer_profile: PromptProfile | None = None):
+    profile = engineer_profile if engineer_profile is not None else _engineer_profile()
+    return AdvisorIntentPlanner(
+        goal_id="goal-1", parent_intent_hash=PARENT_HASH, generation=2,
+        authorized_tools=("read_file", "write_file"),
+        authorized_paths=("src/a.txt", "src/b.txt"),
+        engineer_prompt_profile=profile,
+    ).parse(_plan())[0]
 
 
 class _FakeAdapter:
@@ -387,4 +405,150 @@ def test_advisor_service_rejects_native_json_object_without_adapter_support():
     assert result.accepted is False
     assert result.classification == "ADVISOR_PLAN_INVALID"
     assert result.reason == "adapter does not support response_format"
+    assert adapter.calls == []
+
+
+def test_advisor_service_replan_uses_bounded_next_generation_and_shared_gates():
+    raw = json.dumps(_next_plan(), ensure_ascii=False, indent=2)
+    adapter = _FakeAdapter(ModelResponse(
+        text=raw, input_tokens=17, output_tokens=29, finish_reason="stop"))
+    previous = _previous_bundle()
+    cancel_event = threading.Event()
+
+    result = _service(adapter).replan(
+        previous, ("verifier:prior-read-failure",),
+        objective="只核对失败原因并保留证据",
+        acceptance="返回当前授权范围内的确定性证据",
+        system_prompt="只输出计划JSON",
+        cancel_event=cancel_event, max_output_tokens=512,
+    )
+
+    assert result.accepted is True
+    assert result.classification == "accepted"
+    assert len(result.bundles) == 1
+    bundle = result.bundles[0]
+    assert bundle.intent_slice.generation == previous.intent_slice.generation + 1
+    assert bundle.intent_slice.parent_intent_hash == previous.intent_hash
+    assert bundle.intent_slice.evidence_refs == (
+        "verifier:prior-read-failure",)
+    assert bundle.engineer_envelope.tool_allowlist == ("read_file",)
+    assert bundle.engineer_envelope.path_allowlist == ("src/a.txt",)
+    assert bundle.engineer_envelope.prompt_profile == _engineer_profile()
+    assert result.input_tokens == 17
+    assert result.output_tokens == 29
+    assert len(adapter.calls) == 1
+    messages, context = adapter.calls[0]
+    request = json.loads(messages[1]["content"])
+    assert request["generation"] == 3
+    assert request["authorized_tools"] == ["read_file"]
+    assert request["authorized_paths"] == ["src/a.txt"]
+    assert request["prohibitions"] == ["不得读取其他路径"]
+    assert request["replan_context"] == {
+        "parent_intent_hash": previous.intent_hash,
+        "failure_evidence": ["verifier:prior-read-failure"],
+        "inherited_evidence_refs": ["verifier:prior-read-failure"],
+    }
+    assert context.allow_tool_calls is False
+    assert context.cancel_event is cancel_event
+    assert raw not in json.dumps(result.to_dict(), ensure_ascii=False)
+
+
+def test_advisor_service_replan_inherits_or_explicitly_rebinds_engineer_profile():
+    inherited = _engineer_profile()
+    replacement = PromptProfile(
+        prompt_id="engineer.replacement",
+        prompt_version="1",
+        model_id="gpt-6.3-astra",
+        task_types=("goal_engineer",),
+        template_sha256="d" * 64,
+    )
+    previous = _previous_bundle(inherited)
+    inherited_adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(_next_plan()), finish_reason="stop"))
+    inherited_result = AdvisorPlanService(
+        inherited_adapter, _profile()).replan(
+            previous, ("verifier:prior-read-failure",),
+            objective="复核失败", acceptance="返回证据",
+        )
+    replaced_adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(_next_plan()), finish_reason="stop"))
+    replaced_result = _service(replaced_adapter).replan(
+        previous, ("verifier:prior-read-failure",),
+        objective="复核失败", acceptance="返回证据",
+        engineer_prompt_profile=replacement,
+    )
+
+    assert inherited_result.bundles[0].engineer_envelope.prompt_profile == inherited
+    assert replaced_result.bundles[0].engineer_envelope.prompt_profile == replacement
+
+
+@pytest.mark.parametrize("case", ["tool", "path", "generation"])
+def test_advisor_service_replan_fails_closed_on_model_boundary_violation(case):
+    plan = _next_plan()
+    if case == "tool":
+        plan["steps"][0]["tool_allowlist"] = ["read_file", "write_file"]
+    elif case == "path":
+        plan["steps"][0]["path_allowlist"] = ["src/a.txt", "src/b.txt"]
+        plan["steps"][0]["authorization_scope"] = ["src/a.txt", "src/b.txt"]
+    else:
+        plan["generation"] = 2
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(plan), finish_reason="stop"))
+
+    result = _service(adapter).replan(
+        _previous_bundle(), ("verifier:prior-read-failure",),
+        objective="复核失败", acceptance="返回证据",
+    )
+
+    assert result.accepted is False
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.reason == "advisor plan failed validation"
+    assert result.bundles == ()
+    assert len(adapter.calls) == 1
+
+
+@pytest.mark.parametrize(("error_kind", "expected"), [
+    (ModelResponseErrorKind.MODEL_REFUSAL.value, "MODEL_REFUSAL"),
+    (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value, "PROVIDER_CONTENT_FILTER"),
+])
+def test_advisor_service_replan_preserves_refusal_and_provider_filter(
+        error_kind, expected):
+    adapter = _FakeAdapter(ModelResponse(
+        text="blocked response", error_kind=error_kind, finish_reason="stop"))
+
+    result = _service(adapter).replan(
+        _previous_bundle(), ("verifier:prior-read-failure",),
+        objective="复核失败", acceptance="返回证据",
+    )
+
+    assert result.accepted is False
+    assert result.classification == expected
+    assert result.bundles == ()
+    assert len(adapter.calls) == 1
+
+
+def test_advisor_service_replan_rejects_bad_host_inputs_before_model_call():
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(_next_plan()), finish_reason="stop"))
+    service = _service(adapter)
+    previous = _previous_bundle()
+
+    invalid_previous = service.replan(
+        "not-a-bundle", ("verifier:prior-read-failure",),
+        objective="复核失败", acceptance="返回证据",
+    )
+    missing_failure = service.replan(
+        previous, (), objective="复核失败", acceptance="返回证据",
+    )
+    ambiguous = service.replan(
+        previous, ("verifier:prior-read-failure",),
+        objective="", acceptance="",
+    )
+
+    assert invalid_previous.classification == "ADVISOR_PLAN_INVALID"
+    assert invalid_previous.reason == "host replan contract is invalid"
+    assert missing_failure.classification == "ADVISOR_PLAN_INVALID"
+    assert missing_failure.reason == "host replan contract is invalid"
+    assert ambiguous.classification == "AMBIGUOUS_REQUEST"
+    assert ambiguous.reason == "objective_and_acceptance_required"
     assert adapter.calls == []
