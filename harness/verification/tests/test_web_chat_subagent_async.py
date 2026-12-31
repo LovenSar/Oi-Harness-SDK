@@ -621,6 +621,169 @@ def test_control_plane_applies_per_engineer_token_budgets():
         bridge.finish_run()
 
 
+def test_control_plane_per_engineer_null_token_budget_splits_finite_parent():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured_budgets = []
+    captured_requests = []
+    gate = threading.Event()
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            if not gate.wait(timeout=5):
+                raise RuntimeError("test gate was never opened")
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(budget, child_id, request):
+        captured_budgets.append(budget.max_tokens)
+        captured_requests.append(request.max_model_tokens)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(None, 100), "parent-run")
+    try:
+        limits = {
+            first.engineer_envelope.task_id: {"max_turns": 2},
+            second.engineer_envelope.task_id: {"max_turns": 2},
+        }
+        futures = bridge.start_engineers(
+            (first.engineer_envelope, second.engineer_envelope),
+            per_engineer_limits=limits,
+        )
+        gate.set()
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert captured_budgets == [50, 50]
+        assert captured_requests == [50, 50]
+    finally:
+        gate.set()
+        bridge.finish_run()
+
+
+def test_control_plane_per_engineer_null_attempt_budget_splits_finite_parent():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured_budgets = []
+    captured_requests = []
+    gate = threading.Event()
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            if not gate.wait(timeout=5):
+                raise RuntimeError("test gate was never opened")
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(budget, child_id, request):
+        captured_budgets.append(budget.max_attempts)
+        captured_requests.append(request.max_request_attempts)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(2, None), "parent-run")
+    try:
+        limits = {
+            first.engineer_envelope.task_id: {"max_model_tokens": 50},
+            second.engineer_envelope.task_id: {"max_model_tokens": 50},
+        }
+        futures = bridge.start_engineers(
+            (first.engineer_envelope, second.engineer_envelope),
+            per_engineer_limits=limits,
+        )
+        gate.set()
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert captured_budgets == [1, 1]
+        assert captured_requests == [1, 1]
+    finally:
+        gate.set()
+        bridge.finish_run()
+
+
+def test_control_plane_per_engineer_null_token_budget_uses_explicit_remainder():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    captured_budgets = []
+    gate = threading.Event()
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _DoneChild:
+        def run(self):
+            if not gate.wait(timeout=5):
+                raise RuntimeError("test gate was never opened")
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(budget, child_id, request):
+        captured_budgets.append(budget.max_tokens)
+        return ChildRuntime(_DoneChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(None, 100), "parent-run")
+    try:
+        limits = {
+            first.engineer_envelope.task_id: {"max_model_tokens": None},
+            second.engineer_envelope.task_id: {"max_model_tokens": 30},
+        }
+        futures = bridge.start_engineers(
+            (first.engineer_envelope, second.engineer_envelope),
+            per_engineer_limits=limits,
+        )
+        gate.set()
+        assert [future.result(timeout=2).status for future in futures] == [
+            RunStatus.COMPLETED.value, RunStatus.COMPLETED.value,
+        ]
+        assert captured_budgets == [70, 30]
+    finally:
+        gate.set()
+        bridge.finish_run()
+
+
+def test_control_plane_per_engineer_explicit_overage_rejects_before_start():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    started = []
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    bridge._build_child = lambda *_args: started.append(True)
+    bridge.bind(RequestAttemptBudget(None, 100), "parent-run")
+    try:
+        limits = {
+            first.engineer_envelope.task_id: {"max_model_tokens": None},
+            second.engineer_envelope.task_id: {"max_model_tokens": 120},
+        }
+        with pytest.raises(ValueError, match="exceed parent budget"):
+            bridge.start_engineers(
+                (first.engineer_envelope, second.engineer_envelope),
+                per_engineer_limits=limits,
+            )
+        assert started == []
+    finally:
+        bridge.finish_run()
+
+
 def test_control_plane_batch_splits_finite_parent_attempts_evenly():
     session = _Session()
     first = _engineer_bundle()

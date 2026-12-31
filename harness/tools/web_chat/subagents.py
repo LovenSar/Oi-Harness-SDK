@@ -63,6 +63,26 @@ def _safe_engineer_failure(error: BaseException) -> tuple[str, str]:
     return _stable_run_error_classification(error_code), error_code
 
 
+def _fill_null_budget_quotas(
+        values: Sequence[int | None], available: int | None, *,
+        label: str) -> tuple[int | None, ...]:
+    """Split one finite parent remainder across children with no quota."""
+    quotas = tuple(values)
+    if type(available) is not int or None not in quotas:
+        return quotas
+    explicit = sum(value for value in quotas if value is not None)
+    if explicit > available:
+        raise ValueError(
+            f"per-engineer {label} budgets exceed parent budget")
+    missing = tuple(index for index, value in enumerate(quotas) if value is None)
+    remaining = available - explicit
+    base, remainder = divmod(remaining, len(missing))
+    filled = list(quotas)
+    for offset, index in enumerate(missing):
+        filled[index] = base + (1 if offset < remainder else 0)
+    return tuple(filled)
+
+
 def _apply_engineer_tool_allowlist(
     specs: Mapping[str, ToolSpec], request: SubagentRequest,
 ) -> dict[str, ToolSpec]:
@@ -921,9 +941,13 @@ class WebSubagentBridge:
                 raise ValueError("per-engineer token budgets exceed parent budget")
         attempt_quotas: tuple[int | None, ...]
         if normalized_limits is not None:
-            attempt_quotas = tuple(
-                normalized_limits[item.task_id]["max_request_attempts"]
-                for item in items
+            attempt_quotas = _fill_null_budget_quotas(
+                tuple(
+                    normalized_limits[item.task_id]["max_request_attempts"]
+                    for item in items
+                ),
+                self._budget.attempts_remaining,
+                label="attempt",
             )
         elif len(items) > 1:
             available_attempts = self._budget.attempts_remaining
@@ -947,9 +971,13 @@ class WebSubagentBridge:
             attempt_quotas = (max_request_attempts,) * len(items)
         quotas: tuple[int | None, ...]
         if normalized_limits is not None:
-            quotas = tuple(
-                normalized_limits[item.task_id]["max_model_tokens"]
-                for item in items
+            quotas = _fill_null_budget_quotas(
+                tuple(
+                    normalized_limits[item.task_id]["max_model_tokens"]
+                    for item in items
+                ),
+                self._budget.tokens_remaining,
+                label="token",
             )
         elif max_model_tokens is None and len(items) > 1:
             total = self._budget.tokens_remaining
