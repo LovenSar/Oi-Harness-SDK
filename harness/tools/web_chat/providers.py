@@ -13,6 +13,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 from uuid import uuid4
 
@@ -142,6 +143,16 @@ class ProviderConfig:
     # Raw catalog data stays in memory for model-specific limits.
     catalog: list[dict[str, Any]] = field(default_factory=list, repr=False)
     revision: int = 0
+    _cache_identity_nonce: str = field(
+        default_factory=lambda: token_hex(16),
+        repr=False,
+        compare=False,
+    )
+
+    def _rotate_cache_identity(self) -> None:
+        """Invalidate in-process cache ownership after identity changes."""
+        self.revision += 1
+        self._cache_identity_nonce = token_hex(16)
 
     def public(self) -> dict[str, Any]:
         return {
@@ -263,7 +274,7 @@ class ProviderStore:
                 if key == "api_format" and value not in API_FORMATS:
                     continue
                 if key in {'base_url', 'api_key', 'api_format'} and getattr(provider, key) != value:
-                    provider.revision += 1
+                    provider._rotate_cache_identity()
                     provider.models = []
                     provider.catalog = []
                     provider.last_test = None

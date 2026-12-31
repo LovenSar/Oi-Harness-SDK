@@ -204,6 +204,73 @@ class WebGoalTaskAdapter:
                 return "svip"
         return provider_id
 
+    @staticmethod
+    def _provider_cache_binding(
+            provider_id: str, provider: Any, adapter: Any,
+            model_id: str) -> str:
+        """Hash immutable-enough provider facts for in-process cache reuse."""
+        provider_id = str(provider_id or "").strip()
+        model_id = str(model_id or "").strip()
+        provider_revision = getattr(provider, "revision", None)
+        provider_nonce = getattr(
+            provider, "_cache_identity_nonce", None)
+        if (not provider_id or not model_id
+                or type(provider_revision) is not int or provider_revision < 0
+                or not isinstance(provider_nonce, str)
+                or not provider_nonce.strip()):
+            return ""
+        adapter_model = str(getattr(adapter, "model", "") or "").strip()
+        if adapter_model != model_id:
+            return ""
+        provider_url = str(
+            getattr(provider, "base_url", "") or "").strip().rstrip("/")
+        adapter_url = str(
+            getattr(adapter, "base_url", "") or "").strip().rstrip("/")
+        if not provider_url or provider_url != adapter_url:
+            return ""
+        provider_model = str(getattr(provider, "model", "") or "").strip()
+        api_format = str(
+            getattr(provider, "api_format", "") or "").strip()
+        if not provider_model or not api_format:
+            return ""
+        adapter_type = type(adapter)
+        facts = {
+            "adapter_type": (
+                f"{adapter_type.__module__}.{adapter_type.__qualname__}"),
+            "api_format": api_format,
+            "base_url": provider_url,
+            "model_id": adapter_model,
+            "provider_id": provider_id,
+            "provider_instance_nonce": provider_nonce,
+            "provider_model": provider_model,
+            "revision": provider_revision,
+        }
+        encoded = json.dumps(
+            facts, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _provider_cache_matches_runtime(
+            self, handoff: ContextHandoff, adapter: Any) -> bool:
+        """Require a proven provider/model match before reusing a cache handle."""
+        if not can_reuse_provider_cache(handoff):
+            return False
+        if getattr(adapter, "supports_provider_cache_handoff", False) is not True:
+            return False
+        adapter_model = str(getattr(adapter, "model", "") or "").strip()
+        if not adapter_model or adapter_model != handoff.target_model_id:
+            return False
+        provider_id = self._active_provider_id()
+        if not provider_id or provider_id != handoff.target_provider:
+            return False
+        provider = getattr(self.session, "_bound_provider", None)
+        binding = self._provider_cache_binding(
+            provider_id, provider, adapter, handoff.target_model_id)
+        return (
+            bool(binding)
+            and binding == handoff.provider_cache_binding_sha256
+        )
+
     def _handoff_adapter(self) -> Any | None:
         """Build a target-model adapter only for a compatible OpenAI parent."""
         profile = self._engineer_prompt_profile()
@@ -504,9 +571,7 @@ class WebGoalTaskAdapter:
         provider_cache_status = ""
         provider_cache_fallback = ""
         if isinstance(handoff, ContextHandoff) and handoff.handoff_mode == "provider_cache":
-            capable = getattr(
-                effective_adapter, "supports_provider_cache_handoff", False) is True
-            if can_reuse_provider_cache(handoff) and capable:
+            if self._provider_cache_matches_runtime(handoff, effective_adapter):
                 # Only an explicitly capable adapter receives the opaque handle.
                 # It is never copied into Goal JSON, events, or other projections.
                 runtime._provider_cache_handle = handoff.cache_handle

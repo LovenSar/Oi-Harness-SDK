@@ -441,7 +441,7 @@ Goal安全投影仍由`DurableGoalRunner`、Goal JSON和SQLite账本共同提供
 
 宿主若要通过Web控制台装配确定性Goal验证器，可在构造`SessionManager`时显式注入`goal_verifier_factories`、`goal_verifier_registry`、`goal_verifier`、`goal_verifier_descriptor`以及对应的`engineer_batch_verifier*`参数。`SessionManager`会把这些能力原样转发给每个新建的`ChatSession`，并复用其严格校验、Rubric哈希绑定与失败闭锁逻辑。未显式传入注册表时，每个会话各自持有独立的`VerifierRegistry`；只有宿主主动传入同一个注册表实例时才会共享。验证器callable、工厂与注册表只在进程内存在，不写入会话索引、Goal JSON或SQLite快照，进程重启后需由宿主重新注入同一工厂集合。
 
-Provider 返回的 `cache_read_tokens` 只表示上游报告的缓存读取量，不表示 OI 已获得可跨请求复用的 opaque cache handle。只有适配器明确支持并实际收到句柄时，ContextHandoff 才允许走 `provider_cache`；否则统一使用 `replay_prefix` 或 `sparse_projection`，不得把缓存读取统计写成 OI 的 KV Cache 复用收益。
+Provider 返回的 `cache_read_tokens` 只表示上游报告的缓存读取量，不表示 OI 已获得可跨请求复用的 opaque cache handle。只有适配器明确支持并实际收到句柄，且 `provider_cache_binding_sha256` 与当前会话绑定的 Provider 逻辑身份、进程内配置修订、仅内存实例随机标识、规范化端点、协议、模型和适配器类型一致时，ContextHandoff 才允许走 `provider_cache`；否则统一使用 `replay_prefix` 或 `sparse_projection`，不得把缓存读取统计写成 OI 的 KV Cache 复用收益。该绑定不包含密钥，实例随机标识不进入Provider公开投影或配置文件，活跃句柄及其绑定也不会经 `to_dict()` 持久化。
 
 ## 会话与工作区
 

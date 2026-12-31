@@ -3232,6 +3232,16 @@ class GoalWebContractTests(unittest.TestCase):
             stream=False,
         )
         parent.supports_provider_cache_handoff = True
+        provider = SimpleNamespace(
+            id="svip",
+            revision=0,
+            _cache_identity_nonce="provider-instance-a",
+            base_url="https://svip.example/v1",
+            model=parent.model,
+            api_format="openai",
+        )
+        cache_binding = WebGoalTaskAdapter._provider_cache_binding(
+            provider.id, provider, parent, parent.model)
         base = self._bundle()
         handoff = ContextHandoff(
             handoff_id="handoff-cache",
@@ -3244,6 +3254,7 @@ class GoalWebContractTests(unittest.TestCase):
             context_digest_sha256="f" * 64,
             handoff_mode="provider_cache",
             cache_handle="opaque-cache-handle",
+            provider_cache_binding_sha256=cache_binding,
             context_window_tokens=128000,
             observed_ratio=0.8,
             threshold_ratio=0.8,
@@ -3257,6 +3268,8 @@ class GoalWebContractTests(unittest.TestCase):
             lock = threading.RLock()
             active_run_id = ""
             adapter = parent
+            _bound_provider = provider
+            _provider_source = "svip"
 
             def _runtime(self, messages, **kwargs):
                 self.runtime_kwargs = kwargs
@@ -3271,6 +3284,404 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(runtime._provider_cache_handle, "opaque-cache-handle")
         self.assertEqual(runtime._handoff_event_fields["provider_cache_status"], "reused")
         self.assertEqual(runtime._handoff_event_fields["provider_cache_fallback_mode"], "")
+
+    def test_context_handoff_provider_cache_requires_matching_provider_and_model(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        base = self._bundle()
+        handoff_model = "deepseek-v4.1-flash-1214"
+        cases = (
+            ("missing_provider", "", handoff_model),
+            ("provider_mismatch", "other-provider", handoff_model),
+            ("model_mismatch", "svip", "gpt-6.3-astra"),
+        )
+        for name, provider_id, adapter_model in cases:
+            with self.subTest(case=name):
+                parent = OpenAIChatAdapter(
+                    base_url="https://svip.example/v1",
+                    model=adapter_model,
+                    api_key="test-only-placeholder",
+                    stream=False,
+                )
+                parent.supports_provider_cache_handoff = True
+                handoff = ContextHandoff(
+                    handoff_id=f"handoff-cache-{name}",
+                    source_provider="svip",
+                    source_model_id=handoff_model,
+                    target_provider="svip",
+                    target_model_id=handoff_model,
+                    source_generation=1,
+                    sparse_intent_hash=base.intent_hash,
+                    context_digest_sha256="a" * 64,
+                    handoff_mode="provider_cache",
+                    cache_handle="opaque-cache-handle",
+                    provider_cache_binding_sha256="d" * 64,
+                    context_window_tokens=128000,
+                    observed_ratio=0.8,
+                    threshold_ratio=0.8,
+                    reason="provider cache identity must match runtime",
+                )
+                bundle = GoalContractBundle(
+                    base.intent_slice, base.engineer_envelope, handoff)
+
+                class _RecordingSession:
+                    session_id = "session"
+                    messages = []
+                    store = None
+                    lock = threading.RLock()
+                    active_run_id = ""
+                    adapter = parent
+                    _bound_provider = (
+                        SimpleNamespace(id=provider_id) if provider_id else None
+                    )
+
+                    def _runtime(self, messages, **kwargs):
+                        self.runtime_kwargs = kwargs
+                        return type("Runtime", (), {"run_id": "run-cache-match"})()
+
+                session = _RecordingSession()
+                runtime = WebGoalTaskAdapter(
+                    session, goal_id="goal-web", prompt="engineer prompt",
+                    contract_bundle=bundle,
+                ).build_runtime(engineer_context="{}")
+                self.assertFalse(hasattr(runtime, "_provider_cache_handle"))
+                self.assertEqual(
+                    runtime._handoff_event_fields["provider_cache_status"],
+                    "unavailable",
+                )
+                self.assertEqual(
+                    runtime._handoff_event_fields["provider_cache_fallback_mode"],
+                    "replay_prefix",
+                )
+                self.assertNotIn(
+                    "opaque-cache-handle",
+                    json.dumps(runtime._handoff_event_fields),
+                )
+
+    def test_context_handoff_provider_cache_requires_capability_with_valid_binding(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        model = "deepseek-v4.1-flash-1214"
+        parent = OpenAIChatAdapter(
+            base_url="https://svip.example/v1",
+            model=model,
+            api_key="test-only-placeholder",
+            stream=False,
+        )
+        provider = SimpleNamespace(
+            id="svip",
+            revision=0,
+            _cache_identity_nonce="provider-instance-a",
+            base_url=parent.base_url,
+            model=model,
+            api_format="openai",
+        )
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-cache-capability",
+            source_provider="svip",
+            source_model_id=model,
+            target_provider="svip",
+            target_model_id=model,
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="9" * 64,
+            handoff_mode="provider_cache",
+            cache_handle="opaque-cache-handle",
+            provider_cache_binding_sha256=(
+                WebGoalTaskAdapter._provider_cache_binding(
+                    provider.id, provider, parent, model)
+            ),
+            context_window_tokens=128000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="capability must remain an independent reuse gate",
+        )
+
+        class _RecordingSession:
+            session_id = "session"
+            messages = []
+            store = None
+            lock = threading.RLock()
+            active_run_id = ""
+            adapter = parent
+            _bound_provider = provider
+            _provider_source = "svip"
+
+            def _runtime(self, messages, **kwargs):
+                return type("Runtime", (), {"run_id": "run-cache-capability"})()
+
+        runtime = WebGoalTaskAdapter(
+            _RecordingSession(), goal_id="goal-web", prompt="engineer prompt",
+            contract_bundle=GoalContractBundle(
+                base.intent_slice, base.engineer_envelope, handoff),
+        ).build_runtime(engineer_context="{}")
+        self.assertFalse(hasattr(runtime, "_provider_cache_handle"))
+        self.assertEqual(
+            runtime._handoff_event_fields["provider_cache_status"],
+            "unavailable",
+        )
+        self.assertEqual(
+            runtime._handoff_event_fields["provider_cache_fallback_mode"],
+            "replay_prefix",
+        )
+
+    def test_context_handoff_provider_cache_rejects_same_id_config_changes(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        model = "deepseek-v4.1-flash-1214"
+        for case in ("base_url", "api_key"):
+            with self.subTest(case=case), TemporaryDirectory() as tmp, patch.dict(
+                    os.environ, {}, clear=True):
+                session = ChatSession(
+                    Path(tmp), adapter=None, defer_catalog=True,
+                    use_journal=False)
+                try:
+                    if case == "api_key":
+                        initial = session.provider_action({
+                            "action": "update",
+                            "provider_id": "default",
+                            "api_key": "test-key-before",
+                        })
+                        self.assertTrue(initial.get("ok"), initial)
+                    provider = session._bound_provider
+                    parent = session.adapter
+                    parent.supports_provider_cache_handoff = True
+                    provider_id = provider.id
+                    binding = WebGoalTaskAdapter._provider_cache_binding(
+                        provider_id, provider, parent, model)
+                    base = self._bundle()
+                    handoff = ContextHandoff(
+                        handoff_id=f"handoff-cache-{case}",
+                        source_provider=provider_id,
+                        source_model_id=model,
+                        target_provider=provider_id,
+                        target_model_id=model,
+                        source_generation=1,
+                        sparse_intent_hash=base.intent_hash,
+                        context_digest_sha256="8" * 64,
+                        handoff_mode="provider_cache",
+                        cache_handle="opaque-cache-handle",
+                        provider_cache_binding_sha256=binding,
+                        context_window_tokens=128000,
+                        observed_ratio=0.8,
+                        threshold_ratio=0.8,
+                        reason="same logical provider must keep its config binding",
+                    )
+                    update = {
+                        "action": "update",
+                        "provider_id": provider_id,
+                        "model": model,
+                    }
+                    if case == "base_url":
+                        update["base_url"] = "https://provider-b.example/v1"
+                    else:
+                        update["api_key"] = "test-key-after"
+                    changed = session.provider_action(update)
+                    self.assertTrue(changed.get("ok"), changed)
+                    saved_providers = json.loads(
+                        (Path(tmp) / "providers.json").read_text(encoding="utf-8")
+                    )
+                    self.assertNotIn(
+                        "nonce", json.dumps(saved_providers).lower())
+                    self.assertEqual(session._bound_provider.id, provider_id)
+                    self.assertEqual(session.adapter.model, model)
+                    self.assertIsInstance(session.adapter, OpenAIChatAdapter)
+                    session.adapter.supports_provider_cache_handoff = True
+                    with patch.object(
+                            session, "_runtime", return_value=type(
+                                "Runtime", (), {"run_id": "run-cache-change"})()
+                    ):
+                        runtime = WebGoalTaskAdapter(
+                            session, goal_id="goal-web",
+                            prompt="engineer prompt",
+                            contract_bundle=GoalContractBundle(
+                                base.intent_slice,
+                                base.engineer_envelope,
+                                handoff,
+                            ),
+                        ).build_runtime(engineer_context="{}")
+                    self.assertFalse(hasattr(runtime, "_provider_cache_handle"))
+                    self.assertEqual(
+                        runtime._handoff_event_fields["provider_cache_status"],
+                        "unavailable",
+                    )
+                    self.assertEqual(
+                        runtime._handoff_event_fields[
+                            "provider_cache_fallback_mode"],
+                        "replay_prefix",
+                    )
+                    self.assertNotIn(
+                        "provider_cache_binding_sha256",
+                        json.dumps(runtime._handoff_event_fields),
+                    )
+                finally:
+                    session.close()
+
+    def test_context_handoff_provider_cache_rejects_reinstantiated_provider(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        model = "deepseek-v4.1-flash-1214"
+        base = self._bundle()
+        with TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {
+                    "SVIP_BASE_URL": "https://svip.example/v1",
+                    "SVIP_MODEL_NAME": model,
+                    "SVIP_API_KEY": "test-key-before",
+            }, clear=True):
+                old_session = ChatSession(
+                    Path(tmp), adapter=None, defer_catalog=True,
+                    use_journal=False)
+                try:
+                    old_provider = old_session._bound_provider
+                    old_adapter = old_session.adapter
+                    old_binding = WebGoalTaskAdapter._provider_cache_binding(
+                        "svip", old_provider, old_adapter, model)
+                finally:
+                    old_session.close()
+
+            with patch.dict(os.environ, {
+                    "SVIP_BASE_URL": "https://svip.example/v1",
+                    "SVIP_MODEL_NAME": model,
+                    "SVIP_API_KEY": "test-key-after",
+            }, clear=True):
+                session = ChatSession(
+                    Path(tmp), adapter=None, defer_catalog=True,
+                    use_journal=False)
+                try:
+                    new_provider = session._bound_provider
+                    new_adapter = session.adapter
+                    new_binding = WebGoalTaskAdapter._provider_cache_binding(
+                        "svip", new_provider, new_adapter, model)
+                    self.assertNotEqual(old_binding, new_binding)
+                    self.assertNotIn(
+                        "nonce", json.dumps(new_provider.public()))
+                    self.assertIsInstance(new_adapter, OpenAIChatAdapter)
+                    new_adapter.supports_provider_cache_handoff = True
+                    handoff = ContextHandoff(
+                        handoff_id="handoff-cache-reinstantiated",
+                        source_provider="svip",
+                        source_model_id=model,
+                        target_provider="svip",
+                        target_model_id=model,
+                        source_generation=1,
+                        sparse_intent_hash=base.intent_hash,
+                        context_digest_sha256="7" * 64,
+                        handoff_mode="provider_cache",
+                        cache_handle="opaque-cache-handle",
+                        provider_cache_binding_sha256=old_binding,
+                        context_window_tokens=128000,
+                        observed_ratio=0.8,
+                        threshold_ratio=0.8,
+                        reason="a new Provider instance is not the old cache owner",
+                    )
+                    with patch.object(
+                            session, "_runtime", return_value=type(
+                                "Runtime", (), {"run_id": "run-cache-new"})()
+                    ):
+                        runtime = WebGoalTaskAdapter(
+                            session, goal_id="goal-web",
+                            prompt="engineer prompt",
+                            contract_bundle=GoalContractBundle(
+                                base.intent_slice,
+                                base.engineer_envelope,
+                                handoff,
+                            ),
+                        ).build_runtime(engineer_context="{}")
+                    self.assertFalse(hasattr(runtime, "_provider_cache_handle"))
+                    self.assertEqual(
+                        runtime._handoff_event_fields["provider_cache_status"],
+                        "unavailable",
+                    )
+                    self.assertEqual(
+                        runtime._handoff_event_fields[
+                            "provider_cache_fallback_mode"],
+                        "replay_prefix",
+                    )
+                finally:
+                    session.close()
+
+    def test_context_handoff_provider_cache_rejects_svip_init_rewrite(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+
+        model = "deepseek-v4.1-flash-1214"
+        base = self._bundle()
+        with TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {
+                    "SVIP_BASE_URL": "https://svip.example/v1",
+                    "SVIP_MODEL_NAME": model,
+                    "SVIP_API_KEY": "test-key-before",
+            }, clear=True):
+                old_session = ChatSession(
+                    Path(tmp), adapter=None, defer_catalog=True,
+                    use_journal=False)
+                try:
+                    providers = old_session.providers
+                    old_provider = old_session._bound_provider
+                    old_binding = WebGoalTaskAdapter._provider_cache_binding(
+                        "svip", old_provider, old_session.adapter, model)
+                finally:
+                    old_session.close()
+
+            with patch.dict(os.environ, {
+                    "SVIP_BASE_URL": "https://svip.example/v1",
+                    "SVIP_MODEL_NAME": model,
+                    "SVIP_API_KEY": "test-key-after",
+            }, clear=True):
+                session = ChatSession(
+                    Path(tmp), adapter=None, providers=providers,
+                    defer_catalog=True, use_journal=False)
+                try:
+                    self.assertIs(session._bound_provider, old_provider)
+                    new_binding = WebGoalTaskAdapter._provider_cache_binding(
+                        "svip", session._bound_provider,
+                        session.adapter, model)
+                    self.assertNotEqual(old_binding, new_binding)
+                    self.assertIsInstance(
+                        session.adapter, OpenAIChatAdapter)
+                    session.adapter.supports_provider_cache_handoff = True
+                    handoff = ContextHandoff(
+                        handoff_id="handoff-cache-shared-provider",
+                        source_provider="svip",
+                        source_model_id=model,
+                        target_provider="svip",
+                        target_model_id=model,
+                        source_generation=1,
+                        sparse_intent_hash=base.intent_hash,
+                        context_digest_sha256="6" * 64,
+                        handoff_mode="provider_cache",
+                        cache_handle="opaque-cache-handle",
+                        provider_cache_binding_sha256=old_binding,
+                        context_window_tokens=128000,
+                        observed_ratio=0.8,
+                        threshold_ratio=0.8,
+                        reason="SVIP initialization must rotate shared provider identity",
+                    )
+                    with patch.object(
+                            session, "_runtime", return_value=type(
+                                "Runtime", (), {"run_id": "run-cache-shared"})()
+                    ):
+                        runtime = WebGoalTaskAdapter(
+                            session, goal_id="goal-web",
+                            prompt="engineer prompt",
+                            contract_bundle=GoalContractBundle(
+                                base.intent_slice,
+                                base.engineer_envelope,
+                                handoff,
+                            ),
+                        ).build_runtime(engineer_context="{}")
+                    self.assertFalse(hasattr(runtime, "_provider_cache_handle"))
+                    self.assertEqual(
+                        runtime._handoff_event_fields["provider_cache_status"],
+                        "unavailable",
+                    )
+                    self.assertEqual(
+                        runtime._handoff_event_fields[
+                            "provider_cache_fallback_mode"],
+                        "replay_prefix",
+                    )
+                finally:
+                    session.close()
 
     def test_context_handoff_projects_provider_cache_unavailable_without_handle(self):
         from harness.tools.web_chat.model import OpenAIChatAdapter

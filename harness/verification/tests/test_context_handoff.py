@@ -30,6 +30,7 @@ def make_handoff(**overrides):
         "context_digest_sha256": "b" * 64,
         "handoff_mode": "provider_cache",
         "cache_handle": "cache-opaque-1",
+        "provider_cache_binding_sha256": "c" * 64,
         "cached_input_tokens": 8000,
         "uncached_input_tokens": 200,
         "context_window_tokens": 10000,
@@ -37,6 +38,8 @@ def make_handoff(**overrides):
         "threshold_ratio": 0.8,
         "reason": "context reached the handoff threshold",
     }
+    if overrides.get("handoff_mode", values["handoff_mode"]) != "provider_cache":
+        values["provider_cache_binding_sha256"] = ""
     values.update(overrides)
     return ContextHandoff(**values)
 
@@ -55,6 +58,7 @@ class ContextHandoffTests(unittest.TestCase):
         expected.update(
             handoff_mode="replay_prefix",
             cache_handle="",
+            provider_cache_binding_sha256="",
             cached_input_tokens=0,
             uncached_input_tokens=8200,
             reason=(
@@ -71,6 +75,7 @@ class ContextHandoffTests(unittest.TestCase):
         restored = ContextHandoff.from_dict(json.loads(serialized))
         self.assertEqual(restored.handoff_mode, "replay_prefix")
         self.assertEqual(restored.cache_handle, "")
+        self.assertEqual(restored.provider_cache_binding_sha256, "")
         self.assertEqual(restored.cached_input_tokens, 0)
         self.assertEqual(restored.uncached_input_tokens, 8200)
         self.assertFalse(restored.can_reuse_provider_cache())
@@ -171,6 +176,20 @@ class ContextHandoffTests(unittest.TestCase):
             ContextHandoff.from_dict(payload).context_digest_text,
             "",
         )
+
+    def test_legacy_payload_without_provider_binding_remains_readable(self):
+        payload = make_handoff(handoff_mode="replay_prefix", cache_handle="").to_dict()
+        payload.pop("provider_cache_binding_sha256")
+
+        restored = ContextHandoff.from_dict(payload)
+
+        self.assertEqual(restored.provider_cache_binding_sha256, "")
+
+    def test_provider_cache_without_runtime_binding_is_not_reusable(self):
+        handoff = make_handoff(provider_cache_binding_sha256="")
+
+        self.assertFalse(handoff.can_reuse_provider_cache())
+        self.assertFalse(can_reuse_provider_cache(handoff))
 
     def test_invalid_ratio_digest_and_counter_are_rejected(self):
         for update in (

@@ -75,6 +75,7 @@ class ContextHandoff:
     threshold_ratio: float = 0.8
     reason: str = ""
     context_digest_text: str = ""
+    provider_cache_binding_sha256: str = ""
 
     def __post_init__(self) -> None:
         for name in (
@@ -88,6 +89,11 @@ class ContextHandoff:
         if self.handoff_mode not in _MODES:
             raise ContextHandoffError(f"unsupported handoff mode: {self.handoff_mode!r}")
         _text("cache_handle", self.cache_handle, allow_empty=True)
+        if self.provider_cache_binding_sha256:
+            _digest(
+                "provider_cache_binding_sha256",
+                self.provider_cache_binding_sha256,
+            )
         for name in ("cached_input_tokens", "uncached_input_tokens", "context_window_tokens"):
             _counter(name, getattr(self, name))
         if self.context_window_tokens == 0:
@@ -113,13 +119,19 @@ class ContextHandoff:
                 raise ContextHandoffError(
                     "provider_cache requires the same provider/model and a cache handle"
                 )
-        elif self.cache_handle:
-            raise ContextHandoffError("cache_handle is only valid for provider_cache")
+        else:
+            if self.cache_handle:
+                raise ContextHandoffError(
+                    "cache_handle is only valid for provider_cache")
+            if self.provider_cache_binding_sha256:
+                raise ContextHandoffError(
+                    "provider_cache_binding_sha256 is only valid for provider_cache")
 
     def can_reuse_provider_cache(self) -> bool:
         return (
             self.handoff_mode == "provider_cache"
             and bool(self.cache_handle)
+            and bool(self.provider_cache_binding_sha256)
             and self.source_provider == self.target_provider
             and self.source_model_id == self.target_model_id
         )
@@ -136,6 +148,7 @@ class ContextHandoff:
             "context_digest_sha256": self.context_digest_sha256,
             "handoff_mode": self.handoff_mode,
             "cache_handle": self.cache_handle,
+            "provider_cache_binding_sha256": self.provider_cache_binding_sha256,
             "cached_input_tokens": self.cached_input_tokens,
             "uncached_input_tokens": self.uncached_input_tokens,
             "context_window_tokens": self.context_window_tokens,
@@ -148,6 +161,7 @@ class ContextHandoff:
             payload.update(
                 handoff_mode="replay_prefix",
                 cache_handle="",
+                provider_cache_binding_sha256="",
                 cached_input_tokens=0,
                 uncached_input_tokens=(
                     self.cached_input_tokens + self.uncached_input_tokens
@@ -161,8 +175,11 @@ class ContextHandoff:
         if not isinstance(value, Mapping):
             raise ContextHandoffError("context handoff must be an object")
         expected = set(cls.__dataclass_fields__)
-        legacy = expected - {"context_digest_text"}
-        if set(value) not in (expected, legacy):
+        required = expected - {
+            "context_digest_text",
+            "provider_cache_binding_sha256",
+        }
+        if not required.issubset(value) or not set(value).issubset(expected):
             raise ContextHandoffError("context handoff fields do not match its contract")
         try:
             return cls(**dict(value))

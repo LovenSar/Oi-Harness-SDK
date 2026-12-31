@@ -918,13 +918,23 @@ class ChatSession:
             # A complete SVIP environment is the explicit default backbone for
             # this process when no provider or constructor values were supplied.
             # Do not let an old providers.json layout redirect that default.
-            active.base_url = svip["base_url"]
-            active.model = svip["model"]
-            active.api_format = "openai"
-            active.api_key = svip["api_key"]
+            replacement = {
+                "base_url": svip["base_url"],
+                "model": svip["model"],
+                "api_format": "openai",
+                "api_key": svip["api_key"],
+            }
+            if any(getattr(active, key) != value
+                   for key, value in replacement.items()):
+                for key, value in replacement.items():
+                    setattr(active, key, value)
+                active._rotate_cache_identity()
         if (default and not default.api_key
                 and default.base_url.rstrip("/") == str(getattr(self.adapter, "base_url", "")).rstrip("/")):
-            default.api_key = str(getattr(self.adapter, "api_key", "") or "")
+            adapter_key = str(getattr(self.adapter, "api_key", "") or "")
+            if adapter_key:
+                default.api_key = adapter_key
+                default._rotate_cache_identity()
         if isinstance(self.adapter, OpenAIChatAdapter):
             self.adapter.api_key = active.api_key
         if active.api_format == "anthropic":
