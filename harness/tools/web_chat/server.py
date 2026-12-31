@@ -6450,125 +6450,6 @@ class ChatSession:
             controller = GoalController(
                 self.journal_dir / "goal-state.json", spec, bridge,
                 cancel_event=self.cancel_event)
-            if (resume or adopted) and self.goal_contract_bundle is not None:
-                pending_state_phase = ""
-                pending_handoff_confirmed = False
-                try:
-                    pending_state = controller.load_state()
-                except Exception as exc:
-                    if str(self._goal.get("phase") or "") == "context_handoff":
-                        return False, f"context handoff state is invalid: {exc}"
-                else:
-                    pending_state_phase = str(getattr(
-                        pending_state, "phase", "") or "")
-                    pending_handoff_confirmed = bool(getattr(
-                        pending_state, "handoff_confirmed", False))
-                pending_handoff = self.goal_contract_bundle.context_handoff
-                if (pending_state_phase == "context_handoff"
-                        and not pending_handoff_confirmed):
-                    if pending_handoff is None:
-                        return False, "context handoff contract is missing"
-                    try:
-                        confirm_kwargs: dict[str, Any] = {}
-                        persist_snapshot = getattr(
-                            self.store, "commit_task_turn_with_goal_snapshot",
-                            None,
-                        )
-                        get_task = getattr(self.store, "get_task", None)
-                        get_goal_snapshot = getattr(
-                            self.store, "get_goal_snapshot", None,
-                        )
-                        snapshot_commit = callable(persist_snapshot)
-                        snapshot_store = (
-                            snapshot_commit and callable(get_task)
-                            and callable(get_goal_snapshot)
-                        )
-                        if snapshot_commit and not snapshot_store:
-                            return False, "context handoff snapshot store is incomplete"
-                        initial_task = get_task(bridge.task_id) if snapshot_store else None
-                        pending_task_id = str(getattr(
-                            pending_state, "task_id", "") or "")
-                        if snapshot_store and initial_task is None and pending_task_id:
-                            return False, "context handoff bound task is missing"
-                        if snapshot_store and initial_task is not None:
-                            def persist_confirmation(
-                                    candidate: Mapping[str, Any]) -> bool:
-                                task = get_task(bridge.task_id)
-                                if task is None:
-                                    return False
-                                candidate_task_id = str(
-                                    candidate.get("task_id") or "")
-                                if (candidate_task_id
-                                        and candidate_task_id != bridge.task_id):
-                                    return False
-                                task_generation = task.get("generation")
-                                if (type(task_generation) is not int
-                                        or task_generation < 1):
-                                    return False
-                                snapshot = get_goal_snapshot(bridge.task_id)
-                                if (isinstance(snapshot, Mapping)
-                                        and snapshot.get("state") == candidate):
-                                    return (
-                                        snapshot.get("revision")
-                                        == candidate.get("revision")
-                                    )
-                                task_status = str(task.get("status") or "")
-                                if (not task_status
-                                        or task_status in _TASK_TERMINAL_STATUSES):
-                                    return False
-                                cas: dict[str, Any] = {}
-                                if snapshot is not None:
-                                    if not isinstance(snapshot, Mapping):
-                                        return False
-                                    snapshot_generation = snapshot.get("generation")
-                                    snapshot_revision = snapshot.get("revision")
-                                    snapshot_sha256 = snapshot.get("state_sha256")
-                                    candidate_revision = candidate.get("revision")
-                                    pending_revision = getattr(
-                                        pending_state, "revision", None)
-                                    if (type(snapshot_generation) is not int
-                                            or snapshot_generation < 1
-                                            or snapshot_generation > task_generation
-                                            or type(snapshot_revision) is not int
-                                            or type(candidate_revision) is not int
-                                            or type(pending_revision) is not int
-                                            or candidate_revision
-                                            != pending_revision + 1
-                                            or candidate_revision
-                                            <= snapshot_revision
-                                            or not isinstance(snapshot_sha256, str)):
-                                        return False
-                                    cas = {
-                                        "expected_snapshot_revision":
-                                            snapshot_revision,
-                                        "expected_snapshot_sha256":
-                                            snapshot_sha256,
-                                    }
-                                    if snapshot_generation < task_generation:
-                                        cas[
-                                            "allow_context_handoff_generation_advance"
-                                        ] = True
-                                return bool(persist_snapshot(
-                                    bridge.task_id,
-                                    task_generation,
-                                    task_status,
-                                    str(task.get("checkpoint_ref") or ""),
-                                    candidate,
-                                    expected_task_status=task_status,
-                                    **cas,
-                                ))
-                            confirm_kwargs["persist"] = persist_confirmation
-                        controller.confirm_handoff(
-                            handoff_id=pending_handoff.handoff_id,
-                            generation=self.goal_contract_bundle.intent_slice.generation,
-                            intent_hash=self.goal_contract_bundle.intent_hash,
-                            envelope_hash=self.goal_contract_bundle.envelope_hash,
-                            **confirm_kwargs,
-                        )
-                    except Exception as exc:
-                        return False, (
-                            "context handoff confirmation failed: "
-                            f"{type(exc).__name__}: {exc}")
             self._goal_controller = controller
             self._goal_adapter = bridge
             # Goal batches use the adapter request id as their durable parent
@@ -8552,93 +8433,124 @@ class ChatSession:
                  start_input_id: str | None = None, skills=(),
                  request_budget: Any = None,
                  adapter: Any | None = None,
-                 engineer_envelope: EngineerTaskEnvelope | None = None) -> AgentRuntime:
+                 engineer_envelope: EngineerTaskEnvelope | None = None,
+                 confirmation_only: bool = False) -> AgentRuntime:
+        if type(confirmation_only) is not bool:
+            raise TypeError("confirmation_only must be boolean")
+        if confirmation_only and engineer_envelope is None:
+            raise ValueError(
+                "confirmation-only runtime requires an engineer envelope")
         runtime_adapter = adapter if adapter is not None else self.adapter
+        previous_active_runtime_adapter = getattr(
+            self, "_active_runtime_adapter", None)
+        previous_tool_restore = self._active_runtime_tool_restore
+        set_tool_specs = None
+        previous_tool_specs = None
+        tool_specs_changed = False
         self._active_runtime_adapter = runtime_adapter
-        runtime_executor = self.executor
-        runtime_tool_specs = self._runtime_tool_specs
-        if engineer_envelope is not None:
-            if not isinstance(engineer_envelope, EngineerTaskEnvelope):
-                raise TypeError("engineer_envelope must be an EngineerTaskEnvelope")
-            allowed = set(engineer_envelope.tool_allowlist)
-            if engineer_envelope.path_allowlist:
-                allowed.difference_update(_ENGINEER_PATH_BYPASS_TOOLS)
-            runtime_tool_specs = {
-                name: spec for name, spec in self._runtime_tool_specs.items()
-                if name in allowed
-            }
-            runtime_executor = _EngineerRuntimeExecutor(
-                self.executor, engineer_envelope, str(self.workspace))
-            set_tool_specs = getattr(runtime_adapter, "set_tool_specs", None)
-            if callable(set_tool_specs):
-                previous = dict(getattr(runtime_adapter, "_tool_specs", {}) or {})
-                set_tool_specs(runtime_tool_specs)
-                self._active_runtime_tool_restore = (runtime_adapter, previous)
-        runtime_model_capabilities = self.capabilities
-        runtime_context_window = self.context_window
-        runtime_compact_budget = self.compact_budget
-        if runtime_adapter is not self.adapter:
-            # A target model must not inherit the parent's catalog snapshot.
-            # Without an independently discovered target capability, let the
-            # kernel use adapter defaults instead of asserting the source
-            # model's context window and limits.
-            runtime_model_capabilities = adapter_capabilities(
-                runtime_adapter, refresh=False)
-            declared_window = advertised_window(runtime_model_capabilities)
-            if declared_window is not None:
-                runtime_context_window = declared_window
-                runtime_compact_budget = min(
-                    self._budget_override or declared_window, declared_window)
-            elif self._window_override is not None:
-                # An explicit Goal/session window is an execution contract,
-                # not a source-model catalog fact. Keep it for a target model
-                # whose independent catalog has no advertised window so that
-                # sparse handoff can still reach the configured threshold.
-                runtime_context_window = self._window_override
-                runtime_compact_budget = min(
-                    self._budget_override or self._window_override,
-                    self._window_override)
-            else:
-                runtime_context_window = None
-                runtime_compact_budget = None
-        hooks = RuntimeHooks(on_event=self._on_event,
-                             on_response=self._on_response,
-                             on_stop=self._on_stop,
-                             before_model=self._before_model,
-                             before_compact=lambda ctx: self._on_compact("before", ctx),
-                             after_compact=lambda ctx: self._on_compact("after", ctx))
-        self._register_domain_hooks(hooks)
-        deadline = None
-        if self.run_deadline_epoch is not None:
-            deadline = time.monotonic() + max(
-                0.0, self.run_deadline_epoch - time.time())
-        return AgentRuntime(
-            runtime_adapter, runtime_executor, messages,
-            tool_specs=runtime_tool_specs, skills=skills,
-            capabilities=self._domain_capabilities(),
-            hooks=hooks,
-            session_id=self.session_id,
-            max_turns=0,
-            context_window_tokens=runtime_context_window,
-            compact_budget_tokens=runtime_compact_budget,
-            policy=policy or self.policy,
-            workspace=str(self.workspace),
-            journal=journal,
-            start_messages=start_messages,
-            start_input_id=start_input_id,
-            cancel_event=self.cancel_event,
-            interrupt_checker=self._job_interrupt_checker,
-            deadline=deadline,
-            request_budget=request_budget,
-            reasoning_effort=(self.reasoning_effort
-                              if self.reasoning_effort not in {"", "auto"} else None),
-            model_capabilities=runtime_model_capabilities,
-            intent_arbitrator=self.intent_arbitrator,
-            max_arbitrations=self.max_arbitrations,
-            auto_compact=LlmAutoCompactor(
-                runtime_adapter.complete,
-                complete_with_context=runtime_adapter.complete_with_context),
-        )
+        try:
+            runtime_executor = self.executor
+            runtime_tool_specs = self._runtime_tool_specs
+            if engineer_envelope is not None:
+                if not isinstance(engineer_envelope, EngineerTaskEnvelope):
+                    raise TypeError(
+                        "engineer_envelope must be an EngineerTaskEnvelope")
+                allowed = set(engineer_envelope.tool_allowlist)
+                if engineer_envelope.path_allowlist:
+                    allowed.difference_update(_ENGINEER_PATH_BYPASS_TOOLS)
+                runtime_tool_specs = {
+                    name: spec for name, spec in self._runtime_tool_specs.items()
+                    if name in allowed
+                }
+                runtime_executor = _EngineerRuntimeExecutor(
+                    self.executor, engineer_envelope, str(self.workspace))
+                if confirmation_only:
+                    runtime_tool_specs = {}
+                set_tool_specs = getattr(
+                    runtime_adapter, "set_tool_specs", None)
+                if callable(set_tool_specs):
+                    previous_tool_specs = dict(
+                        getattr(runtime_adapter, "_tool_specs", {}) or {})
+                    tool_specs_changed = True
+                    set_tool_specs(runtime_tool_specs)
+                    if (previous_tool_restore is None
+                            or previous_tool_restore[0] is not runtime_adapter):
+                        self._active_runtime_tool_restore = (
+                            runtime_adapter, previous_tool_specs)
+            runtime_model_capabilities = self.capabilities
+            runtime_context_window = self.context_window
+            runtime_compact_budget = self.compact_budget
+            if runtime_adapter is not self.adapter:
+                # A target model must not inherit the parent's catalog snapshot.
+                # Without an independently discovered target capability, let the
+                # kernel use adapter defaults instead of asserting the source
+                # model's context window and limits.
+                runtime_model_capabilities = adapter_capabilities(
+                    runtime_adapter, refresh=False)
+                declared_window = advertised_window(runtime_model_capabilities)
+                if declared_window is not None:
+                    runtime_context_window = declared_window
+                    runtime_compact_budget = min(
+                        self._budget_override or declared_window, declared_window)
+                elif self._window_override is not None:
+                    # An explicit Goal/session window is an execution contract,
+                    # not a source-model catalog fact. Keep it for a target model
+                    # whose independent catalog has no advertised window so that
+                    # sparse handoff can still reach the configured threshold.
+                    runtime_context_window = self._window_override
+                    runtime_compact_budget = min(
+                        self._budget_override or self._window_override,
+                        self._window_override)
+                else:
+                    runtime_context_window = None
+                    runtime_compact_budget = None
+            hooks = RuntimeHooks(on_event=self._on_event,
+                                 on_response=self._on_response,
+                                 on_stop=self._on_stop,
+                                 before_model=self._before_model,
+                                 before_compact=lambda ctx: self._on_compact("before", ctx),
+                                 after_compact=lambda ctx: self._on_compact("after", ctx))
+            self._register_domain_hooks(hooks)
+            deadline = None
+            if self.run_deadline_epoch is not None:
+                deadline = time.monotonic() + max(
+                    0.0, self.run_deadline_epoch - time.time())
+            return AgentRuntime(
+                runtime_adapter, runtime_executor, messages,
+                tool_specs=runtime_tool_specs, skills=skills,
+                capabilities=self._domain_capabilities(),
+                hooks=hooks,
+                session_id=self.session_id,
+                max_turns=1 if confirmation_only else 0,
+                context_window_tokens=runtime_context_window,
+                compact_budget_tokens=runtime_compact_budget,
+                policy=policy or self.policy,
+                workspace=str(self.workspace),
+                journal=journal,
+                start_messages=start_messages,
+                start_input_id=start_input_id,
+                cancel_event=self.cancel_event,
+                interrupt_checker=self._job_interrupt_checker,
+                deadline=deadline,
+                request_budget=request_budget,
+                reasoning_effort=(self.reasoning_effort
+                                  if self.reasoning_effort not in {"", "auto"} else None),
+                model_capabilities=runtime_model_capabilities,
+                intent_arbitrator=self.intent_arbitrator,
+                max_arbitrations=self.max_arbitrations,
+                auto_compact=LlmAutoCompactor(
+                    runtime_adapter.complete,
+                    complete_with_context=runtime_adapter.complete_with_context),
+            )
+        except BaseException:
+            if tool_specs_changed and callable(set_tool_specs):
+                try:
+                    set_tool_specs(previous_tool_specs)
+                except Exception:
+                    pass
+            self._active_runtime_tool_restore = previous_tool_restore
+            self._active_runtime_adapter = previous_active_runtime_adapter
+            raise
 
     def _restore_runtime_tool_specs(self) -> None:
         binding = self._active_runtime_tool_restore

@@ -18,6 +18,7 @@ from oi_core import (
     GoalController,
     GoalDecision,
     GoalSpec,
+    HandoffConfirmation,
     SQLiteRuntimeStore,
 )
 from oi_core.contracts import ModelResponse, ToolCall, ToolResult
@@ -448,7 +449,8 @@ class _CompactingDurableAdapter:
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
                       engineer_context=None, resume_plan=None,
-                      request_budget=None):
+                      request_budget=None,
+                      handoff_confirmation_required=False):
         self.engineer_context = engineer_context
         self.runtime = _CompactingRuntime(self.payload)
         return self.runtime
@@ -459,6 +461,47 @@ class _CompactingDurableAdapter:
 
     def handle_skip(self):
         return GoalDecision(True, "paused", reason="skipped")
+
+
+class _ConfirmingDurableAdapter(_CompactingDurableAdapter):
+    def __init__(self, confirmation=None, *, missing=False,
+                 missing_decision=None) -> None:
+        super().__init__({})
+        self.confirmation = confirmation
+        self.missing = missing
+        self.missing_decision = missing_decision
+        self.confirmation_flags = []
+        self.result_count = 0
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None, resume_plan=None,
+                      request_budget=None,
+                      handoff_confirmation_required=False):
+        self.engineer_context = engineer_context
+        self.confirmation_flags.append(handoff_confirmation_required)
+        self.runtime = _Runtime()
+        return self.runtime
+
+    def handle_result(self, result):
+        self.result_count += 1
+        if self.confirmation_flags and self.confirmation_flags[0]:
+            if self.missing:
+                if self.missing_decision is not None:
+                    return self.missing_decision
+                return GoalDecision(True, "running")
+            self.confirmation_flags[0] = False
+            return GoalDecision(
+                False,
+                "running",
+                phase="takeover_confirmed",
+                next_action="continue",
+                reason="handoff_confirmed",
+                handoff_confirmation=self.confirmation,
+            )
+        return GoalDecision(
+            True, "paused", phase="awaiting_next_step",
+            next_action="continue", reason="confirmation verified",
+        )
 
 
 def _handoff_bundle() -> GoalContractBundle:
@@ -935,7 +978,7 @@ def test_durable_runtime_events_create_and_persist_context_handoff(
         tmp_path / "goal.json",
         GoalSpec(
             goal_id="goal-1", objective="完成目标", acceptance="有证据",
-            max_beats=3, contract_bundle=bundle,
+            max_beats=3, stagnation_limit=1, contract_bundle=bundle,
         ),
         adapter,
     )
@@ -957,6 +1000,145 @@ def test_durable_runtime_events_create_and_persist_context_handoff(
     assert task["status"] == "running"
     assert adapter.engineer_context is not None
     assert adapter.handle_result_calls == 0
+
+
+def test_durable_response_confirmation_is_committed_with_receipt_digest(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    bundle = _handoff_bundle()
+    confirmation = HandoffConfirmation.for_contract(
+        bundle.context_handoff,
+        bundle.intent_slice,
+        bundle.engineer_envelope,
+    )
+    adapter = _ConfirmingDurableAdapter(confirmation)
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, contract_bundle=bundle,
+        ),
+        adapter,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    state = controller.load_state()
+    assert result["status"] == "paused"
+    assert result["beat_count"] == 2
+    assert adapter.confirmation_flags[0] is False
+    assert adapter.result_count == 2
+    assert state.handoff_confirmed is True
+    assert state.handoff_confirmation_sha256 == confirmation.confirmation_sha256
+    assert state.phase == "awaiting_next_step"
+    assert state.stagnation_count == 0
+    assert state.beat_count == 2
+    assert state.pending_task_commit is None
+
+
+def test_durable_running_result_without_response_confirmation_fails_closed(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _ConfirmingDurableAdapter(missing=True)
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, contract_bundle=_handoff_bundle(),
+        ),
+        adapter,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    state = controller.load_state()
+    assert result["status"] == "needs_reconciliation"
+    assert state.reason == "handoff_confirmation_response_missing"
+    assert adapter.result_count == 1
+    assert state.handoff_confirmed is False
+
+
+def test_durable_failure_without_confirmation_stops_and_keeps_classification(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _ConfirmingDurableAdapter(
+        missing=True,
+        missing_decision=GoalDecision(
+            False,
+            "running",
+            reason="provider refusal",
+            failure_classification="MODEL_REFUSAL",
+        ),
+    )
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, contract_bundle=_handoff_bundle(),
+        ),
+        adapter,
+    )
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    state = controller.load_state()
+    assert result["status"] == "running"
+    assert result["failure_classification"] == "MODEL_REFUSAL"
+    assert state.status == "running"
+    assert state.failure_classification == "MODEL_REFUSAL"
+    assert state.handoff_confirmed is False
+    assert adapter.result_count == 1
+    assert len(adapter.confirmation_flags) == 1
+
+
+def test_durable_handoff_confirmation_recovers_from_atomic_commit_failure(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    bundle = _handoff_bundle()
+    confirmation = HandoffConfirmation.for_contract(
+        bundle.context_handoff,
+        bundle.intent_slice,
+        bundle.engineer_envelope,
+    )
+    adapter = _ConfirmingDurableAdapter(confirmation)
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, contract_bundle=bundle,
+        ),
+        adapter,
+    )
+    original = runtime_store.commit_task_turn_with_goal_snapshot
+    calls = 0
+
+    def fail_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return False
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        runtime_store, "commit_task_turn_with_goal_snapshot", fail_once)
+    runner = _runner(controller, runtime_store)
+
+    first = runner.run(resume=False)
+    pending_state = controller.load_state()
+
+    assert first["status"] == "needs_reconciliation"
+    assert pending_state.handoff_confirmed is False
+    assert pending_state.pending_task_commit is not None
+    pending_desired = pending_state.pending_task_commit["desired_state"]
+    assert pending_desired["handoff_confirmed"] is True
+    assert pending_desired["handoff_confirmation_sha256"] == (
+        confirmation.confirmation_sha256)
+
+    recovered = _runner(controller, runtime_store).run(resume=True)
+    state = controller.load_state()
+
+    assert recovered["status"] == "paused"
+    assert state.handoff_confirmed is True
+    assert state.handoff_confirmation_sha256 == (
+        confirmation.confirmation_sha256)
+    assert state.pending_task_commit is None
+    assert calls >= 2
 
 
 def test_runtime_compaction_digest_is_bounded_before_engineer_projection(
@@ -2719,6 +2901,85 @@ def test_newer_goal_snapshot_rejects_unverified_contract_completion(
     assert resumed_adapter.build_count == 0
 
 
+def test_sqlite_legacy_confirmed_handoff_without_digest_is_downgraded(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    bundle = _handoff_bundle()
+    spec = GoalSpec(
+        goal_id="goal-1", objective="完成目标", acceptance="有证据",
+        max_beats=5, contract_bundle=bundle,
+    )
+    state_path = tmp_path / "goal.json"
+    seed = GoalController(state_path, spec, _Adapter([]))
+    legacy = seed.load_state().to_dict()
+    legacy.update({
+        "revision": 1,
+        "status": "running",
+        "phase": "takeover_confirmed",
+        "next_action": "continue",
+        "handoff_confirmed": True,
+    })
+    legacy.pop("handoff_confirmation_sha256")
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued",
+    )
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "handoff-durable", legacy,
+    )
+
+    resumed = GoalController(state_path, spec, _Adapter([]))
+    _runner(resumed, runtime_store)._load_state_with_snapshot()
+    state = resumed._require_state()
+
+    assert state.revision == 1
+    assert state.handoff_confirmed is False
+    assert state.handoff_confirmation_sha256 == ""
+    assert state.phase == "context_handoff"
+    assert state.next_action == "recover"
+
+    confirmed = resumed.confirm_handoff(
+        confirmation=HandoffConfirmation.for_contract(
+            bundle.context_handoff,
+            bundle.intent_slice,
+            bundle.engineer_envelope,
+        ),
+    )
+    assert confirmed.handoff_confirmed is True
+
+
+def test_sqlite_forged_handoff_confirmation_digest_is_rejected(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    bundle = _handoff_bundle()
+    spec = GoalSpec(
+        goal_id="goal-1", objective="完成目标", acceptance="有证据",
+        max_beats=5, contract_bundle=bundle,
+    )
+    state_path = tmp_path / "goal.json"
+    seed = GoalController(state_path, spec, _Adapter([]))
+    forged = seed.load_state().to_dict()
+    forged.update({
+        "revision": 1,
+        "status": "running",
+        "phase": "takeover_confirmed",
+        "next_action": "continue",
+        "handoff_confirmed": True,
+        "handoff_confirmation_sha256": "0" * 64,
+    })
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued",
+    )
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "handoff-durable", forged,
+    )
+
+    resumed = GoalController(state_path, spec, _Adapter([]))
+    with pytest.raises(
+            ValueError,
+            match="goal snapshot: handoff confirmation does not match contract"):
+        _runner(resumed, runtime_store)._load_state_with_snapshot()
+
+    assert not state_path.exists()
+
+
 def test_older_snapshot_without_handoff_does_not_block_newer_disk_handoff(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore):
     """A valid older SQLite checkpoint is ignored after the sidecar advances."""
@@ -3403,7 +3664,8 @@ def test_pending_task_commit_shape_is_strict_and_legacy_goal_remains_readable(
         "evidence_refs", "checkpoint_ref", "last_verified_at", "reason",
         "failure_classification", "revision", "intent_hash", "envelope_hash",
         "handoff_id", "context_handoff",
-        "handoff_confirmed", "task_id", "task_generation", "last_grade",
+            "handoff_confirmed", "handoff_confirmation_sha256",
+            "task_id", "task_generation", "last_grade",
     }
 
     legacy_pending = dict(payload)

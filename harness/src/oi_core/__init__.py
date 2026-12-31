@@ -71,6 +71,11 @@ from .goal import (
 )
 from .goal_durable import DurableGoalRunner
 from .context_handoff import ContextHandoff, ContextHandoffError, can_reuse_provider_cache
+from .handoff_confirmation import (
+    HandoffConfirmation,
+    HandoffConfirmationError,
+    HandoffRubricVersion,
+)
 from .engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerBudgetContract,
     EngineerEnvelopeError, EngineerTaskEnvelope,

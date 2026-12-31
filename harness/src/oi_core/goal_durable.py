@@ -16,6 +16,7 @@ from .goal import (
     _TERMINAL_STATUSES,
     _check_counter,
 )
+from .handoff_confirmation import HandoffConfirmation
 from .task_driver import TaskAdapter, TaskDriver, TurnDecision
 
 
@@ -328,6 +329,17 @@ class _GoalTaskBridge(TaskAdapter):
             # full Goal context remains in the advisor/controller process.
             kwargs["goal_context"] = None
             kwargs["engineer_context"] = self.controller.engineer_context()
+            state = self.controller._require_state()
+            handoff = self.controller.contract_bundle.context_handoff
+            if handoff is not None and not state.handoff_confirmed:
+                if not self._accepts_keyword(
+                        self.goal_adapter,
+                        "handoff_confirmation_required"):
+                    raise RuntimeError(
+                        "pending context handoff requires a response-level "
+                        "confirmation adapter"
+                    )
+                kwargs["handoff_confirmation_required"] = True
         else:
             kwargs["goal_context"] = self.controller.goal_context()
         if self._accepts_resume_plan(self.goal_adapter):
@@ -443,6 +455,12 @@ class _GoalTaskBridge(TaskAdapter):
                 stop=True, status="paused", phase="context_handoff",
                 next_action="takeover", reason="context handoff requires takeover",
             ))
+        bundle = self.controller.contract_bundle
+        pending_confirmation = (
+            bundle is not None
+            and bundle.context_handoff is not None
+            and not self.controller._require_state().handoff_confirmed
+        )
         runtime_status = (
             result.get("status") if isinstance(result, Mapping)
             else getattr(result, "status", None)
@@ -454,6 +472,16 @@ class _GoalTaskBridge(TaskAdapter):
         decision = self.goal_adapter.handle_result(result)
         if not isinstance(decision, GoalDecision):
             raise TypeError("adapter must return GoalDecision")
+        if pending_confirmation and decision.handoff_confirmation is None:
+            if decision.failure_classification:
+                return self._turn_for_decision(replace(decision, stop=True))
+            return self._turn_for_decision(GoalDecision(
+                stop=True,
+                status="needs_reconciliation",
+                phase="context_handoff",
+                next_action="recover",
+                reason="handoff_confirmation_response_missing",
+            ))
         return self._turn_for_decision(decision)
 
     def handle_skip(self) -> TurnDecision:
@@ -772,10 +800,39 @@ class DurableGoalRunner:
                 "envelope_hash", "handoff_id"):
             if getattr(desired, name) != getattr(state, name):
                 return False
-        if (desired.context_handoff != state.context_handoff
-                or desired.handoff_confirmed != state.handoff_confirmed):
+        if desired.context_handoff != state.context_handoff:
             return False
         bundle = self.controller.contract_bundle
+        if bundle is None or bundle.context_handoff is None:
+            if (desired.handoff_confirmed or desired.handoff_confirmation_sha256
+                    or state.handoff_confirmed
+                    or state.handoff_confirmation_sha256):
+                return False
+        else:
+            try:
+                expected_confirmation = HandoffConfirmation.for_contract(
+                    bundle.context_handoff,
+                    bundle.intent_slice,
+                    bundle.engineer_envelope,
+                ).confirmation_sha256
+            except Exception:
+                return False
+            if desired.handoff_confirmed:
+                if desired.handoff_confirmation_sha256 != expected_confirmation:
+                    return False
+            elif desired.handoff_confirmation_sha256:
+                return False
+            confirmation_transition = (
+                not state.handoff_confirmed
+                and desired.handoff_confirmed
+            )
+            if (desired.handoff_confirmed != state.handoff_confirmed
+                    and not confirmation_transition):
+                return False
+            if (desired.handoff_confirmation_sha256
+                    != state.handoff_confirmation_sha256
+                    and not confirmation_transition):
+                return False
         if bundle is None or desired.status != "completed":
             return True
         grade = desired.last_grade
@@ -1651,7 +1708,6 @@ class DurableGoalRunner:
                 state.pending_task_commit = None
         if task_status == "needs_reconciliation":
             state.status = "needs_reconciliation"
-            state.reason = "stale_generation"
             write_failure = self._write_state_safely(outcome)
             if write_failure is not None:
                 self._state_write_failure = write_failure
@@ -1876,7 +1932,6 @@ class DurableGoalRunner:
                 result = self._result(outcome, task_status=task_status)
                 if task_status == "needs_reconciliation":
                     result["status"] = "needs_reconciliation"
-                    result["reason"] = "stale_generation"
                 return result
 
             if (bridge.decision is None
@@ -1923,7 +1978,6 @@ class DurableGoalRunner:
                 result = self._result(outcome, task_status=task_status)
                 if task_status == "needs_reconciliation":
                     result["status"] = "needs_reconciliation"
-                    result["reason"] = "stale_generation"
                 return result
 
     def _persist_external(self, status: str, reason: str,

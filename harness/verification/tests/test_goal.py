@@ -13,7 +13,7 @@ import pytest
 from oi_core import (
     BinaryGrade, BinaryScore, ContextHandoff, ContextHandoffError, GoalAdapter,
     GoalContractBundle, GoalContractBundleSet, GoalController, GoalDecision,
-    GoalSpec, PromptProfile,
+    GoalSpec, HandoffConfirmation, PromptProfile,
 )
 from oi_core.engineer_envelope import (
     BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
@@ -75,7 +75,9 @@ class _ScriptedAdapter:
         self.cancelled = False
         self.fail_build = fail_build
 
-    def build_runtime(self, *, cancel_event=None, goal_context=None):
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None,
+                      handoff_confirmation_required=False):
         self.build_count += 1
         if self.fail_build:
             raise RuntimeError("synthetic adapter failure")
@@ -98,7 +100,8 @@ class _CompactionAdapter(_ScriptedAdapter):
         self.model = model
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
-                      engineer_context=None):
+                      engineer_context=None,
+                      handoff_confirmation_required=False):
         return _CompactingRuntime(self.payload, self.model)
 
 
@@ -153,7 +156,8 @@ class _MismatchedHandoffAdapter(_CompactionAdapter):
         self.runtime = None
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
-                      engineer_context=None):
+                      engineer_context=None,
+                      handoff_confirmation_required=False):
         self.runtime = _MismatchedHandoffRuntime(
             self.payload, _InterruptingModel(), cancel_event,
         )
@@ -287,13 +291,14 @@ def test_goal_contract_bundle_set_rejects_mixed_or_duplicate_bindings():
 
 
 class _EngineerContextAdapter(_ScriptedAdapter):
-    def __init__(self):
-        super().__init__([GoalDecision(True, "paused")])
+    def __init__(self, decisions=None):
+        super().__init__(decisions or [GoalDecision(True, "paused")])
         self.engineer_context_value = None
         self.goal_context_value = "sentinel"
 
     def build_runtime(self, *, cancel_event=None, goal_context=None,
-                      engineer_context=None):
+                      engineer_context=None,
+                      handoff_confirmation_required=False):
         self.goal_context_value = goal_context
         self.engineer_context_value = engineer_context
         return _Runtime()
@@ -318,6 +323,13 @@ def _compact_payload(trigger: int = 800, threshold: int = 800) -> dict:
         "auto_compact_ratio": 0.8,
         "summary_sha256": "c" * 64,
     }
+
+
+def _handoff_confirmation(bundle: GoalContractBundle) -> HandoffConfirmation:
+    handoff = bundle.context_handoff
+    assert handoff is not None
+    return HandoffConfirmation.for_contract(
+        handoff, bundle.intent_slice, bundle.engineer_envelope)
 
 
 def test_context_compaction_creates_replay_handoff_at_threshold(tmp_path: Path):
@@ -529,13 +541,186 @@ def test_handoff_confirmation_requires_all_current_bindings(tmp_path: Path):
     )
     controller.run()
     state = controller.confirm_handoff(
-        handoff_id=bundle.handoff_id,
-        generation=bundle.intent_slice.generation,
-        intent_hash=bundle.intent_slice.intent_hash,
-        envelope_hash=bundle.engineer_envelope.envelope_hash,
+        confirmation=_handoff_confirmation(bundle),
     )
     assert state.handoff_confirmed is True
     assert state.status == "running"
+    assert state.handoff_confirmation_sha256 == (
+        _handoff_confirmation(bundle).confirmation_sha256
+    )
+
+
+def test_confirm_handoff_is_idempotent_without_downgrade_or_write(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    state_path = tmp_path / "confirm-idempotent.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle), _ScriptedAdapter([]),
+    )
+    controller.load_state()
+    confirmed = controller.confirm_handoff(
+        confirmation=_handoff_confirmation(bundle),
+    )
+    before = state_path.read_bytes()
+    seen = []
+
+    def record(candidate):
+        seen.append(candidate)
+        return True
+
+    repeated = controller.confirm_handoff(
+        confirmation=_handoff_confirmation(bundle),
+        persist=record,
+    )
+
+    assert repeated.to_dict() == confirmed.to_dict()
+    assert repeated.status == "running"
+    assert repeated.phase == "takeover_confirmed"
+    assert repeated.next_action == "continue"
+    assert state_path.read_bytes() == before
+    assert seen == []
+
+
+def test_confirm_handoff_mismatch_after_confirmation_does_not_mutate(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    state_path = tmp_path / "confirm-already-mismatch.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle), _ScriptedAdapter([]),
+    )
+    controller.load_state()
+    controller.confirm_handoff(
+        confirmation=_handoff_confirmation(bundle),
+    )
+    before = state_path.read_bytes()
+    seen = []
+
+    def record(candidate):
+        seen.append(candidate)
+        return True
+
+    with pytest.raises(ValueError, match="binding mismatch"):
+        controller.confirm_handoff(
+            confirmation=replace(
+                _handoff_confirmation(bundle),
+                intent_hash="f" * 64,
+                confirmation_sha256="",
+            ),
+            persist=record,
+        )
+
+    assert seen == []
+    assert state_path.read_bytes() == before
+    state = controller.load_state()
+    assert state.handoff_confirmed is True
+    assert state.status == "running"
+    assert state.phase == "takeover_confirmed"
+
+
+@pytest.mark.parametrize(
+    "terminal_status",
+    ["completed", "failed", "cancelled", "deadline", "budget_exhausted"],
+)
+def test_confirm_handoff_rejects_terminal_state_without_resurrection(
+        tmp_path: Path, terminal_status: str):
+    bundle = _contract_bundle(handoff=True)
+    controller = GoalController(
+        tmp_path / f"terminal-{terminal_status}.json",
+        _spec(contract_bundle=bundle),
+        _ScriptedAdapter([]),
+    )
+    state = controller.load_state()
+    state.status = terminal_status
+    state.phase = "context_handoff"
+    state.next_action = "takeover"
+    before = state.to_dict()
+
+    with pytest.raises(ValueError, match="terminal goal state"):
+        controller.confirm_handoff(
+            confirmation=_handoff_confirmation(bundle),
+        )
+
+    assert controller._require_state().to_dict() == before
+    assert not controller.state_path.exists()
+
+
+def test_confirm_handoff_clears_previous_failure_classification(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    state_path = tmp_path / "confirm-clear-classification.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle), _ScriptedAdapter([]),
+    )
+    state = controller.load_state()
+    state.status = "recovery_required"
+    state.phase = "context_handoff"
+    state.next_action = "recover"
+    state.failure_classification = "MODEL_REFUSAL"
+    controller._write_state()
+
+    confirmed = controller.confirm_handoff(
+        confirmation=_handoff_confirmation(bundle),
+    )
+
+    assert confirmed.failure_classification == ""
+    assert controller.load_state().failure_classification == ""
+
+
+def test_confirm_handoff_rejects_non_handoff_phase_without_write(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    state_path = tmp_path / "confirm-not-pending.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle), _ScriptedAdapter([]),
+    )
+    state = controller.load_state()
+    state.phase = "run"
+    state.next_action = "model_run"
+    controller._write_state()
+    before = state_path.read_bytes()
+
+    with pytest.raises(ValueError, match="not awaiting handoff confirmation"):
+        controller.confirm_handoff(
+            confirmation=_handoff_confirmation(bundle),
+        )
+
+    assert state_path.read_bytes() == before
+
+
+def test_direct_run_confirmation_preserves_beat_count_and_clears_failure(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _ScriptedAdapter([
+        GoalDecision(
+            False, "running",
+            phase="takeover_confirmed",
+            next_action="continue",
+            reason="handoff_confirmed",
+            handoff_confirmation=_handoff_confirmation(bundle),
+        ),
+        GoalDecision(
+            True, "paused",
+            phase="awaiting_next_step",
+            next_action="continue",
+            reason="paused after confirmation",
+        ),
+    ])
+    state_path = tmp_path / "direct-confirmation-count.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle), adapter,
+    )
+    state = controller.load_state()
+    state.failure_classification = "MODEL_REFUSAL"
+    controller._write_state()
+
+    result = controller.run()
+
+    assert result["status"] == "paused"
+    assert result["beat_count"] == 2
+    restored = controller.load_state()
+    assert restored.beat_count == 2
+    assert restored.handoff_confirmed is True
+    assert restored.failure_classification == ""
 
 
 def test_two_sequential_context_handoffs_keep_one_intent_generation(
@@ -560,10 +745,8 @@ def test_two_sequential_context_handoffs_keep_one_intent_generation(
     assert first_beat_count == 1
 
     controller.confirm_handoff(
-        handoff_id=first_handoff_id,
-        generation=first_handoff.source_generation,
-        intent_hash=bundle.intent_hash,
-        envelope_hash=bundle.envelope_hash,
+        confirmation=_handoff_confirmation(
+            controller.spec.contract_bundle),
     )
     assert controller.load_state().status == "running"
     assert controller.load_state().handoff_confirmed is True
@@ -603,10 +786,12 @@ def test_two_sequential_context_handoffs_keep_one_intent_generation(
 
     with pytest.raises(ValueError, match="binding mismatch"):
         controller.confirm_handoff(
-            handoff_id=first_handoff_id,
-            generation=second_handoff.source_generation,
-            intent_hash=bundle.intent_hash,
-            envelope_hash=bundle.envelope_hash,
+            confirmation=_handoff_confirmation(
+                GoalContractBundle(
+                    bundle.intent_slice, bundle.engineer_envelope,
+                    first_handoff,
+                )
+            ),
         )
     assert controller.load_state().status == "recovery_required"
 
@@ -624,10 +809,8 @@ def test_repeated_context_digest_blocks_automatic_handoff_loop(tmp_path: Path):
     first_handoff = controller.spec.contract_bundle.context_handoff
     assert first_handoff is not None
     controller.confirm_handoff(
-        handoff_id=first_handoff.handoff_id,
-        generation=first_handoff.source_generation,
-        intent_hash=bundle.intent_hash,
-        envelope_hash=bundle.engineer_envelope.envelope_hash,
+        confirmation=_handoff_confirmation(
+            controller.spec.contract_bundle),
     )
 
     second = controller.run()
@@ -638,7 +821,7 @@ def test_repeated_context_digest_blocks_automatic_handoff_loop(tmp_path: Path):
     assert controller.spec.contract_bundle.context_handoff.handoff_id == (
         first_handoff.handoff_id)
 
-def test_model_started_event_confirms_pending_handoff(tmp_path: Path):
+def test_model_started_event_does_not_confirm_pending_handoff(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     controller = GoalController(
         tmp_path / "event-confirm.json", _spec(contract_bundle=bundle),
@@ -655,34 +838,38 @@ def test_model_started_event_confirms_pending_handoff(tmp_path: Path):
             "envelope_hash": bundle.engineer_envelope.envelope_hash,
         },
     ))
-    assert controller.load_state().handoff_confirmed is True
-
-
-def test_model_started_mismatch_keeps_recovery_required_and_skips_result(
-        tmp_path: Path):
-    adapter = _MismatchedHandoffAdapter(_compact_payload())
-    cancel_event = threading.Event()
-    state_path = tmp_path / "event-mismatch-run.json"
-    controller = GoalController(
-        state_path, _spec(contract_bundle=_contract_bundle(handoff=True)),
-        adapter, cancel_event,
-    )
-
-    result = controller.run()
-
-    assert adapter.runtime is not None
-    assert adapter.runtime.interrupt_calls_after_mismatch == (
-        adapter.runtime.interrupt_calls_before_mismatch + 1
-    )
-    assert cancel_event.is_set()
-    assert result["status"] == "recovery_required"
     state = controller.load_state()
-    assert state.status == "recovery_required"
+    assert state.handoff_confirmed is False
+    assert state.handoff_confirmation_sha256 == ""
+
+
+def test_model_started_event_with_mismatched_binding_is_ignored(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    cancel_event = threading.Event()
+    controller = GoalController(
+        tmp_path / "event-mismatch-run.json",
+        _spec(contract_bundle=bundle),
+        _ScriptedAdapter([GoalDecision(True, "paused")]),
+        cancel_event,
+    )
+    controller.load_state()
+    controller._on_runtime_event(SimpleNamespace(
+        kind="model_started",
+        payload={
+            "handoff_id": "replaced-handoff",
+            "generation": bundle.intent_slice.generation,
+            "intent_hash": bundle.intent_hash,
+            "envelope_hash": bundle.envelope_hash,
+        },
+    ))
+    assert not cancel_event.is_set()
+    state = controller.load_state()
     assert state.phase == "context_handoff"
-    assert adapter.handle_result_calls == 0
+    assert state.handoff_confirmed is False
 
 
-def test_confirmed_model_start_ignores_compaction_in_same_runtime(
+def test_confirmed_handoff_preserves_context_compaction_semantics(
         tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
     adapter = _CompactionAdapter(_compact_payload())
@@ -692,15 +879,10 @@ def test_confirmed_model_start_ignores_compaction_in_same_runtime(
     )
     controller.run()
     handoff = controller.spec.contract_bundle.context_handoff
-    controller._on_runtime_event(SimpleNamespace(
-        kind="model_started",
-        payload={
-            "handoff_id": handoff.handoff_id,
-            "generation": bundle.intent_slice.generation,
-            "intent_hash": bundle.intent_hash,
-            "envelope_hash": bundle.envelope_hash,
-        },
-    ))
+    controller.confirm_handoff(
+        confirmation=_handoff_confirmation(
+            controller.spec.contract_bundle),
+    )
     assert controller.load_state().handoff_confirmed is True
     controller._active_runtime = object()
     controller._on_runtime_event(SimpleNamespace(
@@ -759,9 +941,11 @@ def test_handoff_confirmation_mismatch_requires_recovery(tmp_path: Path):
     controller.run()
     with pytest.raises(ValueError, match="binding mismatch"):
         controller.confirm_handoff(
-            handoff_id=bundle.handoff_id, generation=bundle.intent_slice.generation,
-            intent_hash="f" * 64,
-            envelope_hash=bundle.engineer_envelope.envelope_hash,
+            confirmation=replace(
+                _handoff_confirmation(bundle),
+                intent_hash="f" * 64,
+                confirmation_sha256="",
+            ),
         )
     assert controller.load_state().status == "recovery_required"
 
@@ -784,10 +968,7 @@ def test_confirm_handoff_persists_before_projection(tmp_path: Path):
 
     with pytest.raises(ValueError, match="persistence failed"):
         controller.confirm_handoff(
-            handoff_id=bundle.handoff_id,
-            generation=bundle.intent_slice.generation,
-            intent_hash=bundle.intent_hash,
-            envelope_hash=bundle.envelope_hash,
+            confirmation=_handoff_confirmation(bundle),
             persist=reject,
         )
     assert state_path.read_bytes() == before
@@ -801,10 +982,7 @@ def test_confirm_handoff_persists_before_projection(tmp_path: Path):
         return True
 
     confirmed = controller.confirm_handoff(
-        handoff_id=bundle.handoff_id,
-        generation=bundle.intent_slice.generation,
-        intent_hash=bundle.intent_hash,
-        envelope_hash=bundle.envelope_hash,
+        confirmation=_handoff_confirmation(bundle),
         persist=accept,
     )
     assert confirmed.handoff_confirmed is True
@@ -836,10 +1014,11 @@ def test_confirm_handoff_mismatch_with_persist_leaves_sidecar_untouched(
 
     with pytest.raises(ValueError, match="binding mismatch"):
         controller.confirm_handoff(
-            handoff_id=bundle.handoff_id,
-            generation=bundle.intent_slice.generation,
-            intent_hash="f" * 64,
-            envelope_hash=bundle.engineer_envelope.envelope_hash,
+            confirmation=replace(
+                _handoff_confirmation(bundle),
+                intent_hash="f" * 64,
+                confirmation_sha256="",
+            ),
             persist=paired_commit,
         )
 
@@ -849,10 +1028,7 @@ def test_confirm_handoff_mismatch_with_persist_leaves_sidecar_untouched(
     assert controller.load_state().handoff_confirmed is False
 
     confirmed = controller.confirm_handoff(
-        handoff_id=bundle.handoff_id,
-        generation=bundle.intent_slice.generation,
-        intent_hash=bundle.intent_hash,
-        envelope_hash=bundle.engineer_envelope.envelope_hash,
+        confirmation=_handoff_confirmation(bundle),
         persist=paired_commit,
     )
     assert len(seen) == 1
@@ -932,7 +1108,9 @@ def test_evidence_refs_are_bounded_and_validated():
 
 def test_adapter_without_on_cancelled_is_supported(tmp_path: Path):
     class _NoCancelAdapter:
-        def build_runtime(self, *, cancel_event=None, goal_context=None):
+        def build_runtime(self, *, cancel_event=None, goal_context=None,
+                          engineer_context=None,
+                          handoff_confirmation_required=False):
             raise AssertionError("cancelled run must not build a runtime")
 
         def handle_result(self, result):
@@ -1055,6 +1233,62 @@ def test_goal_state_from_dict_rejects_non_boolean_handoff_confirmed(value):
 
     with pytest.raises(TypeError, match="handoff_confirmed must be boolean"):
         GoalState.from_dict(payload)
+
+
+def test_legacy_confirmed_handoff_without_digest_requires_fresh_confirmation():
+    bundle = _contract_bundle(handoff=True)
+    payload = GoalState(
+        status="paused",
+        goal_id="goal-legacy-confirmation",
+        objective="旧确认布尔值不能替代响应合同摘要",
+        acceptance="恢复后必须重新确认",
+        handoff_id=bundle.handoff_id,
+        context_handoff=bundle.context_handoff,
+    ).to_dict()
+    payload["handoff_confirmed"] = True
+    payload.pop("handoff_confirmation_sha256")
+
+    restored = GoalState.from_dict(payload)
+
+    assert restored.handoff_confirmed is False
+    assert restored.handoff_confirmation_sha256 == ""
+
+
+def test_goal_state_rejects_confirmation_flag_without_matching_digest_shape():
+    payload = GoalState(
+        status="paused",
+        goal_id="goal-confirmation-pair",
+        objective="确认布尔值与摘要必须成对",
+        acceptance="缺失摘要不得表示已确认",
+    ).to_dict()
+    payload["handoff_confirmed"] = True
+    payload["handoff_confirmation_sha256"] = ""
+
+    with pytest.raises(ValueError, match="must agree"):
+        GoalState.from_dict(payload)
+
+
+def test_controller_rejects_forged_handoff_confirmation_digest(tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    state_path = tmp_path / "forged-confirmation.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle),
+        _ScriptedAdapter([GoalDecision(True, "paused")]),
+    )
+    controller.run()
+    state = controller.confirm_handoff(
+        confirmation=_handoff_confirmation(bundle),
+    )
+    payload = state.to_dict()
+    payload["handoff_confirmation_sha256"] = "0" * 64
+    state_path.write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="confirmation does not match contract"):
+        GoalController(
+            state_path, _spec(contract_bundle=bundle),
+            _ScriptedAdapter([]),
+        ).load_state()
 
 
 def test_persisted_goal_contracts_reject_active_provider_cache_handoff():
@@ -1265,7 +1499,13 @@ def test_adapter_exception_fails_without_losing_state(tmp_path: Path):
 
 def test_contract_bundle_binds_goal_and_exposes_sparse_engineer_context(tmp_path: Path):
     bundle = _contract_bundle(handoff=True)
-    adapter = _EngineerContextAdapter()
+    adapter = _EngineerContextAdapter([
+        GoalDecision(
+            True, "paused",
+            handoff_confirmation=_handoff_confirmation(bundle),
+        ),
+        GoalDecision(True, "paused"),
+    ])
     spec = _spec(contract_bundle=bundle)
     controller = GoalController(tmp_path / "bundle.json", spec, adapter)
     result = controller.run()
@@ -1290,6 +1530,51 @@ def test_contract_bundle_binds_goal_and_exposes_sparse_engineer_context(tmp_path
     assert state["intent_hash"] == bundle.intent_hash
     assert state["envelope_hash"] == bundle.envelope_hash
     assert state["handoff_id"] == bundle.handoff_id
+
+
+def test_engineer_context_exposes_rubric_version_for_strict_confirmation(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    controller = GoalController(
+        tmp_path / "confirmation-from-context.json",
+        _spec(contract_bundle=bundle),
+        _ScriptedAdapter([]),
+    )
+
+    projection = json.loads(controller.engineer_context())
+    intent = projection["intent"]
+    handoff = projection["handoff"]
+    response = {
+        "schema_version": 1,
+        "handoff_id": handoff["handoff_id"],
+        "generation": intent["generation"],
+        "intent_hash": intent["intent_hash"],
+        "envelope_hash": projection["envelope_hash"],
+        "objective": intent["objective"],
+        "acceptance": intent["acceptance"],
+        "authorization_scope": intent["authorization_scope"],
+        "prohibitions": intent["prohibitions"],
+        "completed": (
+            intent["evidence_refs"] if intent["status"] == "verified" else []
+        ),
+        "unresolved": intent["unresolved"],
+        "next_action": intent["next_action"],
+        "rubric_versions": [
+            {
+                "rubric_id": item["rubric_id"],
+                "rubric_version": item["rubric_version"],
+            }
+            for item in projection["acceptance_rubric"]
+        ],
+    }
+
+    confirmation = HandoffConfirmation.from_model_response(
+        json.dumps(response, ensure_ascii=False)
+    )
+    assert confirmation.same_contract(_handoff_confirmation(bundle))
+    state = controller.confirm_handoff(confirmation=confirmation)
+    assert state.handoff_confirmed is True
+    assert state.handoff_confirmation_sha256 == confirmation.confirmation_sha256
 
 
 def test_engineer_context_preserves_prompt_profile_identity_and_hash_binding(tmp_path: Path):
@@ -1444,10 +1729,14 @@ def test_contract_bundle_rejects_envelope_with_different_intent_content():
 
 
 def test_contract_bound_goal_rejects_adapter_without_engineer_context(tmp_path: Path):
+    class _LegacyAdapter(_ScriptedAdapter):
+        def build_runtime(self, *, cancel_event=None, goal_context=None):
+            return _Runtime()
+
     controller = GoalController(
         tmp_path / "missing-engineer-context.json",
         _spec(contract_bundle=_contract_bundle()),
-        _ScriptedAdapter([GoalDecision(True, "completed", verified=True)]),
+        _LegacyAdapter([GoalDecision(True, "completed", verified=True)]),
     )
     result = controller.run()
     assert result["status"] == "failed"

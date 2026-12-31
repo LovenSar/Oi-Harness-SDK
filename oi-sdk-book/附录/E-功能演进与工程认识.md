@@ -5887,3 +5887,17 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **取舍**　不修改适配器，也不把任意`provider_cache_handle`自动写入`prompt_cache_key`。两类值的所有权、生命周期和协议保证不同；直接映射会把OI内部的opaque handle误写成Provider自定义路由键，在OpenAI兼容网关上还可能导致参数拒绝或产生伪复用结论。
 - **保留位置**　`provider_cache_handle`继续只作为内核不解释、不持久化的传输字段。只有明确掌握某个Provider真实交换协议的专用适配器才能使用它；内置OpenAI兼容适配器与Anthropic Messages适配器继续忽略未知句柄。真实优化若需使用`prompt_cache_key`，应由Provider适配器从稳定任务/租户身份单独派生，并记录真实缓存Token变化，不能拿本字段冒充。
 - **验证与边界**　现有`provider_cache_handle`传输和私有性回归继续作为契约证据；本项没有生产逻辑变更，因此不制造伪A/B性能结果，也不宣称Provider缓存命中或Token节省。真实SVIP是否支持某一非标准句柄协议仍需Provider文档和实测，未证实前保持不消费。
+
+### 2027-01-01　响应级接管确认绑定当前Handoff合同
+
+- **原始问题**　旧实现把目标运行时的`model_started`事件或Web恢复入口在创建运行时前的四字段调用当作接管确认。两者只能证明即将请求模型，或宿主准备启动，不能证明接收模型已回显目标、验收标准、授权范围、禁止事项、未完成项、下一步和Rubric版本。工程师即使未理解这些约束，也会被旧路径写成`handoff_confirmed=true`。
+- **原有认识与修正**　初稿只跑了离线确定性契约，却把旧路径描述成已完成生产A/B，并把边界写成暂不需要真实SVIP。这个表述过强，现已撤回。真实SVIP证明模型会受系统消息内工程师档案的执行指令影响，也会漏复制`completed`派生值，因此响应级协议必须连同真实模型消息优先级一起验证，不能只靠宿主侧模拟响应。
+- **复用与位置取舍**　复用现有`GoalDecision`、`GoalController.confirm_handoff()`、`_GoalTaskBridge`、`TaskDriver`条件提交、SQLite Goal快照和既有Receipt路径，不新增第二套Goal循环、状态机或证据账本。新增独立值对象`HandoffConfirmation`只负责严格解析和规范摘要。合同绑定、状态迁移与持久化仍由现有控制器和持久运行器掌握。
+- **最小方案**　确认只接受一个完整JSON对象，顶层字段必须精确匹配协议。宿主从当前`ContextHandoff`、`IntentSlice`和`EngineerTaskEnvelope`重新计算唯一合法确认，并逐字段比较。模型生成的摘要不能替代宿主复算。确认结果通过`GoalDecision.handoff_confirmation`进入原配对提交，`GoalState`保存规范`handoff_confirmation_sha256`。旧快照缺该字段时仍兼容读取，但旧布尔确认不再可信，会降级为待重新确认。工程师投影补入`rubric_version`，使模型从稀疏上下文即可重建严格协议。
+- **确认阶段优先级**　确认拍仍加载目标模型自己的Prompt档案，以验证该模型在自身档案下能理解合同。档案在system消息中被标为“接管成功后才执行的工程师档案”，完整的确认协议追加在同一system消息末尾并声明为最高优先级当前动作指令。user消息只保留简短提醒。工具集合在确认拍清空，模型不能在第1拍执行任务。
+- **失败闭锁**　任何工具调用或工具结果都使确认失败。自然语言、Markdown代码围栏、JSON前后附加文本、截断JSON、未知或缺失字段、目标/授权范围/Rubric/已完成证据改写，以及无确认却返回继续工作，全部进入`needs_reconciliation`。终端状态不能确认复活，重复确认幂等，非法重复确认不能降级已确认状态。合法确认清除旧失败分类但不推进普通任务进展，也不计入停滞。`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`等已有真实失败分类继续按原安全路由保留。
+- **消融与持久化证据**　以`HEAD`旧实现和新回归为同输入对照，旧路径可由`model_started`或启动前调用误写确认，新路径对同一反例保持未确认。该对照是确定性控制面证据，没有包装成两次真实模型性能A/B。SQLite条件提交第一次失败时，pending Goal快照保留已确认候选与摘要而任务仍不推进，再次恢复复用原提交路径并完成。确认握手成功后新建运行才恢复授权工具，工具规格在确认拍和异常路径上都会恢复。
+- **真实SVIP失败样本**　真实Astra首先因system内工程师执行模板要求调用工具或将工具不明确判为`needs_reconciliation`，只返回该状态，未误确认。调整消息优先级后，模型输出单个JSON，但漏复制`verified` Intent的`evidence_refs`，控制面以`handoff_confirmation_contract_mismatch`闭锁。确认协议明确派生规则后，模型连续5次正确回显。另一次调试夹具自身把`verified`与非空`unresolved`同时设置，自动Binary Grade已被接受却被合同拒绝，这保留为夹具错误，不计入最终5次。
+- **真实验证结果**　最终夹具对同一授权只读取任务和同一成功判据，在真实SVIP上分别调用`gpt-6.3-astra`与`claude-fable-5-2`各5次。两模型均`5/5`完成、`5/5`严格确认、`5/5`摘要匹配、每次恰有1次授权`read_file`、2个beat、最终返回精确标记、Binary Grade接受，且工具规格恢复、授权文件未改、未授权文件未读均为`5/5`。Astra墙钟耗时`10.446–11.947s`，均值`11.205s`，三次模型响应合计Token`3922–4030`，均值`3973.6`。Fable墙钟耗时`8.334–10.040s`，均值`9.157s`，合计Token`6625–6705`，均值`6665.6`。Token按每次模型响应事件汇总输入与输出，墙钟包含确认拍、执行拍和判分。原始脱敏日志保存在不入库的`_temp/real-svip-handoff-confirmation-20270101-five-each/`。
+- **验证结果**　`test_handoff_confirmation.py`、`test_context_handoff.py`、`test_goal.py`、`test_goal_durable.py`合计`270 passed, 8 subtests passed`。完整`test_web_chat_goal_svip.py`为`311 passed, 120 subtests passed`。`arch_guard.py`7/7、`py_compile`与`git diff --check`通过。
+- **适用边界**　真实SVIP验证覆盖了两个工程师模型对确定性Handoff夹具的接管确认和后续授权读取，没有让DeepSeek在真实会话中生成该Intent，也没有触发一次真实80%压缩阈值。真实运行全部成功，未覆盖真实`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`或`INCOMPLETE_REASONING`分支。SQLite中task与Goal快照同一条件事务，JSON投影不是跨文件原子事务。本项不验证供应商内部KV Cache迁移、跨Provider缓存复用或跨进程并发接管。

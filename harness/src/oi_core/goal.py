@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
 from .context_handoff import ContextHandoff
 from .engineer_envelope import BinaryGrade, EngineerTaskEnvelope
+from .handoff_confirmation import HandoffConfirmation
 from .intent_contract import IntentSlice
 
 
@@ -40,6 +41,9 @@ _TERMINAL_STATUSES = frozenset({
 _PAUSE_STATUSES = frozenset({
     "paused", "waiting_approval", "needs_reconciliation", "recovery_required",
 })
+_HANDOFF_CONFIRMABLE_STATUSES = frozenset({
+    "running", "paused", "needs_reconciliation", "recovery_required",
+})
 _MAX_EVIDENCE_REFS = 64
 _MAX_EVIDENCE_REF_LENGTH = 1024
 _MAX_CLASSIFICATION_LENGTH = 64
@@ -53,9 +57,18 @@ _GOAL_STATE_FIELDS = frozenset({
     "evidence_refs", "checkpoint_ref", "last_verified_at", "reason",
     "failure_classification", "revision",
     "intent_hash", "envelope_hash", "handoff_id", "context_handoff",
-    "handoff_confirmed", "task_id", "task_generation", "last_grade",
+    "handoff_confirmed", "handoff_confirmation_sha256",
+    "task_id", "task_generation", "last_grade",
 })
-_LEGACY_GOAL_STATE_FIELDS = _GOAL_STATE_FIELDS - {"failure_classification"}
+_PREVIOUS_GOAL_STATE_FIELDS = _GOAL_STATE_FIELDS - {
+    "handoff_confirmation_sha256"
+}
+_LEGACY_GOAL_STATE_FIELDS = (
+    _PREVIOUS_GOAL_STATE_FIELDS - {"failure_classification"}
+)
+_LEGACY_FAILURE_GOAL_STATE_FIELDS = (
+    _GOAL_STATE_FIELDS - {"failure_classification"}
+)
 _PENDING_TASK_COMMIT_FIELDS = frozenset({
     "task_id", "generation", "task_status", "checkpoint_ref", "desired_state",
 })
@@ -183,6 +196,7 @@ class GoalContractBundle:
             "acceptance_rubric": [
                 {
                     "rubric_id": item.rubric_id,
+                    "rubric_version": item.rubric_version,
                     "pass_condition": item.pass_condition,
                     "required_evidence": list(item.required_evidence),
                 }
@@ -486,6 +500,7 @@ class GoalState:
     handoff_id: str = ""
     context_handoff: ContextHandoff | None = None
     handoff_confirmed: bool = False
+    handoff_confirmation_sha256: str = ""
     task_id: str = ""
     task_generation: int | None = None
     last_grade: BinaryGrade | None = None
@@ -520,6 +535,13 @@ class GoalState:
             raise TypeError("handoff_id must be text")
         if type(self.handoff_confirmed) is not bool:
             raise TypeError("handoff_confirmed must be boolean")
+        _optional_digest(
+            "handoff_confirmation_sha256", self.handoff_confirmation_sha256)
+        if self.handoff_confirmed != bool(
+                self.handoff_confirmation_sha256):
+            raise ValueError(
+                "handoff_confirmed and handoff_confirmation_sha256 "
+                "must agree")
         if (self.context_handoff is not None
                 and not isinstance(self.context_handoff, ContextHandoff)):
             raise TypeError("context_handoff must be a ContextHandoff or None")
@@ -570,6 +592,7 @@ class GoalState:
                 else self.context_handoff.to_dict()
             ),
             "handoff_confirmed": self.handoff_confirmed,
+            "handoff_confirmation_sha256": self.handoff_confirmation_sha256,
             "task_id": self.task_id,
             "task_generation": self.task_generation,
             "last_grade": None if self.last_grade is None else self.last_grade.to_dict(),
@@ -612,6 +635,7 @@ class GoalState:
             "handoff_id",
             "context_handoff",
             "handoff_confirmed",
+            "handoff_confirmation_sha256",
             "task_id", "task_generation",
             "last_grade",
             "pending_task_start",
@@ -620,13 +644,25 @@ class GoalState:
         if (not required_fields.issubset(payload)
                 or not set(payload).issubset(allowed_fields)):
             raise ValueError("state fields do not match GoalState")
+        handoff_confirmed = payload.get("handoff_confirmed", False)
+        phase = payload["phase"]
+        next_action = payload["next_action"]
+        if ("handoff_confirmation_sha256" not in payload
+                and handoff_confirmed is True):
+            # Older snapshots could persist a boolean without a response
+            # contract digest. Keep them readable, but require a fresh
+            # response-level confirmation instead of trusting the legacy bit.
+            handoff_confirmed = False
+            if payload.get("context_handoff") is not None:
+                phase = "context_handoff"
+                next_action = "recover"
         return cls(
             status=payload["status"],
             goal_id=payload["goal_id"],
             objective=payload["objective"],
             acceptance=payload["acceptance"],
-            phase=payload["phase"],
-            next_action=payload["next_action"],
+            phase=phase,
+            next_action=next_action,
             beat_count=payload["beat_count"],
             progress_revision=payload["progress_revision"],
             stagnation_count=payload["stagnation_count"],
@@ -644,7 +680,9 @@ class GoalState:
                 None if payload.get("context_handoff") is None
                 else ContextHandoff.from_persisted_dict(payload["context_handoff"])
             ),
-            handoff_confirmed=payload.get("handoff_confirmed", False),
+            handoff_confirmed=handoff_confirmed,
+            handoff_confirmation_sha256=payload.get(
+                "handoff_confirmation_sha256", ""),
             task_id=payload.get("task_id", ""),
             task_generation=payload.get("task_generation"),
             last_grade=(None if payload.get("last_grade") is None
@@ -707,7 +745,9 @@ def _normalize_pending_task_commit(value: Any) -> dict[str, Any] | None:
         raise ValueError("pending checkpoint_ref must be bounded text")
     if (not isinstance(desired_payload, Mapping)
             or set(desired_payload) not in {
-                _GOAL_STATE_FIELDS, _LEGACY_GOAL_STATE_FIELDS}):
+                _GOAL_STATE_FIELDS, _PREVIOUS_GOAL_STATE_FIELDS,
+                    _LEGACY_GOAL_STATE_FIELDS,
+                    _LEGACY_FAILURE_GOAL_STATE_FIELDS}):
         raise ValueError("pending desired_state must be a complete GoalState snapshot")
     if "pending_task_commit" in desired_payload:
         raise ValueError("pending desired_state cannot contain pending_task_commit")
@@ -759,11 +799,18 @@ class GoalDecision:
     failure: bool = False
     binary_grade: BinaryGrade | None = None
     failure_classification: str = ""
+    handoff_confirmation: HandoffConfirmation | None = None
 
     def __post_init__(self) -> None:
         self.evidence_refs = _refs(self.evidence_refs)
         if self.binary_grade is not None and not isinstance(self.binary_grade, BinaryGrade):
             raise TypeError("binary_grade must be a BinaryGrade or None")
+        if (self.handoff_confirmation is not None
+                and not isinstance(
+                    self.handoff_confirmation, HandoffConfirmation)):
+            raise TypeError(
+                "handoff_confirmation must be a HandoffConfirmation or None"
+            )
         self.failure_classification = _normalize_failure_classification(
             self.failure_classification)
 
@@ -774,7 +821,8 @@ class GoalAdapter(Protocol):
 
     def build_runtime(self, *, cancel_event: Any = None,
                       goal_context: str | None = None,
-                      engineer_context: str | None = None) -> Any:
+                      engineer_context: str | None = None,
+                      handoff_confirmation_required: bool = False) -> Any:
         ...
 
     def handle_result(self, result: Any) -> GoalDecision:
@@ -806,7 +854,6 @@ class GoalController:
         self._handoff_triggered = False
         self._handoff_repeat_blocked = False
         self._active_runtime: Any | None = None
-        self._handoff_confirmed_during_runtime = False
 
     @property
     def contract_bundle(self) -> GoalContractBundle | None:
@@ -932,6 +979,27 @@ class GoalController:
                 raise ValueError(
                     f"{source}: binary grade does not match contract"
                 ) from exc
+        if state.handoff_confirmed:
+            handoff = (
+                None if candidate_bundle is None
+                else candidate_bundle.context_handoff
+            )
+            if state.context_handoff is None or handoff is None:
+                raise ValueError(
+                    f"{source}: confirmed handoff is missing its contract")
+            try:
+                expected_confirmation = HandoffConfirmation.for_contract(
+                    handoff,
+                    candidate_bundle.intent_slice,
+                    candidate_bundle.engineer_envelope,
+                ).confirmation_sha256
+            except Exception as exc:
+                raise ValueError(
+                    f"{source}: handoff confirmation does not match contract"
+                ) from exc
+            if state.handoff_confirmation_sha256 != expected_confirmation:
+                raise ValueError(
+                    f"{source}: handoff confirmation does not match contract")
         if candidate_bundle is not None and state.status == "completed":
             intent = candidate_bundle.intent_slice
             if not self._accepted_grade_verifies_intent(
@@ -968,25 +1036,47 @@ class GoalController:
         return self.load_state()
 
     def confirm_handoff(
-            self, *, handoff_id: str, generation: int,
-            intent_hash: str, envelope_hash: str,
+            self, *, confirmation: HandoffConfirmation,
             persist: Callable[[Mapping[str, Any]], bool] | None = None,
     ) -> GoalState:
-        """确认新运行已绑定当前Replay handoff后再恢复执行。"""
-        state = self.load_state()
+        """Persist a structured response acknowledgement for the current handoff."""
+        return self._confirm_handoff_state(
+            self.load_state(), confirmation, persist=persist,
+        )
+
+    def _confirm_handoff_state(
+            self, state: GoalState,
+            confirmation: HandoffConfirmation,
+            *,
+            persist: Callable[[Mapping[str, Any]], bool] | None = None,
+    ) -> GoalState:
+        if not isinstance(confirmation, HandoffConfirmation):
+            raise TypeError("confirmation must be a HandoffConfirmation")
         bundle = self.contract_bundle
         handoff = None if bundle is None else bundle.context_handoff
         if handoff is None:
             raise ValueError("no pending context handoff")
-        matches = (
-            handoff_id == handoff.handoff_id
-            and type(generation) is int
-            and generation == bundle.intent_slice.generation
-            and intent_hash == bundle.intent_slice.intent_hash
-            and envelope_hash == bundle.engineer_envelope.envelope_hash
-        )
+        expected = HandoffConfirmation.for_contract(
+            handoff, bundle.intent_slice, bundle.engineer_envelope)
+        matches = confirmation.same_contract(expected)
         if persist is not None and not callable(persist):
             raise TypeError("handoff persistence callback must be callable")
+        if state.handoff_confirmed:
+            if (not matches
+                    or state.handoff_confirmation_sha256
+                    != expected.confirmation_sha256):
+                raise ValueError("handoff confirmation binding mismatch")
+            return state
+        if state.status in _TERMINAL_STATUSES:
+            raise ValueError(
+                f"terminal goal state cannot confirm a handoff: {state.status}"
+            )
+        if (state.status not in _HANDOFF_CONFIRMABLE_STATUSES
+                or state.phase != "context_handoff"
+                or state.next_action not in {"takeover", "recover"}):
+            raise ValueError(
+                "goal state is not awaiting handoff confirmation"
+            )
         if not matches:
             if persist is not None:
                 # 有配对持久化回调时，错误绑定不得单方面改写侧车或 SQLite；
@@ -997,14 +1087,19 @@ class GoalController:
             state.next_action = "recover"
             state.reason = "handoff confirmation binding mismatch"
             state.handoff_confirmed = False
+            state.handoff_confirmation_sha256 = ""
             self._write_state()
             raise ValueError("handoff confirmation binding mismatch")
         candidate = GoalState.from_dict(state.to_dict())
         candidate.handoff_confirmed = True
+        candidate.handoff_confirmation_sha256 = (
+            expected.confirmation_sha256
+        )
         candidate.status = "running"
         candidate.phase = "takeover_confirmed"
         candidate.next_action = "continue"
         candidate.reason = ""
+        candidate.failure_classification = ""
         if persist is None:
             self._state = candidate
             self._write_state()
@@ -1089,41 +1184,9 @@ class GoalController:
         its authoritative ``context_compacted`` event.
         """
         kind = getattr(event, "kind", "")
-        if kind == "model_started":
-            state = self._require_state()
-            if state.phase != "context_handoff":
-                return
-            payload = getattr(event, "payload", {})
-            if not isinstance(payload, Mapping):
-                payload = {}
-            bundle = self.contract_bundle
-            current_handoff = None if bundle is None else bundle.context_handoff
-            incoming_handoff_id = str(payload.get("handoff_id") or "")
-            # The runtime that crossed the compaction threshold can emit one
-            # already-started event after the controller has replaced the
-            # handoff bundle. It carries the old handoff id and is a late
-            # event from the stopped runtime, not a new confirmation attempt.
-            # Keep genuine empty or same-id binding failures fail-closed.
-            if (self._handoff_triggered
-                    and incoming_handoff_id
-                    and current_handoff is not None
-                    and incoming_handoff_id != current_handoff.handoff_id):
-                return
-            try:
-                self.confirm_handoff(
-                    handoff_id=str(payload.get("handoff_id") or ""),
-                    generation=payload.get("generation"),
-                    intent_hash=str(payload.get("intent_hash") or ""),
-                    envelope_hash=str(payload.get("envelope_hash") or ""),
-                )
-                self._handoff_confirmed_during_runtime = True
-            except Exception:
-                self._handoff_failed = True
-                try:
-                    self._stop_runtime_after_handoff()
-                except Exception:
-                    pass
-            return
+        # model_started only observes the outgoing request. It does not prove
+        # that the receiving model acknowledged the goal, remaining work,
+        # next action or rubric, so it must never confirm a handoff.
         if kind != "context_compacted":
             return
         payload = getattr(event, "payload", {})
@@ -1138,11 +1201,6 @@ class GoalController:
             ),
         )
         if type(window) is not int or window <= 0 or type(trigger) is not int:
-            return
-        if self._handoff_confirmed_during_runtime:
-            # The engineer's own compaction belongs to this confirmed runtime.
-            # A later beat may still create a fresh handoff after run() resets
-            # this ephemeral marker.
             return
         # context_window_tokens 始终表示模型物理上限；只有合法且不超过物理
         # 上限的压缩预算才可作为 auto/to_fit 的比例尺，旧事件继续按物理窗口算。
@@ -1268,6 +1326,7 @@ class GoalController:
             state.handoff_id = handoff.handoff_id
             state.context_handoff = handoff
             state.handoff_confirmed = False
+            state.handoff_confirmation_sha256 = ""
             state.phase = "context_handoff"
             state.next_action = "takeover"
             state.checkpoint_ref = f"context-handoff:{handoff.handoff_id}"
@@ -1453,6 +1512,22 @@ class GoalController:
         if grade.generation != bundle.intent_slice.generation:
             raise ValueError("binary grade generation does not match the intent")
 
+    def _apply_handoff_confirmation(
+            self, state: GoalState,
+            confirmation: HandoffConfirmation,
+    ) -> None:
+        bundle = self.contract_bundle
+        handoff = None if bundle is None else bundle.context_handoff
+        if bundle is None or handoff is None:
+            raise ValueError("no pending context handoff")
+        expected = HandoffConfirmation.for_contract(
+            handoff, bundle.intent_slice, bundle.engineer_envelope)
+        if not confirmation.same_contract(expected):
+            raise ValueError("handoff confirmation binding mismatch")
+        state.handoff_confirmed = True
+        state.handoff_confirmation_sha256 = expected.confirmation_sha256
+        state.failure_classification = ""
+
     @staticmethod
     def _accepted_grade_verifies_intent(
             intent: IntentSlice, grade: BinaryGrade | None) -> bool:
@@ -1474,6 +1549,20 @@ class GoalController:
         state = self._require_state()
         status = self._status_value(decision.status)
         state.failure_classification = decision.failure_classification
+        confirmation_applied = False
+        if decision.handoff_confirmation is not None:
+            try:
+                self._apply_handoff_confirmation(
+                    state, decision.handoff_confirmation)
+                confirmation_applied = True
+            except Exception:
+                state.status = "needs_reconciliation"
+                state.phase = "context_handoff"
+                state.next_action = "recover"
+                state.reason = "handoff_confirmation_binding_mismatch"
+                state.handoff_confirmed = False
+                state.handoff_confirmation_sha256 = ""
+                return True
         if decision.binary_grade is not None:
             try:
                 self._validate_grade(decision.binary_grade)
@@ -1501,7 +1590,8 @@ class GoalController:
         if decision.progress:
             state.progress_revision += 1
             state.stagnation_count = 0
-        elif not decision.stop and status not in _PAUSE_STATUSES:
+        elif (not decision.stop and status not in _PAUSE_STATUSES
+              and not confirmation_applied):
             state.stagnation_count += 1
         if decision.failure:
             state.failure_count += 1
@@ -1525,6 +1615,7 @@ class GoalController:
             state.reason = "failure_limit"
             return True
         if (not decision.progress and not decision.stop
+                and not confirmation_applied
                 and state.stagnation_count >= self.spec.stagnation_limit):
             state.status = "failed"
             state.reason = "stagnation_limit"
@@ -1565,19 +1656,37 @@ class GoalController:
             self._handoff_failed = False
             self._handoff_triggered = False
             self._handoff_repeat_blocked = False
-            self._handoff_confirmed_during_runtime = False
             try:
                 if self.contract_bundle is not None:
                     if not self._accepts_keyword(self.adapter, "engineer_context"):
                         raise TypeError(
                             "contract-bound GoalAdapter must accept engineer_context"
                         )
+                    current_bundle = self.contract_bundle
+                    pending_confirmation = (
+                        current_bundle is not None
+                        and current_bundle.context_handoff is not None
+                        and not state.handoff_confirmed
+                    )
+                    if (pending_confirmation
+                            and not self._accepts_keyword(
+                                self.adapter,
+                                "handoff_confirmation_required",
+                            )):
+                        raise TypeError(
+                            "pending context handoff requires a response-level "
+                            "confirmation adapter"
+                        )
                     runtime_kwargs = {
                         "cancel_event": self.cancel_event,
                         "goal_context": None,
                         "engineer_context": self.engineer_context(),
+                        "handoff_confirmation_required": (
+                            pending_confirmation
+                        ),
                     }
                 else:
+                    pending_confirmation = False
                     runtime_kwargs = {
                         "cancel_event": self.cancel_event,
                         "goal_context": self.goal_context(),
@@ -1618,6 +1727,34 @@ class GoalController:
                 state.reason = "adapter_error"
                 self._write_state()
                 return self._result()
+            if pending_confirmation:
+                confirmation = decision.handoff_confirmation
+                if confirmation is None:
+                    if decision.failure_classification:
+                        self._apply_decision(decision)
+                        self._write_state()
+                        return self._result()
+                    state.status = "needs_reconciliation"
+                    state.phase = "context_handoff"
+                    state.next_action = "recover"
+                    state.reason = "handoff_confirmation_response_missing"
+                    state.failure_classification = (
+                        decision.failure_classification
+                    )
+                    state.handoff_confirmed = False
+                    state.handoff_confirmation_sha256 = ""
+                    self._write_state()
+                    return self._result()
+                try:
+                    self._confirm_handoff_state(state, confirmation)
+                except Exception:
+                    self._write_state()
+                    return self._result()
+                # The confirmation beat is transport/contract evidence only,
+                # not task progress. Continue with a fresh runtime whose
+                # tools are available under the now-confirmed handoff.
+                state = self._require_state()
+                continue
             should_stop = self._apply_decision(decision)
             if (state.beat_count >= limit
                     and state.status not in _TERMINAL_STATUSES
