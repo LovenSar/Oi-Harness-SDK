@@ -5143,3 +5143,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5返回`INCOMPLETE_REASONING/plan_incomplete`，5/5路由为`review_or_retry`，5/5`execution_started=false`，5/5没有启动工程师。每次都按既有规则重试一次，初始输出上限1、重试上限2，累计输入Token1784、输出Token3、总Token1787，累计耗时分别为8.407、6.492、5.079、5.893、5.876秒。
 - **结论**　真实Provider的不完整响应被独立分类并安全停在顾问阶段，没有通过换模型、改写任务或拆题绕过；预算内重试只重复原任务和原Prompt profile，没有把不完整响应提升为成功计划。
 - **适用边界**　该批次证明的是顾问规划层的真实分类和闭锁，不外推模型拒答、Provider过滤、工程师执行成功率或复杂任务下的规划质量。
+
+### 2026-12-31　真实SVIP跨进程强杀Goal恢复五次复测
+
+- **原始问题**　此前强杀样本已经显示任务可以从`needs_reconciliation`进入完成态，但需要在SVIP恢复后用同一只读夹具重复验证，确认恢复阶段只消费已落盘的Receipt和Goal快照，不因重启重复调用模型或工具。
+- **实验条件**　复用`_temp/real_svip_goal_commit_kill_recovery.py`，固定DeepSeek顾问、工程师profile`model_prompt.deepseek.engineer_force_kill`、同一授权文件`authorized.txt`、同一`read_file`工具白名单、同一Binary Rubric和`max_tokens=12000`。每次在独立工作区先完成SQLite任务提交，再强杀运行进程，随后在新进程中执行Goal恢复，连续5次真实SVIP运行。
+- **原始证据**　`_temp/real-svip-goal-force-kill-5x-20261231-090607-01/summary.json`至`-05/summary.json`，以及各目录下`workspace/journal/events.jsonl`、`workspace/journal/runtime.db`和Goal快照。每次日志均保留模型profile、事件序号、Receipt、任务状态和恢复结果。
+- **结果**　5/5强杀前状态为`needs_reconciliation`，5/5恢复后为`completed`，代次均保持1，`reconciled=true`，任务表最终状态均为`completed`，Goal快照修订号均为3。每次原始Journal均有2个`model_started`、2个`model_completed`和1个`tool_completed`，恢复阶段没有新增模型或工具事件。输入Token为2708、2689、2718、2713、2708，输出Token为308、296、209、307、201，墙钟耗时为15.462、55.313、6.954、8.868、9.419秒。5次均未出现Provider容量失败、`PROVIDER_CONTENT_FILTER`或传输错误。
+- **消融证据**　A为强杀后直接重新发起模型请求的方案，可能重复工具副作用；B为现有SQLite Goal快照对账路径。本批次B在5次中均通过，恢复只读取已提交的任务、Receipt和Goal快照，未产生第二个运行记录或第二次工具调用。这里的“无新增模型调用”由恢复前后Journal中的模型事件计数复算，不以模型自述为依据。
+- **结论**　在该固定只读任务中，跨进程强杀后的SQLite快照对账和Goal恢复达到5/5，且没有重复模型或工具执行。Provider容量失败未计入OI能力结论，因为本批次没有发生该类环境失败；这仍只证明当前夹具和当前持久化边界，不代表所有未提交副作用都能自动恢复。
+- **适用边界**　该批次覆盖单任务、单工具、SQLite任务提交后强杀和新进程恢复，不覆盖强杀发生在工具提交之前、多个并行工程师、跨文件事务、Provider缓存句柄复用或多进程同时写入冲突。
