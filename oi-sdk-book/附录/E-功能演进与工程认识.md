@@ -5018,32 +5018,32 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　单独提高顾问输出预算没有提高完成率，且失败类别发生变化。`INCOMPLETE_REASONING`与`PROVIDER_CONTENT_FILTER`必须继续分开统计，不能通过放大预算绕过Provider过滤。
 - **适用边界**　该A/B只覆盖一个Fable只读任务，不代表预算对其他任务的收益，也不证明Provider过滤发生率的总体分布。
 
-### 2026-12-31　真实SVIP Fable低窗口上下文接管五次复测
+### 2026-12-31　Fable低窗口接管夹具模型身份审计
 
-- **原始问题**　Astra已有低窗口上下文接管五次证据，但Fable只完成普通只读任务复测，尚不清楚同一稀疏接管合同在Fable上的预算和验收稳定性。
-- **实验条件**　固定DeepSeek顾问、Fable工程师目标模型、同一只读`allowed.txt`夹具、相同`ContextHandoff`（`sparse_projection`、观察比例0.8）和相同授权Envelope，连续5次独立工作区运行。仅记录真实SVIP返回和本地Journal，不调整失败任务的目的或安全边界。
+- **原始问题**　需要审计低窗口接管夹具是否真的调用了声明的Fable工程师模型，避免把ContextHandoff中的目标模型字段当成Provider实际请求证据。
+- **实验条件**　固定DeepSeek顾问、接管合同和同一只读`allowed.txt`夹具，连续5次运行，并以每个Journal的`model_completed.metrics.model`作为实际模型判据。
 - **原始证据**　`_temp/real-svip-fable-handoff-20261231-080006-summary.json`及5个工作区的`journal/events.jsonl`、`goal-state.json`和SQLite Journal。
-- **结果**　5次均确认接管摘要哈希存在，1次最终`completed/verified`，2次停在`paused/awaiting_verification`，2次因`budget_exceeded`终止，原因为模型Token预算不足以覆盖请求输入和一个输出Token。发生压缩的运行均保留`sparse_projection`和摘要标记，未出现Provider容量错误。
-- **结论**　Fable在该低窗口夹具上接管机制可触发，但完成率为1/5，预算与父级验证证据不足是主要可观察边界。不能把接管确认等同于Goal完成，也不能把这组结果外推为Fable稳定能力或Provider缓存复用收益。
-- **适用边界**　该批次只覆盖一个只读文件和一次低窗口接管，不覆盖写副作用、多工程师并行、跨进程强杀恢复或其他Fable任务类型。
+- **结果**　5次均有接管摘要字段，但所有可观察的`model_completed.metrics.model`都是`deepseek-v4.1-flash-1214`，没有Fable实际请求证据。运行终态为1次`completed`、2次`awaiting_verification`和2次`budget_exceeded`，这些终态不能归因于Fable能力。
+- **结论**　该批次只能证明DeepSeek运行时携带了Fable目标模型的合同字段，不能计入Fable完成率、预算或接管能力。后续必须先修正模型切换夹具，再重新做真实Fable五次验证。
+- **适用边界**　该批次是模型身份审计和无效证据更正，不覆盖真实Fable请求、写副作用、多工程师并行或跨进程恢复。
 
-### 2026-12-31　Fable接管上下文窗口单因素A/B
+### 2026-12-31　Fable接管窗口A/B夹具无效审计
 
-- **原始问题**　上一轮Fable低窗口接管5次仅1次完成，3次出现等待验收或预算不足。需要区分上下文窗口容量是否是主要限制。
-- **实验条件**　复用完全相同的Fable接管夹具、DeepSeek顾问、目标模型、Prompt profile、IntentSlice、Envelope、工具和验收规则，只将运行时上下文窗口从3000提高到6000，连续5次真实SVIP运行。
+- **原始问题**　上一轮接管夹具被标记为Fable，需要先确认窗口A/B是否真的改变了Fable请求，而不是只改变DeepSeek运行参数。
+- **实验条件**　复用相同夹具，只将运行时上下文窗口从3000提高到6000，连续5次运行，并检查Journal实际模型字段。
 - **原始证据**　`_temp/real-svip-fable-handoff-ab6000-20261231-080309-summary.json`及5个工作区的Journal文件。
-- **结果**　6000窗口组0/5完成，3次为`budget_exceeded`，2次为`paused/awaiting_verification`。5次均保留接管摘要哈希，发生压缩的运行包含摘要标记，未出现Provider容量错误。对照的3000窗口组为1/5完成、2次`budget_exceeded`、2次`awaiting_verification`。
-- **结论**　单独扩大上下文窗口没有改善该夹具的完成率，预算不足和父级验收证据缺口仍然存在。不能把窗口扩大当作Fable接管稳定性的解决方案，也不能把两组差异外推为一般性能结论。
-- **适用边界**　该A/B只覆盖一个Fable只读任务和一次窗口参数变化，不覆盖输出预算、Verifier设计、写工具或其他模型。
+- **结果**　6000窗口组的Journal实际模型仍全部为`deepseek-v4.1-flash-1214`，没有Fable请求证据。因此0/5、预算错误和等待验收状态不能作为Fable窗口A/B结果。
+- **结论**　该A/B无效，不能据此判断上下文窗口对Fable的收益。窗口变量和模型身份必须在同一真实Fable请求中同时可观察后重跑。
+- **适用边界**　该批次只暴露夹具模型身份缺口，不覆盖Fable能力、窗口收益或Verifier设计。
 
-### 2026-12-31　Fable接管Goal总预算单因素A/B
+### 2026-12-31　Fable接管Goal预算A/B夹具无效审计
 
-- **原始问题**　Fable低窗口接管在3000窗口和10000 Goal总预算下出现预算不足，单独扩大窗口没有改善。需要验证提升Goal级总模型预算是否能稳定完成接管。
-- **实验条件**　复用3000上下文窗口的同一只读夹具、DeepSeek顾问、Fable工程师目标、Prompt profile、接管合同、工具和验收规则，只将Goal级`max_tokens`从10000提高到20000，连续5次真实SVIP运行。
+- **原始问题**　上一轮预算A/B被标记为Fable，需要先确认真实请求是否切换到了Fable模型。
+- **实验条件**　复用同一夹具，只将Goal级`max_tokens`从10000提高到20000，连续5次运行，并以Journal实际模型字段作为有效性门槛。
 - **原始证据**　`_temp/real-svip-fable-handoff-ab20k-20261231-080554-summary.json`及5个工作区Journal文件。
-- **结果**　5次中1次`completed/verified`，2次仍为`budget_exceeded`，2次为`failed/length`。5次均保留接管摘要哈希，未出现Provider容量错误。
-- **结论**　单独增加Goal总预算没有形成稳定收益，Fable仍可能在输出长度或重复推进后失败。不能把预算放大视为接管修复，也不能把这组结果外推为模型整体能力结论。
-- **适用边界**　该A/B只覆盖一个Fable只读任务，未改变工程师输出上限、Verifier契约或重试策略，不覆盖其他任务类型。
+- **结果**　5次Journal实际模型均为`deepseek-v4.1-flash-1214`，没有Fable请求证据。1次`completed`、2次`budget_exceeded`和2次`failed/length`不能作为Fable预算结果。
+- **结论**　该A/B无效，不能判断提高Goal预算是否改善Fable接管。修正模型切换后必须重新运行并保留真实模型指标。
+- **适用边界**　该批次只证明当前预算夹具缺少真实目标模型证据，不覆盖Fable预算、输出长度或其他任务类型。
 
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
