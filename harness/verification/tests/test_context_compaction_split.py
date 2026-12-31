@@ -15,6 +15,7 @@ from oi_core.context import (
 )
 
 SUMMARY_CHARS = 300
+TOOL_SUCCESS_REMINDER = "工具结果已成功记录，除非验收明确要求重试，不要重复同一工具调用"
 
 
 def _assistant_history(count: int) -> list[dict]:
@@ -84,6 +85,85 @@ def test_all_tool_results_compressible_clear_every_old_result():
         assert MICRO_COMPACT_CLEARED in compacted[index]["content"]
         assert compacted[index]["tool_call_id"] == messages[index]["tool_call_id"]
     assert compacted[3]["content"] == messages[3]["content"]
+
+
+def test_successful_tool_result_adds_budgeted_reminder_without_copying_output():
+    for status in (None, "completed", "success", "ok"):
+        output = f"secret-tool-output-{status or 'default'}"
+        result = {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": output,
+        }
+        if status is not None:
+            result["status"] = status
+        messages = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function"}]},
+            result,
+            {"role": "assistant", "content": "ordinary history " + "x" * 300},
+            {"role": "user", "content": "recent request"},
+            {"role": "assistant", "content": "latest answer"},
+        ]
+
+        _, summary = compact_messages(
+            messages, max_messages=3, keep_recent=2, summary_chars=128)
+
+        assert summary.splitlines()[-1] == TOOL_SUCCESS_REMINDER
+        assert output not in summary
+        assert len(summary) <= 128
+
+
+def test_failed_tool_results_never_add_success_reminder():
+    cases = [
+        {"status": "failed"},
+        {"status": "rejected"},
+        {"status": "error"},
+        {"status": "cancelled"},
+        {"status": "timeout"},
+        {"is_error": True},
+        {"error": None},
+    ]
+    for details in cases:
+        result = {
+            "role": "tool",
+            "tool_call_id": "c1",
+            "content": "tool failure output",
+            **details,
+        }
+        messages = [
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function"}]},
+            result,
+            {"role": "assistant", "content": "ordinary history"},
+            {"role": "user", "content": "recent request"},
+        ]
+
+        _, summary = compact_messages(
+            messages, max_messages=3, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+        assert TOOL_SUCCESS_REMINDER not in summary
+
+
+def test_tool_call_and_result_are_retained_as_one_tail_group():
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "content": "old context"},
+        {"role": "assistant", "tool_calls": [{"id": "c1", "type": "function"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "result"},
+    ]
+
+    compacted, summary = compact_messages(
+        messages,
+        max_messages=1,
+        keep_recent=1,
+        summary_chars=SUMMARY_CHARS,
+        retain_tail_group=True,
+    )
+
+    assert summary.startswith(SUMMARY_PREFIX)
+    assert compacted[-2:] == messages[-2:]
+    assert compacted[-2]["tool_calls"][0]["id"] == compacted[-1]["tool_call_id"]
 
 
 # ---------- 预算不足 ----------

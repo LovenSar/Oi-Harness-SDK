@@ -5311,3 +5311,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5保存了`source_model_id=deepseek-v4.1-flash-1214`、`target_model_id=gpt-6.3-astra`和`handoff_confirmed=true`。但5/5最终因OI的`model_tokens`预算耗尽而结束，状态为`budget_exhausted`，不能计为任务完成。Journal中的实际`model_completed.metrics.model`仍是`deepseek-v4.1-flash-1214`，没有观察到请求真正发送到Astra。该批次中预算耗尽不是Provider容量失败，也不应作为OI能力或Astra能力结论。
 - **新增认识与决策**　当前ContextHandoff已经持久化源/目标模型和接管确认，但真实运行链仍缺少可验证的目标适配器切换。后续必须先让目标模型在运行时实际接管，并在Journal记录目标模型请求，再重新做同口径5次验证。未观察到目标请求前，不把契约字段当作机制证据，也不把`replay_prefix`或缓存Token字段写成跨模型KV缓存迁移。
 - **适用边界**　本批次只证明SVIP恢复后夹具可重复运行、预算耗尽和Provider故障可以区分，以及接管契约字段可落盘。它不证明Astra已接入、不证明跨模型上下文缓存复用，也不证明长程任务完成率。
+
+### 2026-12-31　工具结果压缩提醒与真实SVIP边界复测
+
+- **原始问题**　真实Astra夹具中，成功的`read_file`结果在上下文压缩后不再作为`tool`消息进入下一次请求，模型重复调用工具并最终以`length`结束。需要在现有压缩链路中保留可执行的完成信号，同时不能把工具原文复制进摘要。
+- **复用与最小改动**　复用`compact_messages`、`_build_compacted_summary`和既有`_safe_cutoff`。仅在被折叠消息含成功`role=tool`结果时追加固定提醒，失败、拒绝、`is_error`或带`error`字段不触发，成功工具输出不进入摘要正文，并从正文预算中预留提醒空间。没有新增循环、账本或权限模块。
+- **离线消融证据**　成功结果、缺省状态、`completed/success/ok`均触发提醒；`failed/rejected/error/cancelled/timeout`、`is_error=true`和带`error`字段均不触发；摘要长度受`summary_chars`约束；工具调用与结果成组保留。`test_context_compaction_split.py`与`test_context_multipass_retention.py`共19项通过，`test_agent_runtime.py`为46项及8个子测试通过，`arch_guard.py`通过7/7，`git diff --check`通过。
+- **真实SVIP复测**　同一原始Astra夹具在SVIP恢复后完整运行5次，5/5真实记录`gpt-6.3-astra`和`handoff_confirmed=true`，但最终为2次`length`、2次`budget_exceeded`和1次`INCOMPLETE_REASONING`。日志见`_temp/real_svip_durable_handoff_profile_astra_recovered_fix_5x_summary.json`及对应5个stdout、Journal和Goal快照。没有Provider容量失败，故不把这些结果解释为Provider容量或Astra能力结论。
+- **新增认识与边界**　修复已证明压缩摘要可稳定携带成功结果提醒，但原始夹具的系统Prompt本身接近或超过3000-token上下文窗口，导致请求在Provider调用前后仍可能因输入加一输出无法容纳而失败。另一个缩短授权说明、提高窗口到4000的5次Astra夹具为5/5完成，但没有触发压缩，不能作为本修复的真实压缩收益证据。下一步应设计“能触发压缩且系统Prompt低于窗口”的同口径夹具，再做5次A/B。
