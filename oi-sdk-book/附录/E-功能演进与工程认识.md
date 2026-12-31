@@ -5153,3 +5153,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　A为强杀后直接重新发起模型请求的方案，可能重复工具副作用；B为现有SQLite Goal快照对账路径。本批次B在5次中均通过，恢复只读取已提交的任务、Receipt和Goal快照，未产生第二个运行记录或第二次工具调用。这里的“无新增模型调用”由恢复前后Journal中的模型事件计数复算，不以模型自述为依据。
 - **结论**　在该固定只读任务中，跨进程强杀后的SQLite快照对账和Goal恢复达到5/5，且没有重复模型或工具执行。Provider容量失败未计入OI能力结论，因为本批次没有发生该类环境失败；这仍只证明当前夹具和当前持久化边界，不代表所有未提交副作用都能自动恢复。
 - **适用边界**　该批次覆盖单任务、单工具、SQLite任务提交后强杀和新进程恢复，不覆盖强杀发生在工具提交之前、多个并行工程师、跨文件事务、Provider缓存句柄复用或多进程同时写入冲突。
+
+### 2026-12-31　真实SVIP工具未提交强杀安全边界五次复测
+
+- **原始问题**　任务提交后的强杀已经可以由SQLite Goal快照自动对账，但工具执行尚未提交时可能已经产生外部副作用。需要确认OI不会把未知结果误判为成功，也不会在恢复时无条件重放工具。
+- **实验条件**　复用`_temp/real_svip_goal_tool_kill.py`，固定DeepSeek顾问、`model_prompt.deepseek.engineer_force_kill`工程师profile、同一授权文件、同一`read_file`工具和同一Binary Rubric。夹具在工具开始后延迟30秒，父进程立即强杀，随后用新进程执行Goal恢复。当前样本与后续4次使用独立工作区，合计5次真实SVIP运行。
+- **原始证据**　`_temp/real-svip-goal-tool-kill-current-20261231-091011/summary.json`及`_temp/real-svip-goal-tool-kill-5x-20261231-091011-02/summary.json`至`-05/summary.json`，每个目录包含`workspace/journal/events.jsonl`、`workspace/journal/runtime.db`和工具调用记录。
+- **结果**　5/5在工具开始后被强杀，Journal均有1个`model_started`、1个`model_completed`和1个`tool_started`，没有`tool_completed`。SQLite工具调用均为`state=unknown`，结果字段为`status=unknown`且`side_effect_unknown=true`。5/5恢复后Goal仍为`needs_reconciliation`，代次进入2，未自动生成成功Receipt、未自动重放工具，5/5没有Provider容量失败、内容过滤或传输错误。
+- **消融证据**　A为恢复时直接重放未完成工具，可能造成重复副作用；B为当前未知副作用闭锁并等待人工对账。本批次B五次均保持未知状态，恢复阶段没有第二个工具事件。证据来自Journal和SQLite原始记录，不采信模型自述。
+- **结论**　当前实现对工具提交前强杀采取保守停机，宁可保持`needs_reconciliation`也不把未知副作用升级为成功或自动重放。这保留了安全和幂等性边界，但也明确暴露下一步缺口：需要提供有权限、可审计的人工确认或确定性对账路径，确认后才能继续Goal。
+- **适用边界**　该批次覆盖单只读工具在执行中被强杀，不覆盖写工具、可回滚事务、人工确认后的继续路径、多工程师并行或跨进程冲突写入。Provider容量失败没有发生，因此没有从能力分母中剔除环境失败样本。
