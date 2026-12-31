@@ -5190,3 +5190,14 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **原始证据**　当前运行输出为`{"model":"deepseek-v4.1-flash-1214","capabilities":null,"supports_provider_cache_handoff":false}`。探测没有发现可复用的Provider缓存句柄或缓存接管能力标志。
 - **结论**　当前SVIP端点没有提供可验证的Provider缓存接管能力。OI应继续使用`replay_prefix`和稀疏ContextHandoff，不注入伪造句柄，也不把缓存Token收益写入性能结论。这是Provider能力边界，不是OI缓存复用失败。
 - **适用边界**　该探测只证明当前SVIP模型适配器未声明缓存接管能力，不证明所有兼容端点或未来模型都不支持，也没有测量Provider内部KV Cache迁移收益。
+
+### 2026-12-31　真实SVIP顾问IntentSlice证据合同与输出压缩A/B/C
+
+- **原始问题**　顾问计划服务的严格解析器只接受`tool_success`、`tool_output_sha256`、`path_allowlist`和`verifier:*`证据引用，但旧Prompt没有把这组白名单告诉模型。真实DeepSeek五次计划全部因描述性证据引用被判为`ADVISOR_PLAN_INVALID`，不能把静态Bundle测试当成顾问拆分能力。
+- **实验条件**　固定DeepSeek模型、同一目标“读取一个已授权文件并报告内容”、同一`read_file`工具、同一路径白名单、同一解析器和`max_output_tokens=2048`。A使用旧Prompt。B只增加合法证据白名单和禁止描述性证据。C在B基础上只增加最少步骤、简洁字段、禁止重复解释和合同外文字的输出压缩约束。每组均为连续5次真实SVIP运行。
+- **原始证据**　A/B/C汇总`_temp/real-svip-advisor-plan-ab-20261231-093332.json`。B原始摘要为`_temp/real-svip-advisor-plan-evidence-20261231-093004.json`。C原始摘要为`_temp/real-svip-advisor-plan-compact-20261231-093332.json`，保存每次模型、分类、Bundle数量、Token和耗时。
+- **结果**　A为0/5合法计划，5次均为`ADVISOR_PLAN_INVALID`。B提升到4/5合法计划，唯一失败是严格解析拒绝，诊断批次确认同一失败形态来自`finish_reason=length`和`INCOMPLETE_REASONING`截断，而不是Provider容量、内容过滤或授权越界。C达到5/5合法计划、每次`bundle_count=1`，输出Token为1035、1251、518、1155、657，耗时10.877、11.974、8.890、7.504、6.000秒，Provider错误为0。
+- **复用与位置取舍**　保留`AdvisorIntentPlanner`的fail-closed证据校验，不放宽可接受证据集合。只修改顾问系统Prompt，把解析器已经拥有的合同枚举向上游模型显式公开，并增加面向Token的简洁输出约束。这样不改变工程师权限、Rubric或错误分类语义。
+- **消融证据**　A到B证明证据白名单提示能消除描述性证据造成的格式拒绝。B到C只增加输出压缩约束，在同一2048上限下消除了本批次的截断，且输出Token显著低于上限。C的5/5只证明当前固定任务的顾问结构化计划闭环，不证明复杂多步骤任务的拆分质量。
+- **结论**　OI现在能在真实SVIP上让DeepSeek生成可解析的IntentSlice和EngineerTaskEnvelope，且在固定小任务中5/5通过。关键收益来自把已有安全合同显式投影给顾问并限制输出冗余，没有放宽权限或解析器。
+- **适用边界**　该批次覆盖一个只读文件任务和一个DeepSeek顾问，不覆盖复杂工程拆分、多顾问并行、拒答任务、Provider缓存迁移或工程师真实执行成功率。A批次摘要由当次终端结果整理，C批次保留了可直接读取的原始JSON摘要。

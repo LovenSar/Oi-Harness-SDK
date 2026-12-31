@@ -204,7 +204,29 @@ def test_default_advisor_prompt_spells_out_json_field_types_without_changing_gat
     prompt = messages[0]["content"]
     assert "字段类型必须严格遵守合同" in prompt
     assert "不要把数组写成对象或字符串" in prompt
+    assert "tool_success、tool_output_sha256、path_allowlist" in prompt
+    assert "不要生成“读取结果”“文件内容”等描述性证据文本" in prompt
+    assert "只拆分完成目标所需的最少步骤" in prompt
+    assert "字段使用简洁准确的文本，不重复解释" in prompt
+    assert "不要输出合同外文字" in prompt
     assert context.allow_tool_calls is False
+
+
+def test_advisor_service_keeps_descriptive_evidence_fail_closed():
+    plan = _plan()
+    plan["steps"][0]["acceptance_rubric"][0]["required_evidence"] = [
+        "读取结果"
+    ]
+    plan["steps"][0]["required_evidence"] = ["文件内容"]
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(plan, ensure_ascii=False), finish_reason="stop"))
+
+    result = _run(_service(adapter))
+
+    assert result.accepted is False
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.reason == "advisor plan failed validation"
+    assert result.bundles == ()
 
 
 def test_default_advisor_prompt_and_output_contract_require_literal_authorized_paths():

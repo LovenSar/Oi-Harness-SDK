@@ -47,6 +47,11 @@ _DEFAULT_SYSTEM_PROMPT = (
     "required_evidence 同样是按字典序排列且无重复的字符串数组。"
     f"{_AUTHORIZATION_SCOPE_CONTRACT}"
     "不要把数组写成对象或字符串，不要增加合同字段。不要调用工具，不要扩大授权范围，"
+    "required_evidence 和 acceptance_rubric.required_evidence 只能使用 "
+    "tool_success、tool_output_sha256、path_allowlist，或以 verifier: 开头的引用；"
+    "不要生成“读取结果”“文件内容”等描述性证据文本。"
+    "只拆分完成目标所需的最少步骤；字段使用简洁准确的文本，不重复解释，"
+    "不要输出合同外文字。"
     "无法形成完整计划时直接返回空响应。"
 )
 
