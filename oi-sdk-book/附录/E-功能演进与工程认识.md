@@ -5532,3 +5532,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小改动**　在Goal工作线程收尾时，先在仍保持`busy=True`期间持久化最终投影，再切换`busy=False`并发布最终状态事件。没有新建锁或第二套账本，保持现有SQLite作为恢复源。
 - **消融证据**　新增`test_idle_observation_sees_persisted_goal_projection`，在每次发布空闲状态时比较两个文件的`checkpoint_ref`。定向持久化测试13项、Web Goal测试215项通过，架构检查7/7通过；持久化测试连续10次重跑均为13 passed。
 - **适用边界**　该修复保证同一进程内的空闲可观察顺序，不宣称跨文件事务原子性。SQLite恢复和跨进程崩溃语义仍由既有Goal账本和恢复测试负责。
+
+### 2026-12-31　SVIP恢复后的工程师Prompt profile同口径五次复测
+
+- **复测目的**　前一条真实闭环证据已经存在，但用户要求在SVIP恢复后按同一夹具重跑，确认当前服务可用时不把Provider容量失败混入OI能力结论。
+- **实验条件**　复用`_temp/run_real_svip_deepseek_engineer_profile_5x.py`，固定`deepseek-v4.1-flash-1214`、同一`model_prompt.deepseek.engineer_authorization_first`、同一IntentSlice、单个授权文件、`read_file`工具和同一Binary Rubric。父级预算为8次尝试和50000 Token，工程师最多2次请求和12000 Token。
+- **真实结果**　5/5运行状态为`completed`，错误字段均为空。每次模型用量中的`tool_uses`均为1，Token依次为2152、2202、2169、2150、2214，墙钟耗时依次为10.019、8.427、16.005、17.236、8.191秒。五次均使用同一模型和Profile身份，未观察到Provider容量、传输或拒答错误字段。
+- **证据边界**　该夹具汇总中的`tool_events`字段五次均为0，但用量字段记录`tool_uses=1`。因此本轮只能把工具调用计数作为模型回执用量证据，不能把它写成EventHub已观测到的工具事件成功。原始汇总为`_temp/real-svip-deepseek-engineer-profile-5x-20261231.json`，每次摘要位于同名运行目录。
+- **结论**　当前SVIP可用时，同一工程师Prompt profile夹具连续5次完成，支持Profile绑定和单文件只读闭环的重复证据。Provider容量失败若再次出现，应单独记录为环境状态，不能计入OI能力失败率。该批次仍不证明Astra/Fable端点、多工程师长任务或跨模型缓存迁移。
