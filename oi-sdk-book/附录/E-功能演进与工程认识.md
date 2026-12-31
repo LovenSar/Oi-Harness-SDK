@@ -5565,3 +5565,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　失败工具事件仍能安全投影到父级，参数、错误正文和文件路径没有进入父事件。复用现有`_record_receipt`的`tool_seen`和证据门，不新增失败状态机，也没有把失败工具生成的结果写成`accepted` Grade。
 - **适用边界**　本批证明的是单个授权读取失败的事件和Grade门，尚未证明完整Web Goal在该失败后自动重规划或恢复，也不覆盖副作用工具、并行失败和Provider过滤。Provider容量失败若出现仍需单独分类。
 - **原始证据**　`_temp/real-svip-deepseek-engineer-missing-file-5x-20261231.json`及各运行目录中的摘要。
+
+### 2026-12-31　真实Web Goal工具失败后的父级终态五次验证
+
+- **原始问题**　子代理桥和BinaryGrade失败门已经有真实证据，但还需要确认完整Web Goal不会把工具失败聚合成`completed/verified`，并确认父级保留失败、等待验证和不完整推理等不同终态。
+- **实验条件**　复用真实Goal启动链，固定SVIP模型、DeepSeek顾问profile、DeepSeek工程师profile、同一IntentSlice、同一`read_file`工具和同一Allowlist。Allowlist内的`missing.txt`故意不存在，独立工作区连续运行5次。
+- **真实结果**　5/5均`handoff_confirmed=true`，5/5目标文件不存在，5/5`last_grade=null`。终态分布为3次`paused/verification/awaiting_verification`、1次`paused/incomplete/INCOMPLETE_REASONING`和1次`failed/error`，最后一次的原因是模型重复一个已失败的`read_file`调用。没有任何一次进入`completed/verified`。
+- **消融证据**　同一失败工具条件下，OI保留了等待确定性验收、思考不完整和重复失败闭锁三种不同状态。工具失败没有被改写成成功Grade，也没有自动通过换词或拆题绕过失败。
+- **适用边界**　本批证明完整Web Goal的失败安全终态，不证明失败后的自动重规划已经完成，也不覆盖写入副作用、并行工程师恢复和Provider过滤。`INCOMPLETE_REASONING`属于模型输出不完整，不能归入Provider容量失败。
+- **原始证据**　`_temp/real-web-goal-missing-read-5x-20261231.json`及`_temp/real-missing-read-goal-1`至`-5`目录中的Goal快照和Journal。
