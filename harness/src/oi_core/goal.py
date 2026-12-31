@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 from .context_handoff import ContextHandoff
 from .engineer_envelope import BinaryGrade, EngineerTaskEnvelope
 from .handoff_confirmation import HandoffConfirmation
+from .handoff_rollback import HandoffRollbackCheckpoint
 from .intent_contract import IntentSlice
 
 
@@ -58,17 +59,28 @@ _GOAL_STATE_FIELDS = frozenset({
     "failure_classification", "revision",
     "intent_hash", "envelope_hash", "handoff_id", "context_handoff",
     "handoff_confirmed", "handoff_confirmation_sha256",
+    "handoff_rollback",
     "task_id", "task_generation", "last_grade",
 })
-_PREVIOUS_GOAL_STATE_FIELDS = _GOAL_STATE_FIELDS - {
-    "handoff_confirmation_sha256"
-}
+_PREVIOUS_GOAL_STATE_FIELDS = _GOAL_STATE_FIELDS - {"handoff_rollback"}
+_PREVIOUS_CONFIRMATION_GOAL_STATE_FIELDS = (
+    _PREVIOUS_GOAL_STATE_FIELDS - {"handoff_confirmation_sha256"}
+)
 _LEGACY_GOAL_STATE_FIELDS = (
-    _PREVIOUS_GOAL_STATE_FIELDS - {"failure_classification"}
+    _PREVIOUS_CONFIRMATION_GOAL_STATE_FIELDS - {"failure_classification"}
 )
 _LEGACY_FAILURE_GOAL_STATE_FIELDS = (
-    _GOAL_STATE_FIELDS - {"failure_classification"}
+    _PREVIOUS_GOAL_STATE_FIELDS - {"failure_classification"}
 )
+_CONFIRMATION_FAILURE_REASONS = frozenset({
+    "handoff_confirmation_response_missing",
+    "handoff_confirmation_tools_forbidden",
+    "handoff_confirmation_invalid",
+    "handoff_confirmation_contract_missing",
+    "handoff_confirmation_contract_mismatch",
+    "handoff_confirmation_binding_mismatch",
+    "handoff confirmation binding mismatch",
+})
 _PENDING_TASK_COMMIT_FIELDS = frozenset({
     "task_id", "generation", "task_status", "checkpoint_ref", "desired_state",
 })
@@ -501,6 +513,7 @@ class GoalState:
     context_handoff: ContextHandoff | None = None
     handoff_confirmed: bool = False
     handoff_confirmation_sha256: str = ""
+    handoff_rollback: HandoffRollbackCheckpoint | None = None
     task_id: str = ""
     task_generation: int | None = None
     last_grade: BinaryGrade | None = None
@@ -545,6 +558,46 @@ class GoalState:
         if (self.context_handoff is not None
                 and not isinstance(self.context_handoff, ContextHandoff)):
             raise TypeError("context_handoff must be a ContextHandoff or None")
+        if (self.handoff_rollback is not None
+                and not isinstance(
+                    self.handoff_rollback, HandoffRollbackCheckpoint)):
+            raise TypeError(
+                "handoff_rollback must be a HandoffRollbackCheckpoint or None"
+            )
+        if self.handoff_rollback is not None:
+            if self.handoff_confirmed:
+                raise ValueError(
+                    "confirmed handoff cannot retain a rollback checkpoint"
+                )
+            if (self.context_handoff is None
+                    or self.handoff_rollback.for_handoff_id != self.handoff_id
+                    or self.handoff_id != self.context_handoff.handoff_id):
+                raise ValueError(
+                    "handoff_rollback must bind the current pending handoff"
+                )
+            if (self.handoff_rollback.intent_hash != self.intent_hash
+                    or self.handoff_rollback.envelope_hash
+                    != self.envelope_hash):
+                raise ValueError(
+                    "handoff_rollback must bind the current intent and envelope"
+                )
+            prior = self.handoff_rollback.context_handoff
+            if not self.handoff_rollback.handoff_confirmed:
+                raise ValueError(
+                    "handoff_rollback must hold a confirmed handoff"
+                )
+            if prior.sparse_intent_hash != self.intent_hash:
+                raise ValueError(
+                    "handoff_rollback prior handoff must bind the current intent"
+                )
+            if prior.handoff_id != self.handoff_rollback.handoff_id:
+                raise ValueError(
+                    "handoff_rollback handoff_id must match prior handoff"
+                )
+            if prior.handoff_id == self.context_handoff.handoff_id:
+                raise ValueError(
+                    "handoff_rollback must refer to a different handoff"
+                )
         if not isinstance(self.task_id, str):
             raise TypeError("task_id must be text")
         if self.task_generation is not None and (
@@ -618,6 +671,8 @@ class GoalState:
                 "checkpoint_ref": pending["checkpoint_ref"],
                 "desired_state": pending["desired_state"],
             }
+        if self.handoff_rollback is not None:
+            payload["handoff_rollback"] = self.handoff_rollback.to_dict()
         return payload
 
     @classmethod
@@ -636,6 +691,7 @@ class GoalState:
             "context_handoff",
             "handoff_confirmed",
             "handoff_confirmation_sha256",
+            "handoff_rollback",
             "task_id", "task_generation",
             "last_grade",
             "pending_task_start",
@@ -683,6 +739,11 @@ class GoalState:
             handoff_confirmed=handoff_confirmed,
             handoff_confirmation_sha256=payload.get(
                 "handoff_confirmation_sha256", ""),
+            handoff_rollback=(
+                None if payload.get("handoff_rollback") is None
+                else HandoffRollbackCheckpoint.from_dict(
+                    payload["handoff_rollback"])
+            ),
             task_id=payload.get("task_id", ""),
             task_generation=payload.get("task_generation"),
             last_grade=(None if payload.get("last_grade") is None
@@ -746,6 +807,7 @@ def _normalize_pending_task_commit(value: Any) -> dict[str, Any] | None:
     if (not isinstance(desired_payload, Mapping)
             or set(desired_payload) not in {
                 _GOAL_STATE_FIELDS, _PREVIOUS_GOAL_STATE_FIELDS,
+                    _PREVIOUS_CONFIRMATION_GOAL_STATE_FIELDS,
                     _LEGACY_GOAL_STATE_FIELDS,
                     _LEGACY_FAILURE_GOAL_STATE_FIELDS}):
         raise ValueError("pending desired_state must be a complete GoalState snapshot")
@@ -1000,6 +1062,36 @@ class GoalController:
             if state.handoff_confirmation_sha256 != expected_confirmation:
                 raise ValueError(
                     f"{source}: handoff confirmation does not match contract")
+        if state.handoff_rollback is not None:
+            rollback = state.handoff_rollback
+            if candidate_bundle is None:
+                raise ValueError(
+                    f"{source}: rollback requires a contract bundle"
+                )
+            if not rollback.handoff_confirmed:
+                raise ValueError(
+                    f"{source}: rollback handoff must be confirmed"
+                )
+            prior = rollback.context_handoff
+            try:
+                GoalContractBundle(
+                    candidate_bundle.intent_slice,
+                    candidate_bundle.engineer_envelope,
+                    prior,
+                )
+                expected_prior = HandoffConfirmation.for_contract(
+                    prior,
+                    candidate_bundle.intent_slice,
+                    candidate_bundle.engineer_envelope,
+                ).confirmation_sha256
+            except Exception as exc:
+                raise ValueError(
+                    f"{source}: rollback handoff does not match contract"
+                ) from exc
+            if rollback.handoff_confirmation_sha256 != expected_prior:
+                raise ValueError(
+                    f"{source}: rollback confirmation does not match contract"
+                )
         if candidate_bundle is not None and state.status == "completed":
             intent = candidate_bundle.intent_slice
             if not self._accepted_grade_verifies_intent(
@@ -1095,6 +1187,7 @@ class GoalController:
         candidate.handoff_confirmation_sha256 = (
             expected.confirmation_sha256
         )
+        candidate.handoff_rollback = None
         candidate.status = "running"
         candidate.phase = "takeover_confirmed"
         candidate.next_action = "continue"
@@ -1116,6 +1209,121 @@ class GoalController:
         # SQLite snapshot is the transactional authority. Only project the
         # confirmed sidecar after that paired commit succeeded.
         self._state = candidate
+        self._replace_state_projection()
+        return candidate
+
+    def rollback_handoff(
+            self, *,
+            persist: Callable[[Mapping[str, Any]], bool] | None = None,
+            state: GoalState | None = None,
+    ) -> GoalState:
+        """Restore the prior confirmed handoff after confirmation failure.
+
+        Rollback only moves continuation fields back to the previously
+        confirmed handoff. Counters, evidence, grades, revisions and task
+        binding stay in the current GoalState. The candidate is paused so a
+        caller must explicitly resume it and no model or tool runs implicitly.
+        """
+        if persist is not None and not callable(persist):
+            raise TypeError("handoff rollback persistence callback must be callable")
+        if state is not None:
+            if not isinstance(state, GoalState):
+                raise TypeError("handoff rollback state must be a GoalState")
+            self._validate_state_contract(state, source="handoff rollback state")
+        else:
+            state = self.load_state()
+        if state.handoff_confirmed:
+            raise ValueError("confirmed handoff cannot be rolled back")
+        if state.status in _TERMINAL_STATUSES:
+            raise ValueError(
+                f"terminal goal state cannot roll back a handoff: {state.status}"
+            )
+        if state.status not in {"needs_reconciliation", "recovery_required"}:
+            raise ValueError("goal state is not awaiting handoff recovery")
+        if (state.pending_task_start is not None
+                or state.pending_task_commit is not None):
+            raise ValueError("pending task commit blocks handoff rollback")
+        if state.reason not in _CONFIRMATION_FAILURE_REASONS:
+            raise ValueError("goal failure is not a handoff confirmation failure")
+        if state.failure_classification not in {"", "FORMAT_ERROR"}:
+            raise ValueError("failure classification cannot roll back a handoff")
+        checkpoint = state.handoff_rollback
+        if checkpoint is None:
+            raise ValueError("no handoff rollback checkpoint")
+        bundle = self.contract_bundle
+        if bundle is None:
+            raise ValueError("handoff rollback requires a contract bundle")
+        if (state.context_handoff is None
+                or state.handoff_id != state.context_handoff.handoff_id
+                or checkpoint.for_handoff_id != state.handoff_id
+                or checkpoint.intent_hash != state.intent_hash
+                or checkpoint.envelope_hash != state.envelope_hash):
+            raise ValueError(
+                "handoff rollback checkpoint does not bind the current state"
+            )
+        prior = checkpoint.context_handoff
+        if (not checkpoint.handoff_confirmed
+                or prior is None
+                or checkpoint.handoff_id != prior.handoff_id
+                or prior.handoff_id == state.handoff_id):
+            raise ValueError("handoff rollback checkpoint has no prior handoff")
+        if (bundle.intent_hash != state.intent_hash
+                or bundle.envelope_hash != state.envelope_hash):
+            raise ValueError("handoff rollback state does not match contract")
+        try:
+            prior_bundle = GoalContractBundle(
+                bundle.intent_slice, bundle.engineer_envelope, prior)
+            expected_prior = HandoffConfirmation.for_contract(
+                prior,
+                bundle.intent_slice,
+                bundle.engineer_envelope,
+            ).confirmation_sha256
+        except Exception as exc:
+            raise ValueError(
+                "rollback handoff does not match contract"
+            ) from exc
+        if checkpoint.handoff_confirmation_sha256 != expected_prior:
+            raise ValueError("rollback confirmation does not match contract")
+
+        candidate = GoalState.from_dict(state.to_dict())
+        candidate.context_handoff = prior
+        candidate.handoff_id = prior.handoff_id
+        candidate.handoff_confirmed = True
+        candidate.handoff_confirmation_sha256 = (
+            checkpoint.handoff_confirmation_sha256
+        )
+        candidate.handoff_rollback = None
+        candidate.phase = checkpoint.phase
+        candidate.next_action = checkpoint.next_action
+        candidate.checkpoint_ref = checkpoint.checkpoint_ref
+        candidate.reason = checkpoint.reason
+        candidate.failure_classification = ""
+        candidate.status = "paused"
+        if persist is None:
+            previous_state = self._state
+            previous_bundle = self.spec.contract_bundle
+            previous_handoff_id = self.spec.handoff_id
+            self._state = candidate
+            self.spec.contract_bundle = prior_bundle
+            self.spec.handoff_id = prior.handoff_id
+            try:
+                self._write_state()
+            except BaseException:
+                self._state = previous_state
+                self.spec.contract_bundle = previous_bundle
+                self.spec.handoff_id = previous_handoff_id
+                raise
+            return self._require_state()
+        candidate.revision = state.revision + 1
+        try:
+            committed = persist(candidate.to_dict())
+        except Exception as exc:
+            raise ValueError("handoff rollback persistence failed") from exc
+        if not committed:
+            raise ValueError("handoff rollback persistence failed")
+        self._state = candidate
+        self.spec.contract_bundle = prior_bundle
+        self.spec.handoff_id = prior.handoff_id
         self._replace_state_projection()
         return candidate
 
@@ -1294,6 +1502,14 @@ class GoalController:
                     f"{self._require_state().beat_count}".encode()
                 ).hexdigest()[:32]
             confirmed_target = self._require_state().handoff_confirmed
+            rollback_checkpoint = None
+            if (not seeded and confirmed_target
+                    and isinstance(prior_handoff, ContextHandoff)
+                    and prior_handoff.handoff_id == prior.handoff_id
+                    and prior_handoff.handoff_mode != "provider_cache"
+                    and prior_handoff.handoff_id != handoff_id):
+                rollback_checkpoint = HandoffRollbackCheckpoint.capture(
+                    state, for_handoff_id=handoff_id)
             handoff = replace(
                 prior,
                 handoff_id=handoff_id,
@@ -1327,6 +1543,7 @@ class GoalController:
             state.context_handoff = handoff
             state.handoff_confirmed = False
             state.handoff_confirmation_sha256 = ""
+            state.handoff_rollback = rollback_checkpoint
             state.phase = "context_handoff"
             state.next_action = "takeover"
             state.checkpoint_ref = f"context-handoff:{handoff.handoff_id}"
@@ -1526,6 +1743,7 @@ class GoalController:
             raise ValueError("handoff confirmation binding mismatch")
         state.handoff_confirmed = True
         state.handoff_confirmation_sha256 = expected.confirmation_sha256
+        state.handoff_rollback = None
         state.failure_classification = ""
 
     @staticmethod

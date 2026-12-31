@@ -432,12 +432,14 @@ Web控制台提供受限的Goal控制投影，便于页面展示长任务阶段�
   - 规划与审批：`plan` 生成待审提案但不启动工程师；`replan` 只依据服务端 Goal 失败状态生成下一代待审提案；`approve_plan` 校验会话内提案绑定字段与 `generation` 后绑定合同，仍不启动执行。
   - 执行与批次：`start` 启动 Goal，存在提案时必须带已批准的 `proposal_id`；`start_engineer_batch` 只在已批准提案和活跃父运行下按 `task_ids` 派发工程师；`reconcile_engineer_batch` 只接受 `action` 与 `batch_id`，按当前父运行和子运行快照对账。
   - 工程师安全回执：子运行以 `blocked` 结束时，`SubagentReceipt` 保留 `RunResult.error_kind`；Web桥接层只把已知响应分类投影为受限的 `classification` 与 `error_code`，不输出原始拒答文本。批次对账仅把带有已知安全路由分类的 `blocked` 归一到账本既有的 `failed` 终态并投影父Goal安全暂停；无分类的 `blocked` 仍保持 `needs_reconciliation`，不猜测分类。独立进程只留下 terminal marker 时，子进程只保存白名单分类码，不保存原始错误文本；父进程提升 marker 时按批次全部已绑定子任务重新汇总受限失败分类（已有权威 receipt 的子任务仍参与汇总），写入受限批次 `outcome`，`recover` 在成功投影失败后停在安全暂停而不启动新 runner。旧账本中已失败但缺少 `outcome` 的批次只补写一次受限结果，不重开终态或改写子任务。`waiting_approval`、证据不足和无分类 `blocked` 继续走对账边界。
-  - 会话与恢复：`checkpoint` 记录检查点和可选证据引用；`takeover`、`resume` 执行受控接管或恢复；`recover` 走持久恢复路径；`continue_after_reconciliation`（别名 `reconcile_goal`）要求 `confirmed=true` 与非空 `evidence`，只把任务重新入队，后续执行由显式 `recover` 触发；`stop` 请求停止当前 Goal。
+  - 会话与恢复：`checkpoint` 记录检查点和可选证据引用；`takeover`、`resume` 执行受控接管或恢复；`recover` 走持久恢复路径；`continue_after_reconciliation`（别名 `reconcile_goal`）要求 `confirmed=true` 与非空 `evidence`，只把任务重新入队，后续执行由显式 `recover` 触发；`rollback_handoff` 只在当前 Handoff 因确认协议失败进入对账态时，恢复上一份已经确认且可持久化回放的 Handoff，不处理 `MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING` 或 `TRANSPORT_ERROR`；`stop` 请求停止当前 Goal。
   - HTTP 状态：`start`、`start_engineer_batch` 成功返回 `202`，其余成功返回 `200`；`busy`、`replan_in_progress` 返回 `409`，动作参数、提案绑定、权限或状态校验失败返回 `400`。
 - `GET /api/goal/events` 只推送Goal状态、检查点、接管、恢复和模型拒答分类事件，沿用普通SSE的游标与断线恢复参数。
 - 普通 `GET /api/events` 仍推送完整会话事件。页面需要按事件的 `seq`、generation 和 `run_id` 过滤迟到事件。
 
 Goal安全投影仍由`DurableGoalRunner`、Goal JSON和SQLite账本共同提供。Web `EventHub`会把UI/SSE事件写入现有`ui_events`并在会话重启后恢复最近有界尾部，因此Goal事件具备重启后的持久回放。跨进程接收依赖有界轮询，轮询间隔取 `EventHub._EXTERNAL_POLL_INTERVAL`，当前值为 `0.1` 秒；事件顺序以 SQLite 序号为准，服务端进程内仍是内存条件唤醒。这不等于跨文件 Goal JSON 与 SQLite 的原子提交，也不宣称跨文件事务。
+
+`rollback_handoff` 以 SQLite 中该任务的 Goal 快照为权威输入，先核对 Goal、任务代次、Intent/Envelope 摘要、当前 Handoff 与恢复点绑定，再用 `commit_task_turn_with_goal_snapshot()` 对快照修订号、快照 SHA-256、任务状态和任务代次做精确 CAS。只有 CAS 成功后才刷新 `goal-state.json`、`goal.json` 和会话内安全投影；冲突或写失败不得先用内存或侧车改写状态。恢复只回退 Handoff、确认摘要、`phase`、`next_action`、`checkpoint_ref` 与 `reason`，持续保留计数、证据、Binary Grade、任务绑定和预算配置；最终 Goal 为 `paused`，任务状态回到 `running` 以匹配现有投影映射，`can_resume=true`。该动作不会调用 `_start_durable_goal()`、`recover_session()`、模型或工具，后续执行必须由显式恢复动作触发。JSON 文件始终是 SQLite 提交后的投影，不构成跨文件原子事务。
 
 宿主若要通过Web控制台装配确定性Goal验证器，可在构造`SessionManager`时显式注入`goal_verifier_factories`、`goal_verifier_registry`、`goal_verifier`、`goal_verifier_descriptor`以及对应的`engineer_batch_verifier*`参数。`SessionManager`会把这些能力原样转发给每个新建的`ChatSession`，并复用其严格校验、Rubric哈希绑定与失败闭锁逻辑。未显式传入注册表时，每个会话各自持有独立的`VerifierRegistry`；只有宿主主动传入同一个注册表实例时才会共享。验证器callable、工厂与注册表只在进程内存在，不写入会话索引、Goal JSON或SQLite快照，进程重启后需由宿主重新注入同一工厂集合。
 

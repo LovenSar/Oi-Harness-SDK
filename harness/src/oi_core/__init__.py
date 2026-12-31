@@ -76,6 +76,7 @@ from .handoff_confirmation import (
     HandoffConfirmationError,
     HandoffRubricVersion,
 )
+from .handoff_rollback import HandoffRollbackCheckpoint
 from .engineer_envelope import (
     BinaryGrade, BinaryRubric, BinaryScore, EngineerBudgetContract,
     EngineerEnvelopeError, EngineerTaskEnvelope,
@@ -228,6 +229,8 @@ __all__ = [
     "GoalAdapter", "GoalContractBundle", "GoalContractBundleSet", "GoalController", "GoalDecision",
     "GoalSpec", "GoalState", "DurableGoalRunner",
     "ContextHandoff", "ContextHandoffError", "can_reuse_provider_cache",
+    "HandoffConfirmation", "HandoffConfirmationError",
+    "HandoffRubricVersion", "HandoffRollbackCheckpoint",
     "BinaryGrade", "BinaryRubric", "BinaryScore", "EngineerBudgetContract",
     "EngineerEnvelopeError", "EngineerTaskEnvelope",
     "binary_grade_from_tool_result",

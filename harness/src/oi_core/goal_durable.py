@@ -808,6 +808,8 @@ class DurableGoalRunner:
                     or state.handoff_confirmed
                     or state.handoff_confirmation_sha256):
                 return False
+            if desired.handoff_rollback != state.handoff_rollback:
+                return False
         else:
             try:
                 expected_confirmation = HandoffConfirmation.for_contract(
@@ -832,6 +834,11 @@ class DurableGoalRunner:
             if (desired.handoff_confirmation_sha256
                     != state.handoff_confirmation_sha256
                     and not confirmation_transition):
+                return False
+            if confirmation_transition:
+                if desired.handoff_rollback is not None:
+                    return False
+            elif desired.handoff_rollback != state.handoff_rollback:
                 return False
         if bundle is None or desired.status != "completed":
             return True

@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "plan|replan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|continue_after_reconciliation|stop", ...}
+  POST /api/goal      {"action": "plan|replan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|continue_after_reconciliation|rollback_handoff|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -7660,6 +7660,244 @@ class ChatSession:
         details = {key: value for key, value in result.items() if key != "ok"}
         return self._goal_result(bool(result.get("ok")), **details)
 
+    def _goal_rollback_handoff(self) -> dict[str, Any]:
+        """Restore the prior confirmed handoff from the SQLite snapshot.
+
+        The SQLite snapshot is authoritative.  The Web projection and Goal
+        sidecar are only refreshed after the paired task/snapshot CAS commits.
+        This action never starts a runtime, model call or tool execution.
+        """
+        with self.lock:
+            if self._closing or self.busy:
+                return self._goal_error("a run is active", "busy")
+            goal = self._goal_copy_locked()
+            if not isinstance(goal, Mapping):
+                return self._goal_error("no active Goal", "no_goal")
+            if str(goal.get("status") or "") in _GOAL_TERMINAL_STATUSES:
+                return self._goal_error(
+                    "terminal Goal cannot roll back a handoff",
+                    "invalid_goal_state",
+                )
+            bundle = self.goal_contract_bundle
+            if not isinstance(bundle, GoalContractBundle):
+                return self._goal_error(
+                    "handoff rollback requires a contract bundle",
+                    "rollback_binding_mismatch",
+                )
+            if self.store is None:
+                return self._goal_error(
+                    "handoff rollback snapshot is unavailable",
+                    "rollback_snapshot_unavailable",
+                )
+            envelope = bundle.engineer_envelope
+            task_id = str(goal.get("task_id") or envelope.task_id).strip()
+            if not task_id or task_id != envelope.task_id:
+                return self._goal_error(
+                    "Goal task binding does not match the contract",
+                    "rollback_binding_mismatch",
+                )
+            try:
+                task = self.store.get_task(task_id)
+                snapshot = self.store.get_goal_snapshot(task_id)
+            except Exception as exc:
+                return self._goal_error(
+                    f"Goal snapshot is unavailable: {type(exc).__name__}",
+                    "rollback_snapshot_unavailable",
+                )
+            if not isinstance(task, Mapping) or not isinstance(snapshot, Mapping):
+                return self._goal_error(
+                    "Goal snapshot is unavailable",
+                    "rollback_snapshot_unavailable",
+                )
+            if task.get("session_id") != self.session_id:
+                return self._goal_error(
+                    "Goal task belongs to another session",
+                    "rollback_binding_mismatch",
+                )
+            if str(task.get("status") or "") in _TASK_TERMINAL_STATUSES:
+                return self._goal_error(
+                    "terminal task cannot roll back a handoff",
+                    "invalid_goal_state",
+                )
+            try:
+                snapshot_state = GoalState.from_dict(snapshot["state"])
+            except Exception:
+                return self._goal_error(
+                    "Goal snapshot is invalid",
+                    "rollback_snapshot_unavailable",
+                )
+            task_generation = task.get("generation")
+            if (snapshot_state.goal_id != goal.get("goal_id")
+                    or snapshot.get("generation") != task_generation
+                    or snapshot_state.task_id != task_id
+                    or snapshot_state.task_generation != task_generation
+                    or snapshot.get("revision") != snapshot_state.revision):
+                return self._goal_error(
+                    "Goal snapshot does not match the task binding",
+                    "rollback_binding_mismatch",
+                )
+            if snapshot_state.status in _GOAL_TERMINAL_STATUSES:
+                return self._goal_error(
+                    "terminal Goal cannot roll back a handoff",
+                    "invalid_goal_state",
+                )
+            if (snapshot_state.handoff_confirmed
+                    or snapshot_state.handoff_rollback is None):
+                return self._goal_error(
+                    "no restorable handoff checkpoint is available",
+                    "rollback_unavailable",
+                )
+            if (snapshot_state.intent_hash != bundle.intent_hash
+                    or snapshot_state.envelope_hash != bundle.envelope_hash
+                    or snapshot_state.objective != bundle.intent_slice.objective
+                    or snapshot_state.acceptance != bundle.intent_slice.acceptance
+                    or bundle.intent_slice.parent_goal_id != snapshot_state.goal_id
+                    or envelope.goal_id != snapshot_state.goal_id):
+                return self._goal_error(
+                    "Goal snapshot does not match the contract",
+                    "rollback_binding_mismatch",
+                )
+            if snapshot_state.context_handoff is None:
+                return self._goal_error(
+                    "no pending handoff is available to roll back",
+                    "rollback_unavailable",
+                )
+            try:
+                current_bundle = GoalContractBundle(
+                    bundle.intent_slice,
+                    bundle.engineer_envelope,
+                    snapshot_state.context_handoff,
+                )
+            except Exception:
+                return self._goal_error(
+                    "Goal snapshot handoff does not match the contract",
+                    "rollback_binding_mismatch",
+                )
+            bridge = WebGoalTaskAdapter(
+                self,
+                goal_id=snapshot_state.goal_id,
+                prompt=snapshot_state.objective,
+                contract_bundle=current_bundle,
+            )
+            controller = GoalController(
+                self.journal_dir / "goal-state.json",
+                GoalSpec(
+                    goal_id=snapshot_state.goal_id,
+                    objective=snapshot_state.objective,
+                    acceptance=snapshot_state.acceptance,
+                    contract_bundle=current_bundle,
+                ),
+                bridge,
+                cancel_event=self.cancel_event,
+            )
+            commit_conflict = False
+            commit_error = ""
+
+            def paired_commit(candidate: Mapping[str, Any]) -> bool:
+                nonlocal commit_conflict, commit_error
+                try:
+                    committed = self.store.commit_task_turn_with_goal_snapshot(
+                        task_id,
+                        task_generation,
+                        "running",
+                        str(candidate.get("checkpoint_ref") or ""),
+                        candidate,
+                        expected_snapshot_revision=int(snapshot["revision"]),
+                        expected_snapshot_sha256=str(snapshot["state_sha256"]),
+                        expected_task_status=str(task.get("status") or ""),
+                    )
+                except Exception as exc:
+                    commit_error = type(exc).__name__
+                    raise
+                if not committed:
+                    commit_conflict = True
+                return bool(committed)
+
+            try:
+                restored = controller.rollback_handoff(
+                    state=snapshot_state,
+                    persist=paired_commit,
+                )
+            except ValueError as exc:
+                if commit_conflict:
+                    return self._goal_error(
+                        "Goal snapshot changed during rollback",
+                        "rollback_commit_conflict",
+                    )
+                if commit_error:
+                    return self._goal_error(
+                        "Goal rollback commit failed: " + commit_error,
+                        "rollback_persistence_failed",
+                    )
+                return self._goal_error(
+                    str(exc)[:200] or "handoff rollback is unavailable",
+                    "rollback_unavailable",
+                )
+            except Exception as exc:
+                return self._goal_error(
+                    "Goal rollback persistence failed: " + type(exc).__name__,
+                    "rollback_persistence_failed",
+                )
+            prior_bundle = controller.contract_bundle
+            if not isinstance(prior_bundle, GoalContractBundle):
+                return self._goal_error(
+                    "rolled back contract bundle is unavailable",
+                    "rollback_binding_mismatch",
+                )
+            self.goal_contract_bundle = prior_bundle
+            if self.goal_contract_bundle_set is not None:
+                replaced = tuple(
+                    prior_bundle
+                    if item.engineer_envelope.task_id == task_id else item
+                    for item in self.goal_contract_bundle_set.bundles
+                )
+                if any(
+                        item.engineer_envelope.task_id == task_id
+                        for item in self.goal_contract_bundle_set.bundles):
+                    self.goal_contract_bundle_set = GoalContractBundleSet(
+                        replaced)
+            bridge.contract_bundle = prior_bundle
+            self._goal_controller = controller
+            self._goal_adapter = bridge
+            safe_grade = self._safe_goal_grade(
+                None if restored.last_grade is None
+                else restored.last_grade.to_dict()
+            )
+            if self._goal is None:
+                return self._goal_error("no active Goal", "no_goal")
+            self._goal.update(
+                objective=restored.objective,
+                acceptance=restored.acceptance,
+                status="paused",
+                phase=restored.phase,
+                next_action=restored.next_action,
+                beat_count=restored.beat_count,
+                checkpoint_ref=restored.checkpoint_ref,
+                evidence_refs=list(restored.evidence_refs),
+                reason=restored.reason,
+                failure_classification="",
+                can_resume=True,
+                task_id=restored.task_id,
+                task_status="running",
+                task_generation=restored.task_generation,
+                contract_bound=True,
+                intent_hash=restored.intent_hash,
+                envelope_hash=restored.envelope_hash,
+                handoff_id=restored.handoff_id,
+                last_grade=safe_grade,
+            )
+            self._persist_goal_locked()
+            self._publish_goal_state()
+            return self._goal_result(
+                True,
+                rolled_back=True,
+                resumed=False,
+                recovery={
+                    "kind": "handoff_rollback",
+                    "status": "paused",
+                },
+            )
+
     def goal_action(self, payload: dict[str, Any] | None) -> dict[str, Any]:
         """Apply one bounded Goal control action and return its safe projection."""
         body = payload if isinstance(payload, dict) else {}
@@ -7684,9 +7922,11 @@ class ChatSession:
             return self._goal_recover(body)
         if action in {"continue_after_reconciliation", "reconcile_goal"}:
             return self._goal_continue_after_reconciliation(body)
+        if action == "rollback_handoff":
+            return self._goal_rollback_handoff()
         if action == "stop":
             return self._goal_stop()
-        return self._goal_error("action must be plan/replan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/continue_after_reconciliation/stop",
+        return self._goal_error("action must be plan/replan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/continue_after_reconciliation/rollback_handoff/stop",
                                 "invalid_action")
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,
