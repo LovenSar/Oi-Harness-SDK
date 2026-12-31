@@ -5327,3 +5327,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线消融证据**　成功结果、缺省状态、`completed/success/ok`均触发提醒；`failed/rejected/error/cancelled/timeout`、`is_error=true`和带`error`字段均不触发；摘要长度受`summary_chars`约束；工具调用与结果成组保留。`test_context_compaction_split.py`与`test_context_multipass_retention.py`共19项通过，`test_agent_runtime.py`为46项及8个子测试通过，`arch_guard.py`通过7/7，`git diff --check`通过。
 - **真实SVIP复测**　同一原始Astra夹具在SVIP恢复后完整运行5次，5/5真实记录`gpt-6.3-astra`和`handoff_confirmed=true`，但最终为2次`length`、2次`budget_exceeded`和1次`INCOMPLETE_REASONING`。日志见`_temp/real_svip_durable_handoff_profile_astra_recovered_fix_5x_summary.json`及对应5个stdout、Journal和Goal快照。没有Provider容量失败，故不把这些结果解释为Provider容量或Astra能力结论。
 - **新增认识与边界**　修复已证明压缩摘要可稳定携带成功结果提醒，但原始夹具的系统Prompt本身接近或超过3000-token上下文窗口，导致请求在Provider调用前后仍可能因输入加一输出无法容纳而失败。另一个缩短授权说明、提高窗口到4000的5次Astra夹具为5/5完成，但没有触发压缩，不能作为本修复的真实压缩收益证据。下一步应设计“能触发压缩且系统Prompt低于窗口”的同口径夹具，再做5次A/B。
+### 2026-12-31　工具名称证据投影A/B五次复测
+
+- **原始问题**　上一批压缩摘要只有泛化提醒，5次中有1次模型重复读取工具。需要只增加成功工具的名称证据，帮助模型确认已完成哪类工具，同时不泄露路径和输出。
+- **最小改动**　复用现有成功`role=tool`判定和摘要预算，在固定提醒旁增加`- 已完成工具：<name>`。名称只取成功消息的`name`字段，去重并保持首次出现顺序。失败、拒绝、`is_error`、`error`和空名称不记录。
+- **离线证据**　覆盖缺省状态、`completed/success/ok`、失败排除、重复压缩去重、原文/路径不进入摘要和预算上限。压缩测试、Agent Runtime和架构检查均通过。
+- **真实SVIP A/B**　固定Astra窄窗口夹具连续5次，5/5真实压缩并完成。4/5只调用1次`read_file`，1/5调用3次后完成。输入Token为3019、3005、2973、2989、6127，输出Token为73、77、67、98、159，耗时4.634、4.878、4.737、7.523、9.966秒。无Provider容量失败、内容过滤、传输错误或`INCOMPLETE_REASONING`。
+- **结论**　名称证据让压缩摘要携带了更明确的工具类别信息，但与上一批4/5单次调用相比，当前5次没有测出重复率下降，不能宣称性能收益。保留该改动的理由是可观察性和语义连续性增强，后续需要多工具、连续压缩和更大样本验证。

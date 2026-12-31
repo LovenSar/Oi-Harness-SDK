@@ -88,7 +88,7 @@ def test_all_tool_results_compressible_clear_every_old_result():
 
 
 def test_successful_tool_result_adds_budgeted_reminder_without_copying_output():
-    for status in (None, "completed", "success"):
+    for status in (None, "completed", "success", "ok"):
         output = f"secret-tool-output-{status or 'default'}"
         result = {
             "role": "tool",
@@ -112,6 +112,37 @@ def test_successful_tool_result_adds_budgeted_reminder_without_copying_output():
         assert summary.splitlines()[-1] == TOOL_SUCCESS_REMINDER
         assert output not in summary
         assert len(summary) <= 128
+
+
+def test_successful_tool_names_are_unique_ordered_and_budgeted():
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "tool", "name": "alpha", "content": "secret-alpha",
+         "output": "secret-output", "path": "C:\\secret\\alpha"},
+        {"role": "tool", "name": "beta", "content": "secret-beta",
+         "output": "secret-output-2", "path": "C:\\secret\\beta"},
+        {"role": "tool", "name": "alpha", "content": "secret-alpha-again"},
+        {"role": "tool", "name": "  ", "content": "blank-name"},
+        {"role": "tool", "name": None, "content": "missing-name"},
+        {"role": "tool", "name": 7, "content": "non-string-name"},
+        {"role": "user", "content": "recent request"},
+    ]
+
+    _, summary = compact_messages(
+        messages, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    lines = summary.splitlines()
+    alpha = "- 已完成工具：alpha"
+    beta = "- 已完成工具：beta"
+    assert lines.count(alpha) == 1
+    assert lines.count(beta) == 1
+    assert lines.index(alpha) < lines.index(beta)
+    assert summary.splitlines()[-1] == TOOL_SUCCESS_REMINDER
+    for secret in (
+            "secret-alpha", "secret-output", "C:\\secret\\alpha",
+            "secret-beta", "secret-output-2", "C:\\secret\\beta"):
+        assert secret not in summary
+    assert len(summary) <= SUMMARY_CHARS
 
 
 def test_failed_tool_results_never_add_success_reminder():
@@ -143,6 +174,61 @@ def test_failed_tool_results_never_add_success_reminder():
             messages, max_messages=3, keep_recent=1, summary_chars=SUMMARY_CHARS)
 
         assert TOOL_SUCCESS_REMINDER not in summary
+
+
+def test_failed_tool_result_names_never_add_name_evidence():
+    cases = [
+        {"status": "failed"},
+        {"status": "rejected"},
+        {"is_error": True},
+        {"error": "denied"},
+    ]
+    messages = [{"role": "user", "content": "task"}]
+    for index, details in enumerate(cases):
+        messages.append({
+            "role": "tool", "name": f"blocked-{index}",
+            "content": "failure output", **details,
+        })
+    messages.append({"role": "user", "content": "recent request"})
+
+    _, summary = compact_messages(
+        messages, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    assert all(f"- 已完成工具：blocked-{index}" not in summary
+               for index in range(len(cases)))
+    assert TOOL_SUCCESS_REMINDER not in summary
+
+
+def test_repeated_compaction_parses_and_deduplicates_tool_name_evidence():
+    initial = [
+        {"role": "user", "content": "task"},
+        {"role": "tool", "name": "alpha", "content": "secret-alpha"},
+        {"role": "tool", "name": "beta", "content": "secret-beta"},
+        {"role": "user", "content": "recent request"},
+    ]
+    compacted, _ = compact_messages(
+        initial, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    repeated = compacted + [
+        {"role": "tool", "name": "beta", "content": "secret-beta-again"},
+        {"role": "tool", "name": "gamma", "content": "secret-gamma"},
+        {"role": "user", "content": "new recent request"},
+    ]
+    _, summary = compact_messages(
+        repeated, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    lines = summary.splitlines()
+    names = [line for line in lines if line.startswith("- 已完成工具：")]
+    assert names == [
+        "- 已完成工具：alpha",
+        "- 已完成工具：beta",
+        "- 已完成工具：gamma",
+    ]
+    assert summary.count("工具结果已成功记录") == 1
+    assert "secret-alpha" not in summary
+    assert "secret-beta-again" not in summary
+    assert "secret-gamma" not in summary
+    assert len(summary) <= SUMMARY_CHARS
 
 
 def test_tool_call_and_result_are_retained_as_one_tail_group():

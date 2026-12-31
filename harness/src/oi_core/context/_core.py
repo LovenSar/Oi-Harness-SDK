@@ -25,9 +25,10 @@ from ..tools import micro_compactable_tool_names
 from ..transport.json_codec import dumps_bytes
 
 SUMMARY_PREFIX = "[COMPACTED CONTEXT]"
-_TOOL_SUCCESS_STATUSES = frozenset({"completed", "success"})
+_TOOL_SUCCESS_STATUSES = frozenset({"completed", "success", "ok"})
 _TOOL_SUCCESS_REMINDER = (
     "工具结果已成功记录，除非验收明确要求重试，不要重复同一工具调用")
+_TOOL_NAME_EVIDENCE_PREFIX = "- 已完成工具："
 # The summary is the only long-lived copy of folded history, so size it from
 # the request window instead of a fixed character cap.  The estimator counts
 # UTF-8 bytes, so characters are a close proxy for the mostly-ASCII history.
@@ -288,6 +289,52 @@ def _has_successful_tool_result(messages: Sequence[Mapping]) -> bool:
     return any(
         isinstance(message, Mapping) and _is_successful_tool_result(message)
         for message in messages)
+
+
+def _successful_tool_names(messages: Sequence[Mapping]) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for message in messages:
+        if not isinstance(message, Mapping) or not _is_successful_tool_result(message):
+            continue
+        name = message.get("name")
+        if type(name) is not str:
+            continue
+        name = name.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def _summary_tool_names(summary: str) -> list[str]:
+    names: list[str] = []
+    seen: set[str] = set()
+    for line in summary.splitlines():
+        line = line.strip()
+        if not line.startswith(_TOOL_NAME_EVIDENCE_PREFIX):
+            continue
+        name = line[len(_TOOL_NAME_EVIDENCE_PREFIX):].strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    return names
+
+
+def _tool_name_lines(names: Sequence[str]) -> list[str]:
+    return [_TOOL_NAME_EVIDENCE_PREFIX + name for name in names]
+
+
+def _fit_tool_name_lines(
+    lines: list[str], summary_chars: int, reminder: str, retained_line: str,
+) -> list[str]:
+    fitted = list(lines)
+    while fitted and _summary_fixed_chars(
+            reminder, retained_line, fitted) > summary_chars:
+        fitted.pop()
+    return fitted
 
 
 def _select_weighted(lines: list[str], budget: int,
@@ -713,8 +760,10 @@ def _old_summary_body(old_summary: str, reminder: str) -> str:
     reminder_lines = {line.strip() for line in reminder.splitlines()}
     if not reminder:
         reminder_lines.add("")
-    return "\n".join(line for line in body.splitlines()
-                      if line.strip() not in reminder_lines)
+    return "\n".join(
+        line for line in body.splitlines()
+        if line.strip() not in reminder_lines
+        and not line.strip().startswith(_TOOL_NAME_EVIDENCE_PREFIX))
 
 
 def _retained_line(
@@ -745,10 +794,14 @@ def _retained_line(
     return first[:max_chars - 1] + "…"
 
 
-def _summary_fixed_chars(reminder: str, retained_line: str) -> int:
+def _summary_fixed_chars(
+    reminder: str, retained_line: str,
+    tool_name_lines: Sequence[str] = (),
+) -> int:
     retained_cost = len(retained_line) + 1 if retained_line else 0
+    tool_name_cost = sum(len(line) + 1 for line in tool_name_lines)
     reminder_cost = len(reminder) + 1 if reminder else 0
-    return len(SUMMARY_PREFIX) + 1 + retained_cost + reminder_cost
+    return len(SUMMARY_PREFIX) + 1 + retained_cost + tool_name_cost + reminder_cost
 
 
 def _old_body_selection(
@@ -814,33 +867,49 @@ def _build_compacted_summary(
     tool_reminder = (
         _TOOL_SUCCESS_REMINDER
         if _has_successful_tool_result(dropped) or old_tool_reminder else "")
+    tool_names = _summary_tool_names(old_summary)
+    for name in _successful_tool_names(dropped):
+        if name not in tool_names:
+            tool_names.append(name)
+    tool_name_lines = _tool_name_lines(tool_names)
     all_reminders = "\n".join(
         part for part in (policy_reminder, tool_reminder) if part)
     old_body = _old_summary_body(old_summary, all_reminders)
     tool_reserve = len(tool_reminder) + 1 if tool_reminder else 0
+    tool_name_reserve = sum(len(line) + 1 for line in tool_name_lines)
     retained_budget = max(
-        0, summary_chars - len(SUMMARY_PREFIX) - 1 - tool_reserve)
+        0, summary_chars - len(SUMMARY_PREFIX) - 1
+        - tool_reserve - tool_name_reserve)
     retained_line = _retained_line(policy, old_summary, dropped, retained_budget)
 
     # 尾部是不可裁剪的硬部分：保留值行优先占位；reminder 只是提示文本，预算
     # 放不下时整行丢弃，绝不在行内切断。正文（旧摘要正文 + 新折叠行）只吃
     # 扣除尾部后的剩余预算，避免把关键值或提醒行挤出摘要。
     reminder = all_reminders
+    tool_name_lines = _fit_tool_name_lines(
+        tool_name_lines, summary_chars, reminder, retained_line)
     reminder_kept = bool(reminder) and (
-        _summary_fixed_chars(reminder, retained_line) <= summary_chars)
+        _summary_fixed_chars(reminder, retained_line, tool_name_lines)
+        <= summary_chars)
     if tool_reminder and not reminder_kept:
         reminder = tool_reminder
+        tool_name_lines = _fit_tool_name_lines(
+            tool_name_lines, summary_chars, reminder, retained_line)
         reminder_kept = (
-            _summary_fixed_chars(reminder, retained_line) <= summary_chars)
+            _summary_fixed_chars(reminder, retained_line, tool_name_lines)
+            <= summary_chars)
     if not reminder_kept:
         reminder = ""
+        tool_name_lines = _fit_tool_name_lines(
+            tool_name_lines, summary_chars, reminder, retained_line)
     tail_parts: list[str] = []
     if retained_line:
         tail_parts.append(retained_line)
+    tail_parts.extend(tool_name_lines)
     if reminder_kept:
         tail_parts.append(reminder)
     fixed = _summary_fixed_chars(
-        reminder if reminder_kept else "", retained_line)
+        reminder if reminder_kept else "", retained_line, tool_name_lines)
     budget = max(0, summary_chars - fixed)
 
     lines: list[str] = []
