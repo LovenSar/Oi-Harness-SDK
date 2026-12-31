@@ -5453,3 +5453,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线消融证据**　新增无`error_kind`的`RunStatus.INCOMPLETE`夹具，验证事件分类、`incomplete/review_or_retry`路由和失败标志；另加恢复编排回归，确认该安全暂停会以`resume=True`启动第二代Goal。相关定向测试2项通过，全文件Goal测试随后回归。
 - **真实SVIP五次复测**　保持六个授权文件、`claude-fable-5-2`、相同Prompt profile、IntentSlice、EngineerTaskEnvelope、工具集合、1600上下文窗口和1280压缩预算。五次独立运行均先记录真实`INCOMPLETE`/`length`，随后按同一Goal调用`recover`。原始stdout和Journal位于`_temp/recoverprobe_run1.log`至`recoverprobe_run5.log`及`real-durable-handoff-fable52-multi6-recoverprobe-1`至`-5`。3次恢复后保持`recovery_required`，2次恢复后的第二代返回`adapter_error`。未观察到Provider容量、429、内容过滤或传输错误。
 - **结论与边界**　修复证明真实截断现在可被正确分类并进入安全恢复路由，但五次没有形成业务完成证据，不能宣称连续压缩长任务稳定。`recovery_required`和`adapter_error`分别保留为恢复闭环与适配器运行结果，不能归入Provider容量失败，也不能直接等同于OI总体能力分数。下一步应在相同Rubric下补齐恢复后的分段续作或顾问重规划，并继续保存每一代原始证据。
+
+### 2026-12-31　显式SVIP适配器的上下文接管提供商识别修复
+
+- **原始问题**　显式构造`OpenAIChatAdapter`时，`ChatSession`的`_provider_source`可能是`none`，但适配器实际已指向`SVIP_BASE_URL`和`SVIP_MODEL_NAME`。上下文接管因此把同一SVIP端点误判为`default`，在第二代构造Fable适配器时抛出`ContextHandoffError`并落成`adapter_error`。
+- **最小改动**　复用现有提供商身份校验。仅当当前适配器或绑定provider的地址、模型同时与SVIP环境变量一致时返回逻辑身份`svip`。显式其他provider仍优先按其身份处理，端点或模型不一致继续拒绝接管。
+- **离线消融证据**　新增显式SVIP适配器无source tag的接管夹具，并保留provider切换拒绝夹具。定向2项通过，全文件Goal测试和架构检查作为提交前回归。
+- **真实SVIP五次复测**　同一六文件、同一Fable 5.2目标模型、同一1600窗口和1280压缩预算，修复后五次均启动第二代`claude-fable-5-2`，均在`INCOMPLETE_REASONING`安全暂停。没有再出现provider mismatch、Provider容量、429、内容过滤或传输错误。原始证据为`_temp/recoverprobe_run11.log`、`run12.log`、`run13.log`、`run14.log`和`run16.log`，以及对应`real-durable-handoff-fable52-multi6-recoverprobe-11`、`-12`、`-13`、`-14`、`-16`目录。
+- **结论与边界**　修复证明第二代模型接管链路已真实打通，但同一压力夹具仍未完成六文件业务Rubric。当前主要瓶颈从身份校验错误收敛为模型连续输出未完成，不能把安全暂停改写成成功，也不能把它归因于Provider容量。后续应做分段续作或顾问重规划消融。

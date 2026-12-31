@@ -1748,6 +1748,44 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_context_handoff_identifies_explicit_svip_adapter_without_source_tag(self):
+        base = self._bundle()
+        handoff = ContextHandoff(
+            handoff_id="handoff-explicit-svip",
+            source_provider="svip", source_model_id="svip-source-model",
+            target_provider="svip", target_model_id="svip-target-model",
+            source_generation=1, sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="c" * 64, handoff_mode="sparse_projection",
+            context_window_tokens=128000, observed_ratio=0.8,
+            threshold_ratio=0.8, reason="explicit adapter identity regression",
+        )
+        bundle = GoalContractBundle(
+            base.intent_slice, base.engineer_envelope, handoff)
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "SVIP_BASE_URL": "https://svip.example/v1",
+                "SVIP_MODEL_NAME": "svip-source-model",
+                "SVIP_API_KEY": "test-svip-key",
+        }, clear=True):
+            parent = OpenAIChatAdapter(
+                base_url="https://svip.example/v1",
+                model="svip-source-model", api_key="test-svip-key",
+                stream=False,
+            )
+            session = ChatSession(
+                Path(tmp), adapter=parent, defer_catalog=True,
+                use_journal=False)
+            try:
+                with patch.object(session, "_runtime", return_value=type(
+                        "Runtime", (), {"run_id": "run-svip"})()) as runtime:
+                    WebGoalTaskAdapter(
+                        session, goal_id="goal-web", prompt="engineer prompt",
+                        first_beat=False, contract_bundle=bundle,
+                    ).build_runtime(engineer_context="{}")
+                self.assertEqual(runtime.call_args.kwargs["adapter"].model,
+                                 "svip-target-model")
+            finally:
+                session.close()
+
     def test_context_handoff_rejects_updated_default_provider_before_runtime(self):
         base = self._bundle()
         handoff = ContextHandoff(

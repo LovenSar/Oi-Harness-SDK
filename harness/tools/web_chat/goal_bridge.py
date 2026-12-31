@@ -117,29 +117,29 @@ class WebGoalTaskAdapter:
         provider_source = str(
             getattr(self.session, "_provider_source", "") or ""
         ).strip()
-        if provider_id == "default" and provider_source:
+        if provider_id == "default":
             source = provider_source.lower()
-            if source in {"none", "partial"}:
-                return provider_id
-            if source == "svip":
-                configured_base_url = str(
-                    os.environ.get("SVIP_BASE_URL") or ""
-                ).strip().rstrip("/")
-                configured_model = str(
-                    os.environ.get("SVIP_MODEL_NAME") or ""
-                ).strip()
-                current_base_url = str(
-                    getattr(bound_provider, "base_url", "") or ""
-                ).strip().rstrip("/")
-                current_model = str(
-                    getattr(bound_provider, "model", "") or ""
-                ).strip()
-                if (configured_base_url and configured_model
-                        and current_base_url == configured_base_url
-                        and current_model == configured_model):
-                    return provider_source
-                return provider_id
-            return provider_source
+            if source and source not in {"none", "partial", "svip"}:
+                return provider_source
+            configured_base_url = str(
+                os.environ.get("SVIP_BASE_URL") or ""
+            ).strip().rstrip("/")
+            configured_model = str(
+                os.environ.get("SVIP_MODEL_NAME") or ""
+            ).strip()
+            adapter = getattr(self.session, "adapter", None)
+            current_base_url = str(
+                getattr(adapter, "base_url", "")
+                or getattr(bound_provider, "base_url", "") or ""
+            ).strip().rstrip("/")
+            current_model = str(
+                getattr(adapter, "model", "")
+                or getattr(bound_provider, "model", "") or ""
+            ).strip()
+            if (configured_base_url and configured_model
+                    and current_base_url == configured_base_url
+                    and current_model == configured_model):
+                return "svip"
         return provider_id
 
     def _handoff_adapter(self) -> Any | None:
