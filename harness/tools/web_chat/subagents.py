@@ -1234,6 +1234,27 @@ class WebSubagentBridge:
                        if key in payload}
             if "text" in compact:
                 compact["text"] = str(compact["text"])[:300]
+        if engineer and kind in {
+                "tool_started", "tool_completed", "tool_error", "tool_denied"}:
+            # 工程师上下文不能回流到顾问或 Web。只转发工具生命周期的
+            # 可审计元数据，禁止参数、输出、错误正文和文件地址进入父事件。
+            safe_tool = {
+                "event_kind": kind,
+                "child_id": child_id,
+                "call_id": str(payload.get("call_id") or "")[:128],
+                "name": str(payload.get("name") or "")[:128],
+                "status": str(payload.get("status") or "")[:64],
+                "child_sequence": int(getattr(event, "sequence", 0) or 0),
+                "has_error": bool(payload.get("error")),
+            }
+            for key in ("ordinal", "duration_seconds", "output_chars"):
+                value = payload.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    safe_tool[key] = value
+            if "side_effect_unknown" in payload:
+                safe_tool["side_effect_unknown"] = bool(
+                    payload.get("side_effect_unknown"))
+            self.session.hub.publish("subagent_tool_event", **safe_tool)
         self.session.hub.publish("subagent_event", event_kind=kind,
                                  child_id=child_id, payload=compact)
 

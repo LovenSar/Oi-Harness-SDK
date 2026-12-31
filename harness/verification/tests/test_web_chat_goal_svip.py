@@ -8538,6 +8538,54 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_tool_events_relay_safe_lifecycle_metadata_only(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                bridge = session.subagent_bridge
+                child_id = "engineer-tool-events"
+                bridge.records[child_id] = {
+                    "child_id": child_id, "role": "engineer",
+                    "engineer_envelope": True,
+                }
+                common = {
+                    "call_id": "call-safe",
+                    "name": "read_file",
+                    "arguments": "ARGUMENT_SECRET",
+                    "output_preview": "OUTPUT_SECRET",
+                    "error": "ERROR_SECRET",
+                    "artifact_uri": "PATH_SECRET",
+                    "status": "completed",
+                    "duration_seconds": 0.25,
+                    "output_chars": 17,
+                    "side_effect_unknown": False,
+                }
+                for sequence, kind in enumerate(
+                        ("tool_started", "tool_completed"), start=1):
+                    bridge._relay_child_event(child_id, RuntimeEvent(
+                        event_id=f"event-{sequence}", session_id="child",
+                        run_id="child-run", turn_id="turn-1", sequence=sequence,
+                        kind=kind, payload=common,
+                    ))
+
+                events = [item for item in session.hub.snapshot()
+                          if item["kind"] == "subagent_tool_event"]
+                self.assertEqual([item["event_kind"] for item in events],
+                                 ["tool_started", "tool_completed"])
+                self.assertEqual([item["name"] for item in events],
+                                 ["read_file", "read_file"])
+                self.assertEqual([item["child_sequence"] for item in events],
+                                 [1, 2])
+                serialized = json.dumps(events, ensure_ascii=False)
+                for secret in (
+                        "ARGUMENT_SECRET", "OUTPUT_SECRET", "ERROR_SECRET",
+                        "PATH_SECRET"):
+                    self.assertNotIn(secret, serialized)
+                self.assertTrue(events[1]["has_error"])
+            finally:
+                session.close()
+
     def test_engineer_receipt_status_gates_binary_grade(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),
