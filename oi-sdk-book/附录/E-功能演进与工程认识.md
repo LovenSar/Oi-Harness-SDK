@@ -5491,3 +5491,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **夹具错误**　第三次在Windows `spawn`创建子进程时重新执行了顶层测试脚本，多个进程共同打开同一临时SQLite Journal，触发`sqlite3.OperationalError: database is locked`。脚本缺少`if __name__ == "__main__"`保护，属于夹具并发错误，已停止该批次，不归因于OI或Provider。
 - **决策**　保留前两次原始日志但标记为不可评分，修正夹具入口保护、每次运行独立进程和Journal生命周期后再重跑5次。没有完整五次证据前，不更新业务成功率或能力分数。
 - **原始证据**　`_temp/real-svip-intent-slices-20261231-160831`、`-160951`及第三次运行的锁错误输出。该批未达到五次完整验收条件。
+
+### 2026-12-31　意图分片真实SVIP五次完整批次验收
+
+- **实验条件**　修正Windows夹具的`__main__`入口保护，并固定父Goal预算`max_tokens=100000/max_attempts=20`、工程师预算`max_model_tokens=12000/max_request_attempts=4/max_turns=3`。同一六文件授权夹具、`read_file`工具、DeepSeek顾问`model_prompt.deepseek.structured@5`、Fable工程师`model_prompt.fable.privacy_first@1`、同一验收Rubric，连续收集5个完整成功批次。
+- **真实结果**　5/5批次均为`completed`，每批2/2工程师`completed`，2/2 Binary Grade为`accepted`。每个工程师只读取自己的三文件，证据包含`path_allowlist`、`tool_success`和工具结果SHA-256引用。每批工具调用6次，未出现`PROVIDER_CONTENT_FILTER`、`TRANSPORT_ERROR`、429或Provider容量错误。
+- **量化汇总**　5次墙钟分别约35.1、66.0、47.9、83.7、75.1秒，平均61.5秒。顾问输入Token均为1153，输出分别为3218、4029、3117、3252、5243，平均3771.8。两名工程师合计Token分别为9167、13411、13786、21348、16297，平均14801.8。5次合计工具调用30次，工程师请求尝试总数20次。
+- **原始证据**　`_temp/real-svip-intent-slices-guarded-20261231-161808-01/summary.json`、`-162136-05/summary.json`、`-162259-06/summary.json`、`-162348-07/summary.json`、`-162725-09/summary.json`，以及各目录下`workspace/journal/events.jsonl`和SQLite账本。此前的规划无效、预算耗尽、单子任务失败和锁错误样本均保留但不计入成功率。
+- **结论与边界**　真实证据支持“顾问拆分→两个稀疏IntentSlice→两个隔离工程师并行执行→确定性Binary Grading”的五次可重复闭环。它只证明该六文件夹具的分片执行稳定性，不外推到任意长任务，也不证明连续压缩、跨进程强杀恢复或Provider缓存句柄复用。批次聚合仍把部分子任务失败概括为`UNKNOWN_ERROR`，后续应单独修正错误分类，不影响本次5/5成功批次的原始证据判定。
