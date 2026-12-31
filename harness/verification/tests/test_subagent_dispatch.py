@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import local_chat
 from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import RunResult, RunStatus
+from oi_core.errors import ModelResponseErrorKind
 from oi_core.storage import SQLiteRuntimeStore
 from oi_core.tasks.kernel import partition_completions
 from oi_core.tasks import (ChildRuntime, SubagentDispatcher,
@@ -316,6 +317,30 @@ class SubagentDispatcherTests(unittest.TestCase):
                 self.assertEqual(dispatcher.refs[0].split(":")[-1], expected)
                 self.assertEqual(completed, [])
                 self.assertEqual(retry, [])
+
+    def test_blocked_receipt_preserves_model_response_classification(self):
+        for kind in (
+                ModelResponseErrorKind.MODEL_REFUSAL,
+                ModelResponseErrorKind.PROVIDER_CONTENT_FILTER):
+            with self.subTest(kind=kind.value):
+                parent = RequestAttemptBudget(5, 100)
+
+                class BlockedChild:
+                    def run(self):
+                        return RunResult(
+                            RunStatus.BLOCKED, [], 1, (), (),
+                            error_kind=kind,
+                            run_id="blocked-run",
+                        )
+
+                dispatcher = SubagentDispatcher(
+                    parent,
+                    build_child=lambda _budget, _child_id, _request:
+                    ChildRuntime(BlockedChild(), "child-session"))
+                receipt = dispatcher.dispatch(SubagentRequest(task="inspect"))
+
+                self.assertEqual(receipt.status, RunStatus.BLOCKED.value)
+                self.assertEqual(receipt.error_kind, kind.value)
 
     def test_unreaped_process_worker_is_marked_for_reconciliation(self):
         started = threading.Event()

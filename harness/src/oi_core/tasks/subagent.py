@@ -196,6 +196,7 @@ class SubagentReceipt:
     usage: Mapping[str, Any]
     payload: Mapping[str, Any]
     record: ChildRecord
+    error_kind: str = ""
 
 
 def answer_text(result: Any) -> str:
@@ -915,6 +916,10 @@ class SubagentDispatcher:
                 raise
             status = getattr(result, "status", None)
             status_value = str(getattr(status, "value", status))
+            raw_error_kind = getattr(result, "error_kind", "")
+            error_kind = str(
+                getattr(raw_error_kind, "value", raw_error_kind) or ""
+            ).strip()
             summary = answer_text(result)
             if not prepared.resources.claim_terminal():
                 # The parent already closed this child and recorded its terminal
@@ -971,6 +976,7 @@ class SubagentDispatcher:
                 usage=usage,
                 payload=completion_payload(record),
                 record=record,
+                error_kind=error_kind,
             )
             self._emit("subagent_receipt", child_id=child_id, run_id=receipt.run_id,
                        status=receipt_status, turns=receipt.turns, usage=usage,

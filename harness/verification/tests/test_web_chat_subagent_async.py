@@ -28,7 +28,9 @@ from oi_core.engineer_envelope import (
     BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
     engineer_subagent_request,
 )
-from oi_core.errors import ModelErrorKind, ModelRequestError
+from oi_core.errors import (
+    ModelErrorKind, ModelRequestError, ModelResponseErrorKind,
+)
 from oi_core.goal import GoalContractBundle, GoalContractBundleSet
 from oi_core.intent_contract import IntentSlice
 from oi_core.tasks import ChildRuntime
@@ -1213,3 +1215,47 @@ def test_engineer_failure_event_projects_unknown_exception_safely():
     assert record["classification"] == ModelErrorKind.UNKNOWN.value
     assert record["error_code"] == ModelErrorKind.UNKNOWN.value
     assert "raw unknown exception secret" not in json.dumps(record)
+
+
+def test_engineer_blocked_receipt_preserves_safe_classification():
+    for kind, expected_classification in (
+            (ModelResponseErrorKind.MODEL_REFUSAL, "MODEL_REFUSAL"),
+            (ModelResponseErrorKind.PROVIDER_CONTENT_FILTER,
+             "PROVIDER_CONTENT_FILTER")):
+        session = _Session()
+        session.hub = _RecordingHub()
+        bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+        child_id = f"engineer-{expected_classification.lower()}"
+        bridge.records[child_id] = {
+            "child_id": child_id,
+            "role": "engineer",
+            "engineer_envelope": True,
+        }
+        receipt = SubagentReceipt(
+            child_id=child_id,
+            session_id="child-session",
+            run_id="blocked-run",
+            status="blocked",
+            summary="raw refusal text must stay private",
+            turns=1,
+            usage={},
+            payload={"status": "blocked"},
+            record=ChildRecord(child_id, "blocked", status="blocked"),
+            error_kind=kind.value,
+        )
+
+        bridge._record_receipt(receipt)
+
+        record = next(item for item in bridge.snapshot()
+                      if item["child_id"] == child_id)
+        assert record["status"] == "blocked"
+        assert record["classification"] == expected_classification
+        assert record["error_code"] == ModelErrorKind.UNKNOWN.value
+        assert record["summary"] == ""
+        event = next(item for item in reversed(session.hub.events)
+                     if item["kind"] == "subagent_receipt")
+        assert event["classification"] == expected_classification
+        assert event["error_code"] == ModelErrorKind.UNKNOWN.value
+        assert event["redacted"] is True
+        assert "raw refusal text" not in json.dumps(
+            {"record": record, "event": event}, ensure_ascii=False)

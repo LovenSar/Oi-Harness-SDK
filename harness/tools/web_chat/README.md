@@ -431,6 +431,7 @@ Web控制台提供受限的Goal控制投影，便于页面展示长任务阶段�
 - `POST /api/goal` 按 `action` 分派以下受限动作，响应只返回安全投影和受控错误码：
   - 规划与审批：`plan` 生成待审提案但不启动工程师；`replan` 只依据服务端 Goal 失败状态生成下一代待审提案；`approve_plan` 校验会话内提案绑定字段与 `generation` 后绑定合同，仍不启动执行。
   - 执行与批次：`start` 启动 Goal，存在提案时必须带已批准的 `proposal_id`；`start_engineer_batch` 只在已批准提案和活跃父运行下按 `task_ids` 派发工程师；`reconcile_engineer_batch` 只接受 `action` 与 `batch_id`，按当前父运行和子运行快照对账。
+  - 工程师安全回执：子运行以 `blocked` 结束时，`SubagentReceipt` 保留 `RunResult.error_kind`；Web桥接层只把已知响应分类投影为受限的 `classification` 与 `error_code`，不输出原始拒答文本。批次对账仅把带有已知安全路由分类的 `blocked` 归一到账本既有的 `failed` 终态并投影父Goal安全暂停；无分类的 `blocked` 仍保持 `needs_reconciliation`，不猜测分类。
   - 会话与恢复：`checkpoint` 记录检查点和可选证据引用；`takeover`、`resume` 执行受控接管或恢复；`recover` 走持久恢复路径；`continue_after_reconciliation`（别名 `reconcile_goal`）要求 `confirmed=true` 与非空 `evidence`，只把任务重新入队，后续执行由显式 `recover` 触发；`stop` 请求停止当前 Goal。
   - HTTP 状态：`start`、`start_engineer_batch` 成功返回 `202`，其余成功返回 `200`；`busy`、`replan_in_progress` 返回 `409`，动作参数、提案绑定、权限或状态校验失败返回 `400`。
 - `GET /api/goal/events` 只推送Goal状态、检查点、接管、恢复和模型拒答分类事件，沿用普通SSE的游标与断线恢复参数。

@@ -11562,6 +11562,72 @@ class GoalWebContractTests(unittest.TestCase):
                     finally:
                         session.close()
 
+    def test_reconcile_engineer_batch_projects_blocked_safety_classifications(self):
+        cases = (
+            ("MODEL_REFUSAL", "report_refusal"),
+            ("PROVIDER_CONTENT_FILTER", "report_provider_filter"),
+        )
+        for classification, next_action in cases:
+            with self.subTest(classification=classification):
+                with TemporaryDirectory() as tmp:
+                    fixture = self._parent_goal_projection_fixture(
+                        tmp, task_id=f"task-blocked-{classification.lower()}")
+                    (session, _bundle, bridge, _proposal, batch_id,
+                     parent_task_id, child_id) = fixture
+                    try:
+                        bridge.snapshot_records = [{
+                            "child_id": child_id,
+                            "status": "blocked",
+                            "classification": classification,
+                            "error_code": "unknown",
+                            "summary": "ERROR_SECRET",
+                        }]
+                        result = session.goal_action({
+                            "action": "reconcile_engineer_batch",
+                            "batch_id": batch_id,
+                        })
+                        self.assertTrue(result["ok"])
+                        self.assertEqual(result["classification"], classification)
+                        batch = session.store.get_engineer_batch(batch_id)
+                        self.assertEqual(batch["status"], "failed")
+                        self.assertEqual(batch["children"][0]["status"], "failed")
+                        self._assert_parent_goal_failure_projection(
+                            session, parent_task_id,
+                            status="paused", phase="safety",
+                            next_action=next_action,
+                            classification=classification,
+                            task_status="running",
+                        )
+                        public = json.dumps(
+                            {"result": result, "goal": session.goal_snapshot()},
+                            ensure_ascii=False)
+                        self.assertNotIn("ERROR_SECRET", public)
+                    finally:
+                        session.close()
+
+    def test_reconcile_engineer_batch_keeps_unclassified_blocked_for_recovery(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             _parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-blocked-unclassified")
+            try:
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "blocked",
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertTrue(result["ok"])
+                self.assertNotIn("classification", result)
+                batch = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(batch["status"], "recovery_required")
+                self.assertEqual(
+                    batch["children"][0]["status"], "needs_reconciliation")
+            finally:
+                session.close()
+
     def test_reconcile_engineer_batch_projects_budget_exhaustion_to_parent_goal(self):
         with TemporaryDirectory() as tmp:
             (session, _bundle, bridge, _proposal, batch_id,

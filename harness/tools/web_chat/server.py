@@ -5982,6 +5982,14 @@ class ChatSession:
             # existing failed engineer status at this control-plane boundary.
             if raw_status == "budget_exceeded":
                 raw_status = "failed"
+            # A response-level safety block is a terminal failure for this
+            # engineer task, with its classified route kept for the parent.
+            # Unknown blocked states still require reconciliation.
+            if raw_status == "blocked":
+                blocked_classification = _safe_goal_failure_classification(
+                    record.get("classification"))
+                if blocked_classification in _SAFE_ERROR_ROUTES:
+                    raw_status = "failed"
             snapshot_statuses[child_id] = (
                 raw_status if isinstance(raw_status, str)
                 and raw_status in ENGINEER_CHILD_STATUSES
