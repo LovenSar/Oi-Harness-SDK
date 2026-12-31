@@ -1343,10 +1343,15 @@ class OpenAIChatAdapter:
         def run() -> ModelResponse:
             self._raise_if_cancelled(cancel_event, request_attempts=0)
             started = time.monotonic()
-            requested = max_tokens or self.output_token_limit
+            raw_requested = max_tokens or self.output_token_limit
             ceiling = self.capabilities.max_output_tokens if self.capabilities else None
-            if ceiling:
-                requested = min(requested, ceiling)
+            effective = min(raw_requested, ceiling) if ceiling else raw_requested
+            clamped = bool(ceiling and raw_requested > effective)
+            output_limit_metrics = {
+                "requested_output_tokens": raw_requested,
+                "effective_output_tokens": effective,
+                "output_limit_clamped": clamped,
+            }
             # The journal keeps is_error and prior reasoning for display, but
             # Chat Completions has neither tool field nor need for earlier
             # reasoning_content, and some providers reject it on input.
@@ -1360,7 +1365,7 @@ class OpenAIChatAdapter:
             payload: dict[str, Any] = {
                 "model": self.model,
                 "messages": wire,
-                "max_tokens": requested,
+                "max_tokens": effective,
             }
             self.last_request_messages = payload["messages"]
             if allow_tool_calls and self._tools_allowed() and self.tool_schemas:
@@ -1375,10 +1380,12 @@ class OpenAIChatAdapter:
                 return self._blocking_response(
                     payload, started, cancel_event=cancel_event,
                     attempt_guard=attempt_guard,
+                    output_limit_metrics=output_limit_metrics,
                 )
             return self._stream_response(
                 payload, started, cancel_event=cancel_event,
                 attempt_guard=attempt_guard,
+                output_limit_metrics=output_limit_metrics,
             )
 
         return self._invoke_with_timing(run)
@@ -1386,7 +1393,9 @@ class OpenAIChatAdapter:
     def _blocking_response(self, payload: Mapping[str, Any],
                            started: float,
                            cancel_event: Any | None = None,
-                           attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
+                           attempt_guard: Callable[[], bool] | None = None,
+                           output_limit_metrics: Mapping[str, Any] | None = None
+                           ) -> ModelResponse:
         self._raise_if_cancelled(cancel_event, request_attempts=0)
         cancel_token = (
             _REQUEST_CANCEL.set(cancel_event)
@@ -1409,12 +1418,15 @@ class OpenAIChatAdapter:
         elapsed = time.monotonic() - started
         self.last_payload = body
         self.last_streamed = False
-        return self._response_from_blocking(body, elapsed)
+        return self._response_from_blocking(
+            body, elapsed, output_limit_metrics=output_limit_metrics)
 
     def _stream_response(self, payload: Mapping[str, Any],
                          started: float,
                          cancel_event: Any | None = None,
-                         attempt_guard: Callable[[], bool] | None = None) -> ModelResponse:
+                         attempt_guard: Callable[[], bool] | None = None,
+                         output_limit_metrics: Mapping[str, Any] | None = None
+                         ) -> ModelResponse:
         stream_payload = dict(payload)
         stream_payload["stream"] = True
         stream_payload["stream_options"] = {"include_usage": True}
@@ -1462,7 +1474,9 @@ class OpenAIChatAdapter:
                     elapsed = time.monotonic() - started
                     self.last_payload = chunk["__blocking__"]
                     self.last_streamed = False
-                    return self._response_from_blocking(chunk["__blocking__"], elapsed)
+                    return self._response_from_blocking(
+                        chunk["__blocking__"], elapsed,
+                        output_limit_metrics=output_limit_metrics)
                 if chunk.get("error") is not None:
                     raise _stream_error_from_payload(
                         chunk["error"],
@@ -1594,7 +1608,7 @@ class OpenAIChatAdapter:
             finish_reason=finish_reason or "stop",
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
-            extra_metrics=_cache_metrics(usage),
+            extra_metrics={**_cache_metrics(usage), **(output_limit_metrics or {})},
             elapsed=elapsed,
             ttft=(first_chunk_at - started) if first_chunk_at is not None else None,
             streaming=True,
@@ -1602,7 +1616,9 @@ class OpenAIChatAdapter:
             blocked=bool(error_kind), error_kind=error_kind)
 
     def _response_from_blocking(self, body: Mapping[str, Any],
-                                elapsed: float) -> ModelResponse:
+                                elapsed: float,
+                                output_limit_metrics: Mapping[str, Any] | None = None
+                                ) -> ModelResponse:
         if body.get("error") is not None:
             raise _stream_error_from_payload(
                 body["error"],
@@ -1627,7 +1643,7 @@ class OpenAIChatAdapter:
             finish_reason=finish_reason,
             input_tokens=usage.get("prompt_tokens"),
             output_tokens=usage.get("completion_tokens"),
-            extra_metrics=_cache_metrics(usage),
+            extra_metrics={**_cache_metrics(usage), **(output_limit_metrics or {})},
             elapsed=elapsed, ttft=None, streaming=False,
             request_attempts=self._current_attempts(),
             blocked=bool(error_kind), error_kind=error_kind)

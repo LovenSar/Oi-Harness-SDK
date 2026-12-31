@@ -5286,3 +5286,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　A为2/5完成，3/5在顾问计划校验处阻断。低预算重试为4/5完成，但失败样本的初始和重试输出均为1024，重试没有真正增加物理输出空间。B为5/5完成，5/5通过`plan`、`approve_plan`和`start`并进入`completed`，无Provider容量失败、内容过滤或传输错误。
 - **结论**　该消融支持适配器物理上限不足是本夹具计划截断的直接因素。它不是SVIP容量证据，也不能单独证明OI整体完成率提升。生产路径应继续保证请求上限、模型能力快照和适配器物理上限一致，并在不一致时留下可观察诊断，避免静默截断。
 - **适用边界**　该批次覆盖一个只读Web Goal顾问和一个DeepSeek模型，不覆盖其他模型、复杂计划、长程多次接管或生产Provider能力目录。当前没有修改生产代码，证据只改变了配置审计结论。
+
+### 2026-12-31 10:55　输出Token上限裁剪的可观察诊断
+
+- **原始问题**　真实SVIP长程顾问夹具显示，请求上限2048而适配器物理上限1024时，计划容易被截断。现有适配器会正确裁剪请求，但Journal和`ModelResponse.metrics`无法区分调用方请求值与实际发送值，排查时容易把配置冲突误判为Provider容量或OI编排失败。
+- **复用与位置取舍**　复用OpenAI兼容适配器已有的`_complete`裁剪逻辑、`_assemble`汇总路径和`extra_metrics`扩展点。语义放在适配器，因为只有适配器同时知道调用方上限、能力快照和最终payload；不新增运行循环、预算账本或Provider探测器。
+- **最小改动**　`_complete`计算`requested_output_tokens`、`effective_output_tokens`和`output_limit_clamped`，把同一组只含整数/布尔值的指标传给流式、非流式及流中blocking回退路径。旧私有响应解析入口的新参数保持可选，直接调用者不需要修改。
+- **消融证据**　真实SVIP同一只读Goal夹具中，适配器物理上限1024时为2/5完成，提升到4096而保持请求上限2048后为5/5完成。该A/B只说明物理上限冲突会造成可观察的计划截断，不证明OI整体完成率提升。新增离线夹具验证有能力上限时`128→32`并标记裁剪、无能力上限时`128→128`且不标记裁剪，流式和非流式共4种路径通过。
+- **验证结果**　`test_model_transport_contract.py`与`test_web_chat_transport.py`共126项通过，`arch_guard.py`的7条规则通过，`git diff --check`通过。真实SVIP原始证据保留在`_temp/real-svip-full-goal-chain-evidence-2048-20261231-103113`和`_temp/real-svip-full-goal-chain-evidence-adapter4096-20261231-103627`。
+- **适用边界**　指标反映OI实际发送的`max_tokens`，不代表Provider一定遵守该上限，也不推断Provider内部缓存或计费语义。当前只修改OpenAI兼容适配器，Anthropic适配器仍需独立决定是否采用同名指标。

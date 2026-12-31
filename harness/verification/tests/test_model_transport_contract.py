@@ -16,6 +16,7 @@ from adapters.model.openai_chat import OpenAIChatAdapter
 from oi_core.contracts import ModelResponse, ToolResult
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.errors import ModelResponseErrorKind
+from oi_core.model_capabilities import ModelCapabilities
 from oi_core.orchestration import commander as commander_mod
 from oi_core.orchestration.commander import Commander, CommanderConfig, CommanderError
 from oi_core.policy import AllowAllPolicy
@@ -721,6 +722,87 @@ def _openai_blocking_call():
         "id": "blocked-call", "type": "function",
         "function": {"name": "read_file", "arguments": "{}"},
     }
+
+
+def _openai_complete_with_local_transport(*, streaming: bool,
+                                          capabilities: ModelCapabilities,
+                                          blocking_fallback: bool = False):
+    adapter = OpenAIChatAdapter(
+        base_url="http://local.test",
+        model="local-fixture",
+        api_key="",
+        timeout=1,
+        stream=streaming,
+        reasoning_effort="",
+        max_attempts=1,
+        gateway_session_id="contract-test",
+    )
+    adapter.capabilities = capabilities
+    payloads = []
+    if streaming:
+        def stream_chunks(payload, cancel_event=None):
+            payloads.append(dict(payload))
+            if blocking_fallback:
+                yield {
+                    "__blocking__": {
+                        "choices": [{"message": {"content": "answer"},
+                                     "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    }
+                }
+            else:
+                yield {
+                    "choices": [{"delta": {"content": "answer"},
+                                 "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                }
+
+        adapter._stream_chunks = stream_chunks
+    else:
+        def post(payload):
+            payloads.append(dict(payload))
+            return {
+                "choices": [{"message": {"content": "answer"},
+                             "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            }
+
+        adapter._post = post
+    response = adapter._complete(
+        [{"role": "user", "content": "hello"}],
+        max_tokens=128,
+        allow_tool_calls=False,
+    )
+    assert len(payloads) == 1
+    return response, payloads[0]
+
+
+@pytest.mark.parametrize(("streaming", "capability_limit", "effective", "clamped",
+                          "blocking_fallback"), [
+    (False, 32, 32, True, False),
+    (True, 32, 32, True, False),
+    (False, None, 128, False, False),
+    (True, None, 128, False, False),
+    pytest.param(True, 32, 32, True, True, id="stream_blocking_fallback"),
+])
+def test_openai_complete_records_output_limit_metrics(streaming, capability_limit,
+                                                       effective, clamped,
+                                                       blocking_fallback):
+    response, payload = _openai_complete_with_local_transport(
+        streaming=streaming,
+        capabilities=ModelCapabilities(max_output_tokens=capability_limit),
+        blocking_fallback=blocking_fallback,
+    )
+
+    metrics = response.metrics
+    assert type(payload["max_tokens"]) is int
+    assert type(metrics["requested_output_tokens"]) is int
+    assert type(metrics["effective_output_tokens"]) is int
+    assert type(metrics["output_limit_clamped"]) is bool
+    assert metrics["requested_output_tokens"] == 128
+    assert metrics["effective_output_tokens"] == effective
+    assert metrics["output_limit_clamped"] is clamped
+    assert payload["max_tokens"] == metrics["effective_output_tokens"]
 
 
 @pytest.mark.parametrize(("choice", "error_kind", "finish_reason"), [
