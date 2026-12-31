@@ -5484,3 +5484,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **聚合边界**　批次账本最终仍显示`failed/UNKNOWN_ERROR`，而父Goal的第一分片已经由确定性证据标成`completed/accepted`。这表明当前批次聚合把子任务预算终态映射得过于粗糙，不能把批次状态直接当作子任务业务结论。
 - **决策**　暂不提高预算或自动重试，也不把预算耗尽改写成成功。后续应先为`budget_exceeded`建立独立的批次分类和剩余Rubric投影，再用固定夹具比较增加预算、缩小IntentSlice和分段续作三种单因素方案。
 - **原始证据**　`_temp/real-svip-intent-slices-20261231-160609/summary.json`、其`workspace/journal/events.jsonl`及SQLite批次账本。该次只完成诊断，不计入五次业务成功率。
+
+### 2026-12-31　意图分片五次复测的夹具边界
+
+- **复测尝试**　将同一意图分片夹具的每个工程师预算提高到12000，计划连续运行5次。前两次顾问计划均接受并启动了2个真实子任务，但批次仍以`failed`结束，尚未形成可评分的5次业务结果。
+- **夹具错误**　第三次在Windows `spawn`创建子进程时重新执行了顶层测试脚本，多个进程共同打开同一临时SQLite Journal，触发`sqlite3.OperationalError: database is locked`。脚本缺少`if __name__ == "__main__"`保护，属于夹具并发错误，已停止该批次，不归因于OI或Provider。
+- **决策**　保留前两次原始日志但标记为不可评分，修正夹具入口保护、每次运行独立进程和Journal生命周期后再重跑5次。没有完整五次证据前，不更新业务成功率或能力分数。
+- **原始证据**　`_temp/real-svip-intent-slices-20261231-160831`、`-160951`及第三次运行的锁错误输出。该批未达到五次完整验收条件。
