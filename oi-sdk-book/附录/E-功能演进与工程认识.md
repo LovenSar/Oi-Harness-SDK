@@ -5634,3 +5634,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小改动**　要求调用方显式提供`failure_classification`，在构造`AdvisorIntentPlanner.for_replan`和模型请求前校验并接住`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`MISSING_AUTHORIZATION`和`AMBIGUOUS_REQUEST`。分类先去除首尾空白并统一大小写，命中时返回原分类、空Bundle和零模型调用。空分类或非法宿主值同样在模型调用前拒绝。其他分类保持原请求、Prompt、预算、解析和权限上限不变，不新增模型上下文或第二套状态机。
 - **消融证据**　新增负例的假适配器配置了合法下一代计划。单因素消融只临时清空阻断分类表并保持输入为`MODEL_REFUSAL`。无门时结果为`accepted=true`、1个Bundle、1次模型调用。恢复分类表后，同一输入得到`MODEL_REFUSAL`、0个Bundle、0次模型调用。正式负例还把`AdvisorIntentPlanner.for_replan`替换为一旦构造即失败的探针，并覆盖四类阻断分类及大小写空白变体。合法`TOOL_FAILURE`路径仍只调用一次，并保留父Intent、证据追加、权限上限、Profile继承和请求内容断言。顾问服务41项通过，与Intent planner、Goal和持久化测试合计275项通过，`arch_guard.py` 7条规则全部通过，`git diff --check`通过。
 - **设计决策与边界**　安全优先级高于重规划次数，明确拒绝、Provider过滤、缺失授权和歧义不得由同一自动重规划入口自行越过。缺失授权和歧义应由宿主先补齐信息，再发起新的规划。`failure_classification`属于可信宿主输入，服务无法从旧Bundle独立证明上一代真实分类。未来接入Web时必须由服务端持久化运行结果或受控分类函数派生，不能直接采信客户端请求体。该门控不自动允许或禁止`INCOMPLETE_REASONING`、`CAPABILITY_GAP`和技术故障，也尚未接入Web审批提案生命周期。它改变的是确定性调用门，没有改变允许路径的真实模型输入，因此没有追加模型成功率抽样，也没有把离线测试写成性能收益。
+
+### 2026-12-31　持久化Goal服务端失败分类
+
+- **原始问题**　安全重规划要求可信宿主显式传入上一闭环`failure_classification`，但Web Goal只持久化`status`与`reason`。重启或跨进程恢复后无法稳定重建分类，若直接从客户端或可编辑`goal.json`取值又会形成信任边界漏洞。
+- **最小方案**　复用现有`GoalState`、`GoalDecision`、`GoalController`、`DurableGoalRunner`与Web Goal投影，把分类作为同一Goal快照的受控字段。分类只接受空值或以大写字母开头的有界ASCII标识；每条新决策接管该字段，成功、暂停、收尾和外部状态转换不继承陈旧值。adapter异常和预算耗尽分别写为`UNKNOWN_ERROR`与`BUDGET_EXCEEDED`。
+- **信任边界**　`goal.json`只是可编辑Web投影，其中分类始终被丢弃；只有与当前`goal_id`匹配、位于服务端白名单内的`goal-state.json`值才能恢复。安全路由、传输、格式、预算、工具失败和未知运行时错误分别归类，不能识别值归为`UNKNOWN_ERROR`，拒答与Provider过滤仍由各自安全路由拥有控制权。
+- **确定性与兼容验证**　负例覆盖小写、空白、连字符、Unicode、超长、非文本及非法首字符；旧Goal快照和旧pending commit缺失新字段仍可读取，新快照保持严格字段集合。Web持久化测试证明伪造`goal.json`无效、匹配且白名单内的持久值可恢复、非法持久值被清空；成功决策和rejected binary grade会清除旧分类。`test_goal.py`与`test_goal_durable.py`合计198项通过，`test_web_chat_goal_svip.py`为219项通过、72个子测试通过，`test_web_goal_persistence.py`为13项通过，`arch_guard.py` 7/7通过，`git diff --check`通过。
+- **适用边界**　该改动只闭合服务端分类的写入、清理与恢复，不改变模型请求、Prompt、预算或工具执行，因此没有真实SVIP成功率或性能收益结论。尚未把已恢复分类接入Web自动重规划提案生命周期，也不证明与Provider内部KV缓存迁移或跨模型交接已经联动。Astra只读审查子代理因使用限额未启动，主进程完成独立复核，未形成子代理二审。

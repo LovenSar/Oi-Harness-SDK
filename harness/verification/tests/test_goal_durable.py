@@ -1069,6 +1069,8 @@ def test_exhausted_runtime_budget_sets_goal_and_task_status(
     assert task["budget"]["max_tokens"] == 1
     assert state.status == "budget_exhausted"
     assert state.reason == "model_tokens"
+    assert result["failure_classification"] == "BUDGET_EXCEEDED"
+    assert state.failure_classification == "BUDGET_EXCEEDED"
 
 
 @pytest.mark.parametrize(
@@ -2334,14 +2336,17 @@ def test_adapter_exception_fails_and_json_state_can_reload(
 
     assert result["status"] == "failed"
     assert result["reason"] == "adapter_error"
+    assert result["failure_classification"] == "UNKNOWN_ERROR"
     payload = json.loads((tmp_path / "goal.json").read_text(encoding="utf-8"))
     assert payload["status"] == "failed"
+    assert payload["failure_classification"] == "UNKNOWN_ERROR"
     restored = GoalController(
         tmp_path / "goal.json",
         controller.spec,
         _Adapter([]),
     ).load_state()
     assert restored.status == "failed"
+    assert restored.failure_classification == "UNKNOWN_ERROR"
 
 
 def test_goal_state_write_failure_needs_reconciliation(
@@ -3144,10 +3149,23 @@ def test_pending_task_commit_shape_is_strict_and_legacy_goal_remains_readable(
     assert set(pending["desired_state"]) == {
         "status", "goal_id", "objective", "acceptance", "phase", "next_action",
         "beat_count", "progress_revision", "stagnation_count", "failure_count",
-        "evidence_refs", "checkpoint_ref", "last_verified_at", "reason", "revision",
-        "intent_hash", "envelope_hash", "handoff_id", "context_handoff",
+        "evidence_refs", "checkpoint_ref", "last_verified_at", "reason",
+        "failure_classification", "revision", "intent_hash", "envelope_hash",
+        "handoff_id", "context_handoff",
         "handoff_confirmed", "task_id", "task_generation", "last_grade",
     }
+
+    legacy_pending = dict(payload)
+    legacy_desired = dict(payload["pending_task_commit"]["desired_state"])
+    legacy_desired.pop("failure_classification")
+    legacy_pending["pending_task_commit"] = {
+        **payload["pending_task_commit"],
+        "desired_state": legacy_desired,
+    }
+    state_path.write_text(json.dumps(legacy_pending), encoding="utf-8")
+    restored_pending = _controller(tmp_path, _Adapter([])).load_state().pending_task_commit
+    assert restored_pending is not None
+    assert restored_pending["desired_state"]["failure_classification"] == ""
 
     legacy = dict(payload)
     legacy.pop("pending_task_commit")
@@ -3275,6 +3293,7 @@ def test_rejected_binary_grade_pending_recovery_preserves_full_desired_state(
     controller.load_state()
     controller._write_state()
     runner = _runner(controller, runtime_store)
+    controller._require_state().failure_classification = "TRANSPORT_ERROR"
     runner._prepare_pending_task_commit(
         "task-1",
         1,
@@ -3289,6 +3308,7 @@ def test_rejected_binary_grade_pending_recovery_preserves_full_desired_state(
     assert pending["task_status"] == task_status
     assert pending["desired_state"]["status"] == "needs_reconciliation"
     assert pending["desired_state"]["reason"] == "binary_grade_rejected"
+    assert pending["desired_state"]["failure_classification"] == ""
     assert pending["desired_state"]["last_grade"]["status"] == "rejected"
     assert pending["desired_state"]["evidence_refs"] == ["tool_success"]
 

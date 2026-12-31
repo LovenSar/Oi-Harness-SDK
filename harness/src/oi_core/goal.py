@@ -42,6 +42,7 @@ _PAUSE_STATUSES = frozenset({
 })
 _MAX_EVIDENCE_REFS = 64
 _MAX_EVIDENCE_REF_LENGTH = 1024
+_MAX_CLASSIFICATION_LENGTH = 64
 _CONTEXT_TEXT_FIELDS = (
     "objective", "acceptance", "phase", "next_action", "checkpoint_ref",
 )
@@ -49,10 +50,12 @@ _ADVISOR_ENGINEER_HANDOFF_PREFIX = "[ADVISOR ENGINEER HANDOFF] "
 _GOAL_STATE_FIELDS = frozenset({
     "status", "goal_id", "objective", "acceptance", "phase", "next_action",
     "beat_count", "progress_revision", "stagnation_count", "failure_count",
-    "evidence_refs", "checkpoint_ref", "last_verified_at", "reason", "revision",
+    "evidence_refs", "checkpoint_ref", "last_verified_at", "reason",
+    "failure_classification", "revision",
     "intent_hash", "envelope_hash", "handoff_id", "context_handoff",
     "handoff_confirmed", "task_id", "task_generation", "last_grade",
 })
+_LEGACY_GOAL_STATE_FIELDS = _GOAL_STATE_FIELDS - {"failure_classification"}
 _PENDING_TASK_COMMIT_FIELDS = frozenset({
     "task_id", "generation", "task_status", "checkpoint_ref", "desired_state",
 })
@@ -473,6 +476,7 @@ class GoalState:
     checkpoint_ref: str = ""
     last_verified_at: float | None = None
     reason: str = ""
+    failure_classification: str = ""
     revision: int = 0
     intent_hash: str = ""
     envelope_hash: str = ""
@@ -494,6 +498,8 @@ class GoalState:
         ):
             if not isinstance(getattr(self, name), str):
                 raise TypeError(f"{name} must be a string")
+        self.failure_classification = _normalize_failure_classification(
+            self.failure_classification)
         self.evidence_refs = _refs(self.evidence_refs)
         for name in (
             "beat_count", "progress_revision", "stagnation_count", "failure_count",
@@ -551,6 +557,7 @@ class GoalState:
             "checkpoint_ref": self.checkpoint_ref,
             "last_verified_at": self.last_verified_at,
             "reason": self.reason,
+            "failure_classification": self.failure_classification,
             "revision": self.revision,
             "intent_hash": self.intent_hash,
             "envelope_hash": self.envelope_hash,
@@ -598,7 +605,8 @@ class GoalState:
             "evidence_refs", "checkpoint_ref", "last_verified_at", "reason",
         }
         allowed_fields = required_fields | {
-            "revision", "intent_hash", "envelope_hash", "handoff_id",
+            "failure_classification", "revision", "intent_hash", "envelope_hash",
+            "handoff_id",
             "context_handoff",
             "handoff_confirmed",
             "task_id", "task_generation",
@@ -624,6 +632,7 @@ class GoalState:
             checkpoint_ref=payload["checkpoint_ref"],
             last_verified_at=payload["last_verified_at"],
             reason=payload["reason"],
+            failure_classification=payload.get("failure_classification", ""),
             revision=payload.get("revision", 0),
             intent_hash=payload.get("intent_hash", ""),
             envelope_hash=payload.get("envelope_hash", ""),
@@ -694,7 +703,8 @@ def _normalize_pending_task_commit(value: Any) -> dict[str, Any] | None:
     if not isinstance(checkpoint_ref, str) or len(checkpoint_ref) > _MAX_EVIDENCE_REF_LENGTH:
         raise ValueError("pending checkpoint_ref must be bounded text")
     if (not isinstance(desired_payload, Mapping)
-            or set(desired_payload) != _GOAL_STATE_FIELDS):
+            or set(desired_payload) not in {
+                _GOAL_STATE_FIELDS, _LEGACY_GOAL_STATE_FIELDS}):
         raise ValueError("pending desired_state must be a complete GoalState snapshot")
     if "pending_task_commit" in desired_payload:
         raise ValueError("pending desired_state cannot contain pending_task_commit")
@@ -714,6 +724,22 @@ def _normalize_pending_task_commit(value: Any) -> dict[str, Any] | None:
     }
 
 
+def _normalize_failure_classification(value: Any) -> str:
+    """Validate one bounded uppercase classification identifier."""
+    if not isinstance(value, str):
+        raise TypeError("failure_classification must be a string")
+    if not value:
+        return value
+    if (len(value) > _MAX_CLASSIFICATION_LENGTH
+            or not value[0].isascii()
+            or not value[0].isupper()
+            or any(not char.isascii()
+                   or not (char.isupper() or char.isdigit() or char == "_")
+                   for char in value)):
+        raise ValueError("failure_classification must be a bounded uppercase identifier")
+    return value
+
+
 @dataclass
 class GoalDecision:
     """适配器对一个 beat 的受限决策。"""
@@ -729,11 +755,14 @@ class GoalDecision:
     checkpoint_ref: str = ""
     failure: bool = False
     binary_grade: BinaryGrade | None = None
+    failure_classification: str = ""
 
     def __post_init__(self) -> None:
         self.evidence_refs = _refs(self.evidence_refs)
         if self.binary_grade is not None and not isinstance(self.binary_grade, BinaryGrade):
             raise TypeError("binary_grade must be a BinaryGrade or None")
+        self.failure_classification = _normalize_failure_classification(
+            self.failure_classification)
 
 
 @runtime_checkable
@@ -1293,6 +1322,7 @@ class GoalController:
             "failure_count": state.failure_count,
             "evidence_refs": state.evidence_refs,
             "reason": state.reason,
+            "failure_classification": state.failure_classification,
             "revision": state.revision,
         }
 
@@ -1317,6 +1347,7 @@ class GoalController:
         state = self._require_state()
         state.status = status
         state.reason = reason
+        state.failure_classification = ""
         if status == "cancelled" and not self._cancel_callback_done:
             self._cancel_callback_done = True
             callback = getattr(self.adapter, "on_cancelled", None)
@@ -1383,6 +1414,7 @@ class GoalController:
     def _apply_decision(self, decision: GoalDecision) -> bool:
         state = self._require_state()
         status = self._status_value(decision.status)
+        state.failure_classification = decision.failure_classification
         if decision.binary_grade is not None:
             try:
                 self._validate_grade(decision.binary_grade)

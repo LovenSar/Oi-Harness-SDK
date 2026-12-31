@@ -51,6 +51,14 @@ _RUN_ERROR_CLASSIFICATIONS = {
     "server": "TRANSPORT_ERROR",
     "protocol": "FORMAT_ERROR",
 }
+_GOAL_FAILURE_CLASSIFICATIONS = frozenset({
+    *_SAFE_ERROR_ROUTES,
+    "TRANSPORT_ERROR",
+    "FORMAT_ERROR",
+    "BUDGET_EXCEEDED",
+    "TOOL_FAILURE",
+    "UNKNOWN_ERROR",
+})
 
 
 def _stable_run_error_classification(error_kind: str) -> str:
@@ -844,7 +852,8 @@ class WebGoalTaskAdapter:
             phase, next_action = route
             return GoalDecision(
                 stop=True, status="paused", phase=phase,
-                next_action=next_action, reason=error_kind, failure=False)
+                next_action=next_action, reason=error_kind, failure=False,
+                failure_classification=error_kind)
         if status == RunStatus.COMPLETED.value:
             verifier = getattr(self.session, "goal_verifier", None)
             if self.contract_bundle is not None and not callable(verifier):
@@ -938,14 +947,20 @@ class WebGoalTaskAdapter:
         if status == RunStatus.BUDGET_EXCEEDED.value:
             return GoalDecision(
                 stop=True, status="budget_exhausted", phase="budget",
-                next_action="revise_budget", reason=reason)
+                next_action="revise_budget", reason=reason,
+                failure_classification="BUDGET_EXCEEDED")
         if status == RunStatus.CANCELLED.value:
             return GoalDecision(
                 stop=True, status="cancelled", phase="cancelled",
                 next_action="resume", reason=reason, verified=True)
         return GoalDecision(
             stop=True, status="failed", phase="error", next_action="recover",
-            reason=reason, failure=True)
+            reason=reason, failure=True,
+            failure_classification=(
+                classification
+                if classification in _GOAL_FAILURE_CLASSIFICATIONS
+                else "UNKNOWN_ERROR"
+            ))
 
     def handle_skip(self) -> GoalDecision:
         return GoalDecision(

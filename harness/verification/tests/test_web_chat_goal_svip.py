@@ -2922,6 +2922,8 @@ class GoalWebContractTests(unittest.TestCase):
                     self.assertEqual(decision.next_action, next_action)
                     self.assertEqual(decision.reason, kind.value)
                     self.assertFalse(decision.failure)
+                    self.assertEqual(
+                        decision.failure_classification, kind.value)
                     event = session.hub.events[-1]
                     self.assertEqual(event["classification"], kind.value)
                     self.assertEqual(event["route_action"], next_action)
@@ -2946,6 +2948,8 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertEqual(decision.next_action, "recover")
         self.assertEqual(decision.reason, "transport unavailable")
         self.assertTrue(decision.failure)
+        self.assertEqual(
+            decision.failure_classification, "TRANSPORT_ERROR")
         event = session.hub.events[-1]
         self.assertEqual(event["status"], RunStatus.MODEL_ERROR.value)
         self.assertEqual(event["run_id"], "run-transport")
@@ -2979,6 +2983,7 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertTrue(decision.failure)
         self.assertEqual(decision.status, "failed")
         self.assertEqual(decision.next_action, "recover")
+        self.assertEqual(decision.failure_classification, "FORMAT_ERROR")
         event = session.hub.events[-1]
         self.assertEqual(event["error_kind"], "FORMAT_ERROR")
         self.assertEqual(event["classification"], "FORMAT_ERROR")
@@ -2990,19 +2995,20 @@ class GoalWebContractTests(unittest.TestCase):
 
     def test_goal_transport_and_format_runtime_error_kinds_normalize_without_routing(self):
         cases = (
-            ("connection", "TRANSPORT_ERROR"),
-            ("timeout", "TRANSPORT_ERROR"),
-            ("rate_limit", "TRANSPORT_ERROR"),
-            ("server", "TRANSPORT_ERROR"),
-            ("protocol", "FORMAT_ERROR"),
-            ("authentication", "authentication"),
-            ("quota_exhausted", "quota_exhausted"),
-            ("context_window", "context_window"),
-            ("budget", "budget"),
-            ("unknown", "unknown"),
-            ("incomplete_response", "incomplete_response"),
+            ("connection", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
+            ("timeout", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
+            ("rate_limit", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
+            ("server", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
+            ("protocol", "FORMAT_ERROR", "FORMAT_ERROR"),
+            ("authentication", "authentication", "UNKNOWN_ERROR"),
+            ("quota_exhausted", "quota_exhausted", "UNKNOWN_ERROR"),
+            ("context_window", "context_window", "UNKNOWN_ERROR"),
+            ("budget", "budget", "UNKNOWN_ERROR"),
+            ("unknown", "unknown", "UNKNOWN_ERROR"),
+            ("incomplete_response", "incomplete_response", "UNKNOWN_ERROR"),
+            ("TOOL_FAILURE", "TOOL_FAILURE", "TOOL_FAILURE"),
         )
-        for error_kind, classification in cases:
+        for error_kind, classification, failure_classification in cases:
             with self.subTest(error_kind=error_kind):
                 session = _GoalRoutingSession()
                 bridge = WebGoalTaskAdapter(
@@ -3021,6 +3027,10 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(decision.status, "failed")
                 self.assertEqual(decision.phase, "error")
                 self.assertEqual(decision.next_action, "recover")
+                self.assertEqual(
+                    decision.failure_classification,
+                    failure_classification,
+                )
                 event = session.hub.events[-1]
                 self.assertEqual(event["status"], RunStatus.MODEL_ERROR.value)
                 self.assertEqual(event["error_kind"], error_kind)
@@ -3028,6 +3038,22 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(event["route_action"], "")
                 self.assertEqual(session.last_run["classification"], classification)
                 self.assertEqual(session.last_run["route_action"], "")
+
+    def test_goal_bridge_marks_runtime_budget_exhaustion(self):
+        session = _GoalRoutingSession()
+        bridge = WebGoalTaskAdapter(
+            session, goal_id="goal-budget", prompt="prompt")
+        bridge._last_run_id = "run-budget"
+        result = RunResult(
+            status=RunStatus.BUDGET_EXCEEDED, messages=[], turns=1,
+            tool_calls=(), tool_results=(), error="model_tokens",
+        )
+
+        decision = bridge.handle_result(result)
+
+        self.assertEqual(decision.status, "budget_exhausted")
+        self.assertEqual(
+            decision.failure_classification, "BUDGET_EXCEEDED")
 
     def test_persistent_goal_runner_preserves_safe_and_verification_pauses(self):
         with TemporaryDirectory() as tmp:
@@ -3060,6 +3086,8 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(goal["phase"], "safety")
                 self.assertEqual(goal["next_action"], "report_provider_filter")
                 self.assertEqual(goal["reason"], "PROVIDER_CONTENT_FILTER")
+                self.assertEqual(
+                    goal["failure_classification"], "PROVIDER_CONTENT_FILTER")
                 event = next(
                     event for event in reversed(session.hub.snapshot())
                     if event["kind"] == "goal_runner_result")
@@ -3082,6 +3110,8 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(goal["phase"], "safety")
                 self.assertEqual(goal["next_action"], "report_refusal")
                 self.assertEqual(goal["reason"], "MODEL_REFUSAL")
+                self.assertEqual(
+                    goal["failure_classification"], "MODEL_REFUSAL")
                 event = next(
                     event for event in reversed(session.hub.snapshot())
                     if event["kind"] == "goal_runner_result")
@@ -3098,6 +3128,8 @@ class GoalWebContractTests(unittest.TestCase):
                 goal = session.goal_snapshot()["goal"]
                 self.assertEqual(goal["phase"], "authorization")
                 self.assertEqual(goal["next_action"], "request_authorization")
+                self.assertEqual(
+                    goal["failure_classification"], "MISSING_AUTHORIZATION")
                 event = next(
                     event for event in reversed(session.hub.snapshot())
                     if event["kind"] == "goal_runner_result")
@@ -3115,8 +3147,59 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(goal["phase"], "verification")
                 self.assertEqual(goal["next_action"], "verify")
                 self.assertEqual(goal["reason"], "awaiting_verification")
+                self.assertEqual(goal["failure_classification"], "")
             finally:
                 session.close()
+
+    def test_goal_failure_classification_trusts_only_matching_durable_state(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id="goal-classification-trust")
+            try:
+                session._goal = {
+                    "goal_id": "goal-classification-trust",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "status": "paused", "phase": "verification",
+                    "next_action": "verify", "generation": 1,
+                    "beat_count": 0, "can_resume": True, "reason": "",
+                    "execution": {},
+                }
+                with session.lock:
+                    self.assertTrue(session._persist_goal_locked())
+                projection = json.loads(
+                    session._goal_path().read_text(encoding="utf-8"))
+                projection["goal"]["failure_classification"] = "MODEL_REFUSAL"
+                session._goal_path().write_text(
+                    json.dumps(projection), encoding="utf-8")
+            finally:
+                session.close()
+
+            restored = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id="goal-classification-trust")
+            try:
+                self.assertEqual(
+                    restored.goal_snapshot()["goal"]["failure_classification"],
+                    "",
+                )
+                durable_path = restored.journal_dir / "goal-state.json"
+                durable_path.write_text(json.dumps({
+                    "goal_id": "goal-classification-trust",
+                    "failure_classification": "TRANSPORT_ERROR",
+                }), encoding="utf-8")
+                loaded = restored._load_goal_snapshot()
+                self.assertEqual(
+                    loaded["failure_classification"], "TRANSPORT_ERROR")
+
+                durable_path.write_text(json.dumps({
+                    "goal_id": "goal-classification-trust",
+                    "failure_classification": "transport_error",
+                }), encoding="utf-8")
+                loaded = restored._load_goal_snapshot()
+                self.assertEqual(loaded["failure_classification"], "")
+            finally:
+                restored.close()
 
     def test_goal_runner_normalizes_illegal_refusal_routes(self):
         cases = (

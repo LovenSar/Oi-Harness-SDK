@@ -19,7 +19,7 @@ from oi_core.engineer_envelope import (
     BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
 )
 from oi_core.intent_contract import IntentSlice
-from oi_core.goal import GoalStateRevisionConflictError
+from oi_core.goal import GoalState, GoalStateRevisionConflictError
 
 
 class _Runtime:
@@ -907,6 +907,76 @@ def test_legacy_state_without_revision_loads(tmp_path: Path):
     restored = GoalController(state_path, spec, _ScriptedAdapter([])).load_state()
 
     assert restored.revision == 0
+
+
+def test_legacy_state_without_failure_classification_loads(tmp_path: Path):
+    state_path = tmp_path / "legacy-failure-classification.json"
+    spec = _spec()
+    GoalController(
+        state_path, spec,
+        _ScriptedAdapter([GoalDecision(True, "completed", verified=True)]),
+    ).run()
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    payload.pop("failure_classification")
+    state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    restored = GoalController(state_path, spec, _ScriptedAdapter([])).load_state()
+
+    assert restored.failure_classification == ""
+
+
+def test_goal_decision_persists_failure_classification_and_clears_on_new_decision(
+        tmp_path: Path):
+    state_path = tmp_path / "failure-classification.json"
+    controller = GoalController(
+        state_path,
+        _spec(),
+        _ScriptedAdapter([
+            GoalDecision(
+                True, "failed", failure=True,
+                failure_classification="TRANSPORT_ERROR",
+            ),
+        ]),
+    )
+
+    result = controller.run()
+
+    assert result["failure_classification"] == "TRANSPORT_ERROR"
+    persisted = json.loads(state_path.read_text(encoding="utf-8"))
+    assert persisted["failure_classification"] == "TRANSPORT_ERROR"
+
+    assert controller._apply_decision(
+        GoalDecision(True, "completed", verified=True),
+    )
+    controller._write_state()
+
+    restored = GoalController(
+        state_path, _spec(), _ScriptedAdapter([]),
+    ).load_state()
+    assert restored.status == "completed"
+    assert restored.failure_classification == ""
+
+
+@pytest.mark.parametrize(
+    "classification",
+    [
+        "model_refusal",
+        " MODEL_REFUSAL",
+        "MODEL-REFUSAL",
+        "_MODEL_REFUSAL",
+        "1MODEL_REFUSAL",
+        "模型",
+        "A" * 65,
+        None,
+    ],
+)
+def test_goal_failure_classification_rejects_non_canonical_values(
+        classification):
+    with pytest.raises((TypeError, ValueError)):
+        GoalState(
+            status="paused", goal_id="goal-1", objective="objective",
+            acceptance="acceptance", failure_classification=classification,
+        )
 
 
 def test_goal_hash_bindings_round_trip_across_controller(tmp_path: Path):

@@ -236,7 +236,8 @@ GOAL_EVENT_KINDS = frozenset({
 GOAL_FIELDS = (
     "goal_id", "objective", "acceptance", "status", "phase", "next_action",
     "beat_count", "generation", "checkpoint_ref", "evidence_refs", "owner",
-    "run_id", "reason", "can_resume", "execution", "task_id", "task_status",
+    "run_id", "reason", "failure_classification", "can_resume",
+    "execution", "task_id", "task_status",
     "task_generation", "contract_bound", "intent_hash", "envelope_hash",
     "handoff_id", "last_grade",
     "verifier_descriptor",
@@ -273,6 +274,10 @@ _SAFE_GOAL_PAUSE_PHASES = frozenset({
 _SAFE_GOAL_CLASSIFICATIONS = frozenset({
     "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING",
     "CAPABILITY_GAP", "MISSING_AUTHORIZATION", "AMBIGUOUS_REQUEST",
+})
+_SAFE_GOAL_FAILURE_CLASSIFICATIONS = _SAFE_GOAL_CLASSIFICATIONS | frozenset({
+    "TRANSPORT_ERROR", "FORMAT_ERROR", "BUDGET_EXCEEDED", "UNKNOWN_ERROR",
+    "TOOL_FAILURE",
 })
 _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
     "report_refusal", "report_provider_filter", "review_or_retry",
@@ -336,6 +341,15 @@ def _safe_engineer_batch_start_failure(
     if isinstance(error, ValueError):
         return "FORMAT_ERROR", ModelErrorKind.INVALID_REQUEST.value
     return "UNKNOWN_ERROR", unknown_code
+
+
+def _safe_goal_failure_classification(value: Any) -> str:
+    """Accept only server-controlled classification identifiers."""
+    if not isinstance(value, str):
+        return ""
+    classification = value.strip()
+    return (classification
+            if classification in _SAFE_GOAL_FAILURE_CLASSIFICATIONS else "")
 
 
 class EventHub:
@@ -1185,6 +1199,7 @@ class ChatSession:
                 or not isinstance(raw_goal.get("status"), str)):
             return None
         goal = {key: raw_goal.get(key) for key in GOAL_FIELDS}
+        goal["failure_classification"] = ""
         raw_verifier_descriptor = goal.get("verifier_descriptor")
         if raw_verifier_descriptor is not None:
             try:
@@ -1243,18 +1258,22 @@ class ChatSession:
         invalid_grade = raw_grade is not None and projection_grade is None
         durable: dict[str, Any] | None = None
         durable_refs: dict[str, str] = {}
+        durable_failure_classification = ""
         try:
             candidate = json.loads((self.journal_dir / "goal-state.json").read_text(
                 encoding="utf-8"))
             if (isinstance(candidate, dict)
                     and candidate.get("goal_id") == goal["goal_id"]):
                 durable = candidate
+                durable_failure_classification = _safe_goal_failure_classification(
+                    candidate.get("failure_classification"))
                 for field in ("intent_hash", "envelope_hash", "handoff_id"):
                     value = candidate.get(field)
                     if isinstance(value, str) and value:
                         durable_refs[field] = value
         except (OSError, ValueError, TypeError):
             durable_refs = {}
+        goal["failure_classification"] = durable_failure_classification
         if durable_refs:
             goal["contract_bound"] = True
             for field, value in durable_refs.items():
@@ -1592,6 +1611,8 @@ class ChatSession:
         goal["contract_bound"] = bool(goal.get("contract_bound"))
         for field in ("intent_hash", "envelope_hash", "handoff_id"):
             goal[field] = str(goal.get(field) or "")
+        goal["failure_classification"] = _safe_goal_failure_classification(
+            goal.get("failure_classification"))
         goal["last_grade"] = self._safe_goal_grade(goal.get("last_grade"))
         return goal
 
@@ -2661,6 +2682,7 @@ class ChatSession:
                 "owner": owner,
                 "run_id": "",
                 "reason": "",
+                "failure_classification": "",
                 "can_resume": False,
                 "execution": execution,
                 "task_id": "",
@@ -4384,6 +4406,11 @@ class ChatSession:
         route_action = str(result.get("route_action") or "").strip()
         if not classification and reason in _SAFE_GOAL_CLASSIFICATIONS:
             classification = reason
+        failure_classification = _safe_goal_failure_classification(
+            result.get("failure_classification"))
+        if not failure_classification:
+            failure_classification = _safe_goal_failure_classification(
+                classification)
         if not route_action and result_next_action in _SAFE_GOAL_ROUTE_ACTIONS:
             route_action = result_next_action
         # A classified provider/model safety outcome owns its route contract.
@@ -4453,6 +4480,7 @@ class ChatSession:
             self._goal.update(
                 status=goal_status, phase=phase, next_action=next_action,
                 reason=reason, can_resume=can_resume,
+                failure_classification=failure_classification,
                 beat_count=int(result.get("beat_count") or self._goal.get("beat_count") or 0),
                 checkpoint_ref=str(result.get("checkpoint_ref") or self._goal.get("checkpoint_ref") or ""),
                 evidence_refs=[str(item) for item in result.get("evidence_refs") or []],

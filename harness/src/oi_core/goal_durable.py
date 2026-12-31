@@ -1464,6 +1464,7 @@ class DurableGoalRunner:
         state.failure_count += 1
         state.status = "failed"
         state.reason = "adapter_error"
+        state.failure_classification = "UNKNOWN_ERROR"
         return self._write_state_safely()
 
     @staticmethod
@@ -1570,6 +1571,7 @@ class DurableGoalRunner:
             state.checkpoint_ref = checkpoint_ref
         state.status = "budget_exhausted"
         state.reason = reason
+        state.failure_classification = "BUDGET_EXCEEDED"
 
         task = self._task()
         task_id = outcome.get("task_id")
@@ -1926,6 +1928,7 @@ class DurableGoalRunner:
             state.checkpoint_ref = checkpoint_ref
         state.status = status
         state.reason = reason
+        state.failure_classification = ""
         write_failure = self._write_state_safely()
         if write_failure is not None:
             self._state_write_failure = write_failure
