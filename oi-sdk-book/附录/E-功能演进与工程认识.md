@@ -5099,6 +5099,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　在真实Fable写工具任务中，显式确定性Verifier能把文件副作用、授权路径和BinaryGrade证据安全收敛为Goal完成。成功来自Verifier和充足上下文窗口的组合，不能把它外推为无Verifier写任务也能完成。
 - **适用边界**　该批次只覆盖单文件写入、一个确定性Verifier和Fable工程师，不覆盖多文件事务、冲突写入、回滚、跨进程恢复或Provider缓存复用。
 
+### 2026-12-31　Fable写工具Verifier窗口3000五次复测
+
+- **原始问题**　窗口6000下显式Verifier已达到5/5，但此前低窗口失败夹具没有独立工作区，不能判断3000窗口是否足够完成安全验收。
+- **实验条件**　复用同一真实Fable工程师、`verify_write`父Verifier、BinaryRubric和授权单文件，只将上下文窗口设为3000、压缩预算2400，每次使用独立Goal和工作区，连续5次运行。
+- **原始证据**　`_temp/real-svip-fable-write-verified-ctx3000-20261231-083547-summary.json`及5个独立工作区的Goal快照、Journal和`result.txt`。
+- **结果**　5/5最终为`completed/done`、原因`verified`，5/5`last_grade.status=accepted`且Rubric得分1。4次文件SHA为`8a372029ec074c33000d37afa3022eeccb52ebc5be28009a11929ff5a4a6ee18`，第3次为CRLF换行导致SHA不同，但仍满足当前“包含`OI_WRITE_AUTHORIZED`”的Verifier条件。耗时17.603、16.697、16.220、16.429、17.104秒。
+- **结论**　同一确定性Verifier在窗口3000下也能稳定完成真实Fable写任务。当前Verifier验证的是授权文件包含标记，不是字节级精确内容；若业务需要精确换行和完整SHA，必须收紧Rubric与Verifier，不能从本批次5/5推导字节级一致性。
+- **适用边界**　该批次只覆盖单文件、包含式Verifier和Fable工程师，不覆盖精确字节Verifier、多文件事务、冲突写入、回滚或跨进程恢复。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
