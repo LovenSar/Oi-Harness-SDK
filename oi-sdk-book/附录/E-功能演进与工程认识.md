@@ -5382,3 +5382,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小改动**　复用同一成功状态集合和调用ID关联，只扩展`_is_successful_tool_result`接受`type=function_call_output`，并从其`output`字段取文本。旧的`role=tool/content`路径保持不变，失败、错误和未匹配结果仍被排除。
 - **离线消融证据**　新增Responses风格成功结果夹具，同时保留旧格式、未匹配结果和非法旧摘要测试。压缩、运行时和多趟保留测试共76项及8个子测试通过，`arch_guard.py`通过7/7，`git diff --check`通过。
 - **适用边界**　本次只验证消息形态兼容性，没有新的真实Provider批次。Responses服务的具体字段、流式增量和错误映射仍需在对应适配器的真实SVIP测试中独立确认。
+
+### 2026-12-31　真实SVIP跨进程工程师批次强杀五次复测
+
+- **原始问题**　需要在同一四文件授权夹具下验证DeepSeek顾问拆分、Astra工程师并行执行、父进程强杀和新进程恢复，并把Provider容量失败从OI能力结论中剥离。
+- **实验条件**　固定四个授权文件、`read_file`、同一IntentSlice/EngineerTaskEnvelope/Binary Rubric、同一`model_prompt.astra.authorization_first@2`，顾问模型为`deepseek-v4.1-flash-1214`，工程师契约模型为`gpt-6.3-astra`。每次使用独立工作区，父进程在子收据落盘后强杀，新进程读取同一Journal。
+- **原始证据**　`_temp/real-svip-parallel-force-kill-5x-20261231-summary.json`，以及`_temp/real-svip-advisor-parallel-v5-20261231-133141`、`-133345`、`-133549`、`-133626`、`-133658`下的`journal/runtime.db`、`goal.json`和事件记录。五次均来自真实SVIP运行链，未记录Provider容量、429、内容过滤或传输错误。
+- **结果**　5次中2次完成四个工程师并留下4/4`accepted`收据，强杀后新进程均进入`needs_reconciliation`并返回`engineer_batch_verifier_failed`。2次出现单个工程师`INCOMPLETE_REASONING`，1次在计划阶段未形成`goal.json`。这些样本分别属于模型未完成、恢复夹具契约缺口和夹具未成批，不能合并成一个OI能力分数。
+- **新增认识与决策**　生产代码已有验证器描述符注册和父任务绑定的安全门，现有离线测试覆盖了有界收据恢复。此次真实夹具直接改写内部`_goal`，没有持久化`verifier_descriptor`和父Task，导致新进程无法安全关闭父Goal，这是夹具缺陷而不是足以修改生产恢复语义的证据。下一轮真实验证必须通过公开Goal启动路径或完整持久化描述符、父Task后再重跑5次。
+- **适用边界**　该批次证明了真实SVIP下四工程师并行收据可落盘，也暴露了当前强杀夹具无法证明父Goal闭合。未观察到Provider容量故障，故不把Provider容量算作OI能力失败；`INCOMPLETE_REASONING`和`FIXTURE_NO_GOAL_JSON`也不计入Provider结论。
