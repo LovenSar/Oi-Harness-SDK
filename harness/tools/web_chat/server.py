@@ -6457,9 +6457,17 @@ class ChatSession:
             if (self.goal_contract_bundle is not None
                     and bridge.task_id != self.goal_contract_bundle.engineer_envelope.task_id):
                 return False, "goal contract bundle task_id binding mismatch"
+            # Each Goal beat owns a distinct cancellation event, and the
+            # controller must receive the same object that session._runtime
+            # hands to the model. Otherwise a compaction-triggered handoff
+            # cannot stop the old request. The prior runtime may still set its
+            # old event while the continuation is installed; replacing it
+            # here keeps that late signal out of the new generation.
+            goal_cancel_event = threading.Event()
+            self.cancel_event = goal_cancel_event
             controller = GoalController(
                 self.journal_dir / "goal-state.json", spec, bridge,
-                cancel_event=self.cancel_event)
+                cancel_event=goal_cancel_event)
             self._goal_controller = controller
             self._goal_adapter = bridge
             # Goal batches use the adapter request id as their durable parent
@@ -6467,11 +6475,6 @@ class ChatSession:
             parent_run_id = str(self.active_run_id or bridge.request_id).strip()
             self.active_run_id = parent_run_id
             self.busy = True
-            # Each Goal beat owns a distinct cancellation event.  The prior
-            # Runtime may still set its event while the handoff continuation
-            # is being installed, and that late signal must not cancel the
-            # new generation.
-            self.cancel_event = threading.Event()
 
         def run_goal() -> None:
             auto_handoff = False

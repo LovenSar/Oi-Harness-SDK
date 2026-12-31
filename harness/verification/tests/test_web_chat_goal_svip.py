@@ -760,6 +760,54 @@ class SvitConfigTests(unittest.TestCase):
                 release_second.set()
                 session.close()
 
+    def test_goal_controller_and_session_share_cancel_event_per_beat(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", defer_catalog=True)
+            observed: list[tuple[threading.Event, threading.Event]] = []
+            first_finished = threading.Event()
+            second_finished = threading.Event()
+            calls = 0
+
+            def run_durable(controller, *args, **kwargs):
+                nonlocal calls
+                calls += 1
+                observed.append((controller.cancel_event, session.cancel_event))
+                if calls == 1:
+                    first_finished.set()
+                    return {
+                        "status": "paused", "phase": "context_handoff",
+                        "reason": "advisor context threshold reached",
+                    }
+                second_finished.set()
+                return {
+                    "status": "completed", "phase": "done",
+                    "next_action": "", "reason": "verified",
+                }
+
+            try:
+                with patch(
+                        "harness.tools.web_chat.server.GoalController.run_durable",
+                        autospec=True, side_effect=run_durable):
+                    result = session.goal_action({
+                        "action": "start", "objective": "objective",
+                        "acceptance": "acceptance",
+                    })
+                    self.assertTrue(result["ok"])
+                    self.assertTrue(first_finished.wait(timeout=2))
+                    self.assertTrue(second_finished.wait(timeout=2))
+                    _wait_idle(session)
+                self.assertEqual(calls, 2)
+                self.assertEqual(len(observed), 2)
+                for controller_event, session_event in observed:
+                    self.assertIs(controller_event, session_event)
+                self.assertIsNot(observed[0][0], observed[1][0])
+                self.assertFalse(observed[0][0].is_set())
+                self.assertFalse(observed[1][0].is_set())
+            finally:
+                session.close()
+
     def _assert_paused_svip_action_blocked(self, env: dict[str, str],
                                            action: str, expected_code: str):
         with TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
