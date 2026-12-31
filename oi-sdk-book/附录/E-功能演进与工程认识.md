@@ -5367,3 +5367,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5外层状态为`completed/verified`，但5/5模型最终报告`needs_reconciliation`，因为压缩后无法复核三个文件正文。一次性提醒避免了前一版的无限循环，却没有提升业务Rubric通过率。
 - **批量对照**　临时允许`read_files`并在输入中要求一次批量读取，真实单次仍选择连续`read_file`，6次压缩后同样`needs_reconciliation`。这说明仅开放工具或在用户输入中建议批量调用，尚不能证明模型会采用批量路径。
 - **结论与边界**　当前问题不是Provider容量失败，而是大工具输出在压缩后缺少可验证的短证据。路径引用和一次性提醒只能控制重读循环，不能恢复正文语义。下一步应在工具层或确定性验证器中设计受约束的证据摘要，不能把任意原文继续塞入内核摘要，也不能把外层完成状态当作业务通过。
+
+### 2026-12-31　工具结果SHA-256证据投影与真实SVIP五次复测
+
+- **原始问题**　路径引用只能说明应重读哪个文件，不能证明压缩前后引用的是同一份工具结果。需要加入可复算的短证据，同时避免把工具正文、结果字段路径或未匹配结果写进摘要。
+- **最小改动**　复用现有工具调用关联和成功结果判定，仅对与已知assistant/function_call匹配的成功工具结果生成`工具名、SHA-256、字符数`行。摘要旧行只接受严格格式，非法哈希行会被丢弃。正文和结果消息中的`path`不参与摘要，未匹配的工具结果不生成证据。
+- **离线消融证据**　新增成功结果哈希、未匹配结果排除和旧摘要伪造哈希排除用例。`test_agent_runtime.py`、`test_context_compaction_split.py`和`test_context_multipass_retention.py`共74项及8个子测试通过，`arch_guard.py`通过7/7，`git diff --check`通过。
+- **真实SVIP证据**　固定三个授权文件、`gpt-6.3-astra`、同一Prompt profile、IntentSlice、EngineerTaskEnvelope和Binary Rubric，连续5次真实运行见`_temp/real-path-projection-digest-astra-1`至`-5`及`real-path-projection-digest-astra-5x-summary.json`。5/5真实请求完成，Journal无Provider容量、内容过滤或传输错误，压缩次数为7、2、6、1、7，工具调用次数为9、4、6、4、7。模型业务结果为1次`verified`、4次`needs_reconciliation`，因此不能把该批次写成5/5业务完成率。
+- **结论与边界**　哈希证据已经能在离线链路中提供不泄露正文的确定性身份线索，但当前5次真实夹具没有证明它能恢复多文件正文语义。`needs_reconciliation`是证据不足时的正确边界，不应被外层`completed`状态覆盖。该批次没有Provider容量失败，故不把失败样本归因于Provider能力；哈希只能证明字节级身份和字符数，不能证明文件内容满足业务Rubric。

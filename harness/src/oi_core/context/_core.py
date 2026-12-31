@@ -33,6 +33,9 @@ _TOOL_PATH_SUCCESS_REMINDER = (
     "工具正文未保留时按授权路径重读恢复证据；路径列表不是文件内容")
 _TOOL_NAME_EVIDENCE_PREFIX = "- 已完成工具："
 _TOOL_PATH_EVIDENCE_PREFIX = "- 已完成授权文件路径："
+_TOOL_DIGEST_EVIDENCE_PREFIX = "- 工具结果证据："
+_TOOL_DIGEST_LINE_RE = re.compile(
+    r"^- 工具结果证据：([^\s]+) sha256=([0-9a-f]{64}) chars=(\d+)$")
 # The summary is the only long-lived copy of folded history, so size it from
 # the request window instead of a fixed character cap.  The estimator counts
 # UTF-8 bytes, so characters are a close proxy for the mostly-ASCII history.
@@ -359,6 +362,36 @@ def _tool_call_arguments_by_id(messages: Sequence[Mapping]) -> dict[str, Mapping
     return calls
 
 
+def _tool_call_names_by_id(messages: Sequence[Mapping]) -> dict[str, str]:
+    names: dict[str, str] = {}
+    for message in messages:
+        if not isinstance(message, Mapping):
+            continue
+        candidates: list[tuple[Mapping, bool]] = []
+        tool_calls = message.get("tool_calls")
+        if (message.get("role") == "assistant"
+                and isinstance(tool_calls, (list, tuple))):
+            candidates.extend(
+                (call, False) for call in tool_calls if isinstance(call, Mapping))
+        if message.get("type") == "function_call":
+            candidates.append((message, True))
+        function_call = message.get("function_call")
+        if (message.get("role") == "assistant"
+                and isinstance(function_call, Mapping)):
+            candidates.append((function_call, True))
+        for call, is_function_call in candidates:
+            raw_id = call.get("call_id" if is_function_call else "id")
+            call_id = raw_id if type(raw_id) is str and raw_id.strip() else None
+            function = call.get("function")
+            name = call.get("name")
+            if name is None and isinstance(function, Mapping):
+                name = function.get("name")
+            if (call_id is not None and type(name) is str
+                    and name.strip()):
+                names[call_id] = name.strip()
+    return names
+
+
 def _tool_result_call_id(message: Mapping) -> str | None:
     for key in ("tool_call_id", "call_id"):
         value = message.get(key)
@@ -440,6 +473,40 @@ def _tool_name_lines(names: Sequence[str]) -> list[str]:
 
 def _tool_path_lines(paths: Sequence[str]) -> list[str]:
     return [_TOOL_PATH_EVIDENCE_PREFIX + path for path in paths]
+
+
+def _successful_tool_digests(messages: Sequence[Mapping]) -> list[str]:
+    digests: list[str] = []
+    seen: set[str] = set()
+    call_names = _tool_call_names_by_id(messages)
+    for message in messages:
+        if (not isinstance(message, Mapping)
+                or not _is_successful_tool_result(message)):
+            continue
+        content = message.get("content")
+        call_id = _tool_result_call_id(message)
+        name = call_names.get(call_id) if call_id is not None else None
+        if type(content) is not str or not name:
+            continue
+        digest = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()
+        line = (f"{_TOOL_DIGEST_EVIDENCE_PREFIX}{name.strip()} "
+                f"sha256={digest} chars={len(content)}")
+        if line in seen:
+            continue
+        seen.add(line)
+        digests.append(line)
+    return digests
+
+
+def _summary_tool_digests(summary: str) -> list[str]:
+    digests: list[str] = []
+    seen: set[str] = set()
+    for line in summary.splitlines():
+        line = line.strip()
+        if _TOOL_DIGEST_LINE_RE.fullmatch(line) and line not in seen:
+            seen.add(line)
+            digests.append(line)
+    return digests
 
 
 def _fit_tool_name_lines(
@@ -890,7 +957,8 @@ def _old_summary_body(old_summary: str, reminder: str) -> str:
         if line.strip() not in reminder_lines
         and line.strip() != _TOOL_PATH_SUCCESS_REMINDER
         and not line.strip().startswith(_TOOL_NAME_EVIDENCE_PREFIX)
-        and not line.strip().startswith(_TOOL_PATH_EVIDENCE_PREFIX))
+        and not line.strip().startswith(_TOOL_PATH_EVIDENCE_PREFIX)
+        and not line.strip().startswith(_TOOL_DIGEST_EVIDENCE_PREFIX))
 
 
 def _retained_line(
@@ -1002,13 +1070,17 @@ def _build_compacted_summary(
     for path in new_tool_paths:
         if path not in tool_paths:
             tool_paths.append(path)
+    tool_digests = _summary_tool_digests(old_summary)
+    for digest in _successful_tool_digests(dropped):
+        if digest not in tool_digests:
+            tool_digests.append(digest)
     has_successful_tool = _has_successful_tool_result(dropped)
     tool_reminder = (
         _TOOL_PATH_SUCCESS_REMINDER
         if new_tool_paths else _TOOL_SUCCESS_REMINDER
         if has_successful_tool or old_tool_reminder or tool_paths else "")
     tool_name_lines = _tool_name_lines(tool_names)
-    tool_path_lines = _tool_path_lines(tool_paths)
+    tool_path_lines = [*_tool_path_lines(tool_paths), *tool_digests]
     all_reminders = "\n".join(
         part for part in (policy_reminder, tool_reminder) if part)
     old_body = _old_summary_body(old_summary, all_reminders)

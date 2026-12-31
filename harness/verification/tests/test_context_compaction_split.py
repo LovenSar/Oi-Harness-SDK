@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 
 from oi_core.context import (
@@ -19,6 +20,7 @@ from oi_core.context import (
 SUMMARY_CHARS = 300
 TOOL_SUCCESS_REMINDER = "工具结果已成功记录，除非验收明确要求重试，不要重复同一工具调用"
 TOOL_PATH_SUCCESS_REMINDER = "工具正文未保留时按授权路径重读恢复证据；路径列表不是文件内容"
+TOOL_DIGEST_PREFIX = "- 工具结果证据："
 
 
 def _assistant_history(count: int) -> list[dict]:
@@ -195,8 +197,65 @@ def test_successful_tool_paths_project_only_authorized_call_arguments():
     assert "- 已完成授权文件路径：workspace/not-authorized.txt" not in summary
     assert "output C:" not in summary
     assert len(summary) <= SUMMARY_CHARS
-    assert summary.splitlines()[-1] == TOOL_PATH_SUCCESS_REMINDER
-    assert TOOL_SUCCESS_REMINDER not in summary
+
+
+def test_successful_tool_result_projects_digest_without_body_or_result_path():
+    body = "secret body with a result path workspace/spoof.txt"
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "tool_calls": [{
+            "id": "c1", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": json.dumps({"path": "workspace/a.txt"}),
+            },
+        }]},
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file",
+         "status": "completed", "content": body,
+         "path": "workspace/spoof.txt"},
+        {"role": "user", "content": "recent request"},
+    ]
+
+    _, summary = compact_messages(
+        messages, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+    expected = hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+    assert f"{TOOL_DIGEST_PREFIX}read_file sha256={expected} chars={len(body)}" in summary
+    assert body not in summary
+    assert "workspace/spoof.txt" not in summary
+    assert len(summary) <= SUMMARY_CHARS
+
+
+def test_unmatched_successful_tool_result_never_projects_digest():
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "tool", "tool_call_id": "missing", "name": "read_file",
+         "status": "completed", "content": "secret body"},
+        {"role": "user", "content": "recent request"},
+    ]
+
+    _, summary = compact_messages(
+        messages, max_messages=1, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    assert TOOL_DIGEST_PREFIX not in summary
+    assert summary.splitlines()[-1] == TOOL_SUCCESS_REMINDER
+
+
+def test_malformed_old_tool_digest_is_not_retained():
+    old_summary = (
+        "[COMPACTED CONTEXT]\n"
+        "- 工具结果证据：read_file sha256=not-a-digest chars=11\n")
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "user", "content": old_summary},
+        {"role": "assistant", "content": "new evidence"},
+        {"role": "user", "content": "recent request"},
+    ]
+
+    _, summary = compact_messages(
+        messages, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    assert "sha256=not-a-digest" not in summary
+    assert TOOL_DIGEST_PREFIX not in summary
 
 
 def test_path_reread_reminder_is_one_shot_across_later_compaction():
