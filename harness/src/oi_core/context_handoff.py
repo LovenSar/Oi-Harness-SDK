@@ -169,6 +169,18 @@ class ContextHandoff:
         except KeyError as exc:
             raise ContextHandoffError(f"context handoff is missing {exc.args[0]}") from exc
 
+    @classmethod
+    def from_persisted_dict(cls, value: Mapping[str, Any]) -> "ContextHandoff":
+        """Restore a persisted handoff without reactivating provider cache."""
+        if isinstance(value, Mapping):
+            if value.get("handoff_mode") == "provider_cache":
+                raise ContextHandoffError(
+                    "persisted handoff must not use provider_cache")
+            if value.get("cache_handle"):
+                raise ContextHandoffError(
+                    "persisted handoff must not carry cache_handle")
+        return cls.from_dict(value)
+
 
 def can_reuse_provider_cache(handoff: ContextHandoff) -> bool:
     return isinstance(handoff, ContextHandoff) and handoff.can_reuse_provider_cache()

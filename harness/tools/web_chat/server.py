@@ -6283,7 +6283,7 @@ class ChatSession:
             raw_handoff = payload.get("context_handoff")
             if not isinstance(raw_handoff, Mapping):
                 return
-            handoff = ContextHandoff.from_dict(raw_handoff)
+            handoff = ContextHandoff.from_persisted_dict(raw_handoff)
             if bundle.context_handoff is not None and (
                     bundle.context_handoff.handoff_id == handoff.handoff_id):
                 return

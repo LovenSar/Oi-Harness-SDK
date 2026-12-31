@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 import threading
 from types import SimpleNamespace
@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from oi_core import (
-    BinaryGrade, BinaryScore, ContextHandoff, GoalAdapter, GoalContractBundle,
-    GoalContractBundleSet, GoalController, GoalDecision, GoalSpec,
-    PromptProfile,
+    BinaryGrade, BinaryScore, ContextHandoff, ContextHandoffError, GoalAdapter,
+    GoalContractBundle, GoalContractBundleSet, GoalController, GoalDecision,
+    GoalSpec, PromptProfile,
 )
 from oi_core.engineer_envelope import (
     BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
@@ -205,6 +205,27 @@ def _contract_bundle(*, goal_id: str = "goal-1", generation: int = 2,
         observed_ratio=0.8, threshold_ratio=0.8, reason="threshold",
     )
     return GoalContractBundle(intent, envelope, context_handoff)
+
+
+def _provider_cache_handoff(bundle: GoalContractBundle) -> ContextHandoff:
+    return ContextHandoff(
+        handoff_id="handoff-provider-cache",
+        source_provider="svip",
+        source_model_id="deepseek-v4.1-flash-1214",
+        target_provider="svip",
+        target_model_id="deepseek-v4.1-flash-1214",
+        source_generation=bundle.intent_slice.generation,
+        sparse_intent_hash=bundle.intent_hash,
+        context_digest_sha256="c" * 64,
+        handoff_mode="provider_cache",
+        cache_handle="cache-opaque-1",
+        cached_input_tokens=800,
+        uncached_input_tokens=200,
+        context_window_tokens=1000,
+        observed_ratio=0.8,
+        threshold_ratio=0.8,
+        reason="active provider cache must not survive persistence",
+    )
 
 
 def _second_contract_bundle() -> GoalContractBundle:
@@ -1004,6 +1025,33 @@ def test_goal_state_from_dict_rejects_non_boolean_handoff_confirmed(value):
 
     with pytest.raises(TypeError, match="handoff_confirmed must be boolean"):
         GoalState.from_dict(payload)
+
+
+def test_persisted_goal_contracts_reject_active_provider_cache_handoff():
+    bundle = _contract_bundle(handoff=True)
+    active = _provider_cache_handoff(bundle)
+
+    bundle_payload = bundle.to_dict()
+    bundle_payload["context_handoff"] = asdict(active)
+    with pytest.raises(
+            ContextHandoffError,
+            match="persisted handoff must not use provider_cache"):
+        GoalContractBundle.from_dict(bundle_payload)
+
+    state = GoalState(
+        status="paused",
+        goal_id="goal-persisted-cache",
+        objective="拒绝持久化缓存句柄",
+        acceptance="恢复路径不得重新激活provider_cache",
+        context_handoff=active,
+        handoff_id=active.handoff_id,
+    )
+    state_payload = state.to_dict()
+    state_payload["context_handoff"] = asdict(active)
+    with pytest.raises(
+            ContextHandoffError,
+            match="persisted handoff must not use provider_cache"):
+        GoalState.from_dict(state_payload)
 
 
 def test_legacy_state_without_revision_loads(tmp_path: Path):

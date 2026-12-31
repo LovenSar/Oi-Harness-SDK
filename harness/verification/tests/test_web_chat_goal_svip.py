@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from copy import copy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -2348,6 +2348,46 @@ class GoalWebContractTests(unittest.TestCase):
                     session.goal_contract_bundle_set.bundles[0].context_handoff.handoff_id,
                     "handoff-persisted",
                 )
+            finally:
+                session.close()
+
+    def test_resume_ignores_persisted_active_provider_cache_handoff(self):
+        base = self._bundle()
+        active = ContextHandoff(
+            handoff_id="handoff-provider-cache",
+            source_provider="svip",
+            source_model_id="deepseek-v4.1-flash-1214",
+            target_provider="svip",
+            target_model_id="deepseek-v4.1-flash-1214",
+            source_generation=1,
+            sparse_intent_hash=base.intent_hash,
+            context_digest_sha256="d" * 64,
+            handoff_mode="provider_cache",
+            cache_handle="cache-opaque-1",
+            cached_input_tokens=800,
+            uncached_input_tokens=200,
+            context_window_tokens=1000,
+            observed_ratio=0.8,
+            threshold_ratio=0.8,
+            reason="active provider cache must not survive persistence",
+        )
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=base,
+            )
+            try:
+                state_path = session.journal_dir / "goal-state.json"
+                raw = json.dumps(
+                    {"context_handoff": asdict(active)}, ensure_ascii=False
+                )
+                state_path.write_text(raw, encoding="utf-8")
+                with session.lock:
+                    session._rebind_persisted_handoff_locked()
+                self.assertIs(session.goal_contract_bundle, base)
+                self.assertIs(session.goal_contract_bundle_set.bundles[0], base)
+                self.assertIsNone(session.goal_contract_bundle.context_handoff)
+                self.assertEqual(state_path.read_text(encoding="utf-8"), raw)
             finally:
                 session.close()
 

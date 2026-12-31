@@ -96,6 +96,28 @@ class ContextHandoffTests(unittest.TestCase):
                 self.assertEqual(restored.reason, expected_reason)
                 self.assertEqual(restored.to_dict(), payload)
 
+    def test_persisted_decoder_rejects_active_provider_cache_and_handle(self):
+        handoff = make_handoff()
+        with self.assertRaisesRegex(ContextHandoffError, "provider_cache"):
+            ContextHandoff.from_persisted_dict(asdict(handoff))
+        payload = handoff.to_dict()
+        payload["cache_handle"] = "cache-opaque-injected"
+        with self.assertRaisesRegex(ContextHandoffError, "cache_handle"):
+            ContextHandoff.from_persisted_dict(payload)
+
+    def test_persisted_decoder_accepts_downgraded_to_dict_payload(self):
+        handoff = make_handoff()
+        payload = json.loads(json.dumps(handoff.to_dict(), ensure_ascii=False))
+
+        restored = ContextHandoff.from_persisted_dict(payload)
+
+        self.assertEqual(restored.handoff_mode, "replay_prefix")
+        self.assertEqual(restored.cache_handle, "")
+        self.assertEqual(restored.cached_input_tokens, 0)
+        self.assertEqual(restored.uncached_input_tokens, 8200)
+        self.assertFalse(restored.can_reuse_provider_cache())
+        self.assertEqual(restored.to_dict(), payload)
+
     def test_provider_cache_replay_reclassifies_cached_tokens(self):
         payload = make_handoff(
             cached_input_tokens=123,

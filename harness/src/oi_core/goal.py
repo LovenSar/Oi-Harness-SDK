@@ -163,7 +163,10 @@ class GoalContractBundle:
         intent = IntentSlice.from_dict(value["intent_slice"])
         envelope = EngineerTaskEnvelope.from_dict(value["engineer_envelope"])
         handoff_value = value["context_handoff"]
-        handoff = None if handoff_value is None else ContextHandoff.from_dict(handoff_value)
+        handoff = (
+            None if handoff_value is None
+            else ContextHandoff.from_persisted_dict(handoff_value)
+        )
         return cls(intent, envelope, handoff)
 
     def engineer_projection(self) -> dict[str, Any]:
@@ -639,7 +642,7 @@ class GoalState:
             handoff_id=payload.get("handoff_id", ""),
             context_handoff=(
                 None if payload.get("context_handoff") is None
-                else ContextHandoff.from_dict(payload["context_handoff"])
+                else ContextHandoff.from_persisted_dict(payload["context_handoff"])
             ),
             handoff_confirmed=payload.get("handoff_confirmed", False),
             task_id=payload.get("task_id", ""),
