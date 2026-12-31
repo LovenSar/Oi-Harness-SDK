@@ -964,7 +964,13 @@ class GoalController:
             and intent_hash == bundle.intent_slice.intent_hash
             and envelope_hash == bundle.engineer_envelope.envelope_hash
         )
+        if persist is not None and not callable(persist):
+            raise TypeError("handoff persistence callback must be callable")
         if not matches:
+            if persist is not None:
+                # 有配对持久化回调时，错误绑定不得单方面改写侧车或 SQLite；
+                # 保持两个介质原样，交由调用方重新读取权威绑定后重试。
+                raise ValueError("handoff confirmation binding mismatch")
             state.status = "recovery_required"
             state.phase = "context_handoff"
             state.next_action = "recover"
@@ -972,8 +978,6 @@ class GoalController:
             state.handoff_confirmed = False
             self._write_state()
             raise ValueError("handoff confirmation binding mismatch")
-        if persist is not None and not callable(persist):
-            raise TypeError("handoff persistence callback must be callable")
         candidate = GoalState.from_dict(state.to_dict())
         candidate.handoff_confirmed = True
         candidate.status = "running"

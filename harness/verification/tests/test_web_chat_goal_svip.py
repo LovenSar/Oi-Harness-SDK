@@ -12,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from copy import copy
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -1199,6 +1200,110 @@ class GoalWebContractTests(unittest.TestCase):
                     state_path.read_text(encoding="utf-8")))
                 self.assertEqual(durable.revision, 5)
                 self.assertTrue(durable.handoff_confirmed)
+            finally:
+                session.close()
+
+    def test_resume_handoff_binding_mismatch_does_not_advance_sidecar(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            bundle = self._bundle_with_pending_handoff()
+            next_handoff = replace(
+                bundle.context_handoff, handoff_id="handoff-web-resume-next")
+            next_bundle = GoalContractBundle(
+                bundle.intent_slice, bundle.engineer_envelope, next_handoff)
+            task_id = bundle.engineer_envelope.task_id
+            request_id = WebGoalTaskAdapter.request_id_for(
+                session.session_id, bundle.intent_slice.parent_goal_id,
+                bundle.intent_slice.generation, task_id)
+            snapshot_state = GoalState(
+                status="paused",
+                goal_id=bundle.intent_slice.parent_goal_id,
+                objective=bundle.intent_slice.objective,
+                acceptance=bundle.intent_slice.acceptance,
+                phase="context_handoff", next_action="takeover",
+                checkpoint_ref="cp-before-handoff", revision=3,
+                intent_hash=bundle.intent_hash,
+                envelope_hash=bundle.envelope_hash,
+                handoff_id=bundle.handoff_id,
+                context_handoff=bundle.context_handoff,
+                handoff_confirmed=False,
+                task_id=task_id, task_generation=1,
+            )
+            sidecar_payload = snapshot_state.to_dict()
+            sidecar_payload["revision"] = 4
+            sidecar_payload["handoff_id"] = next_bundle.handoff_id
+            sidecar_payload["context_handoff"] = next_handoff.to_dict()
+            state_path = session.journal_dir / "goal-state.json"
+            try:
+                session.goal_contract_bundle = bundle
+                session.store.create_task_with_goal_snapshot(
+                    session.session_id, task_id, request_id,
+                    {"max_tokens": 100}, snapshot_state.to_dict(),
+                    status="running", checkpoint_ref="cp-before-handoff",
+                )
+                state_path.write_text(
+                    json.dumps(sidecar_payload, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                before_sidecar = state_path.read_bytes()
+                before_snapshot = session.store.get_goal_snapshot(task_id)
+                session._goal = {
+                    "goal_id": bundle.intent_slice.parent_goal_id,
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "status": "paused", "phase": "context_handoff",
+                    "next_action": "takeover", "generation": 1,
+                    "can_resume": True, "contract_bound": True,
+                    "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                    "execution": {"budget": {"max_tokens": 100}},
+                    "task_id": task_id, "task_generation": 1,
+                    "task_status": "running",
+                    "checkpoint_ref": "cp-before-handoff",
+                }
+                with patch.object(
+                    session, "_rebind_persisted_handoff_locked",
+                ), patch(
+                    "harness.tools.web_chat.server.GoalController.run_durable",
+                ) as run:
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                self.assertFalse(accepted)
+                self.assertIn("binding mismatch", error)
+                run.assert_not_called()
+                self.assertEqual(state_path.read_bytes(), before_sidecar)
+                self.assertEqual(
+                    session.store.get_goal_snapshot(task_id), before_snapshot)
+                durable = GoalState.from_dict(json.loads(
+                    state_path.read_text(encoding="utf-8")))
+                self.assertEqual(durable.revision, 4)
+                self.assertEqual(durable.status, "paused")
+                self.assertFalse(durable.handoff_confirmed)
+                with patch(
+                    "harness.tools.web_chat.server.GoalController.run_durable",
+                    return_value={
+                        "status": "completed", "phase": "done",
+                        "reason": "verified", "next_action": "",
+                    },
+                ) as retried_run:
+                    accepted, error = session._start_durable_goal(
+                        "continue", resume=True)
+                    self.assertTrue(accepted, error)
+                    _wait_idle(session)
+                retried_run.assert_called_once()
+                snapshot = session.store.get_goal_snapshot(task_id)
+                self.assertEqual(snapshot["revision"], 5)
+                self.assertTrue(snapshot["state"]["handoff_confirmed"])
+                self.assertEqual(
+                    snapshot["state"]["handoff_id"], next_bundle.handoff_id)
+                durable = GoalState.from_dict(json.loads(
+                    state_path.read_text(encoding="utf-8")))
+                self.assertEqual(durable.revision, 5)
+                self.assertTrue(durable.handoff_confirmed)
+                self.assertEqual(durable.handoff_id, next_bundle.handoff_id)
             finally:
                 session.close()
 

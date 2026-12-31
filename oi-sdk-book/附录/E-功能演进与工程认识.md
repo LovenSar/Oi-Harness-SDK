@@ -5823,3 +5823,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **位置与语义**　修订号推进属于侧车内存状态的连续投影，CAS 权威仍是 SQLite 当前快照修订号与 `state_sha256`。候选跳过侧车曾使用但未写入 SQLite 的那一版并不破坏单调性；SQLite 事务仍拒绝任何不大于当前快照的候选，并由 `commit_task_turn_with_goal_snapshot()` 在事务内再次校验。相等修订号的旧测试路径仍通过，侧车投影失败后的幂等修复仍只补写投影、不重复提交快照。
 - **验证结果**　定向回归在 A 基线为 `1 failed`，B 候选与该链路相关 5 项为 `5 passed`。完整 `test_web_chat_goal_svip.py` 为 `299 passed, 106 subtests passed`；`test_goal.py` 与 `test_goal_durable.py` 合计 `203 passed`；`test_web_goal_persistence.py` 为 `13 passed`；`arch_guard.py` 7/7 通过，`py_compile` 与 `git diff --check` 通过。
 - **适用边界**　这是宿主确定性恢复控制面修复，不改变 Prompt、模型、预算、工具权限、Binary Grading 或安全路由，因此没有追加真实 SVIP 五次抽样，也不宣称完成率或性能收益。确认绑定不匹配时绕过 `persist` 直接写侧车的相邻问题仍在后续单独收敛；本项没有把 Provider 缓存句柄持久化或跨模型缓存迁移写成已实现能力。
+
+### 2027-01-01　Handoff绑定不匹配不再绕过配对持久化改写侧车
+
+- **原始问题**　上一项让 `GoalController.confirm_handoff()` 的成功确认先提交 SQLite 快照、再刷新侧车，但绑定不匹配分支仍绕过 `persist` 直接改内存并调用 `_write_state()`。Web 恢复若持有旧绑定，会把 `goal-state.json` 单独推进到 `recovery_required`，SQLite 快照保持原修订号，形成“侧车已变、快照未变”的分叉。
+- **复用与位置取舍**　修复放在 `GoalController.confirm_handoff()` 的绑定判断处，不新增状态机、字段或存储接口。传入 `persist` 的配对恢复路径在绑定不匹配时不调用回调、不改写侧车，只抛出 `handoff confirmation binding mismatch`，由调用方重新读取权威绑定后重试。未传 `persist` 的进程内事件路径保留原语义：把侧车写成 `recovery_required` 后抛出错误，供运行时停止并等待恢复。
+- **单因素消融**　A 基线新增两项回归均失败：控制器级 `test_confirm_handoff_mismatch_with_persist_leaves_sidecar_untouched` 在错误绑定后看到侧车字节被重写、修订号从 4 变成 5；Web 级 `test_resume_handoff_binding_mismatch_does_not_advance_sidecar` 看到侧车被推进而 SQLite 快照停留在 3。B 候选只调整不匹配分支后两项通过：错误绑定不触发 `persist`，侧车字节与 SQLite 快照都不变；随后以正确绑定恢复，候选修订号 5 经精确快照 CAS 提交，SQLite 与侧车最终都为已确认的修订号 5。
+- **验证结果**　`test_goal.py` 与 `test_goal_durable.py` 合计 `204 passed`。完整 `test_web_chat_goal_svip.py` 为 `300 passed, 106 subtests passed`。`arch_guard.py` 7/7 通过，`py_compile` 与 `git diff --check` 通过。首次完整 Web 运行中既有 `test_reconcile_rejects_grade_with_generation_mismatch` 因随机 `batch_id` 恰含子串 `999` 触发一次与本次改动无关的断言抖动，单独复跑及第二次完整运行均通过，未修改该无关测试。
+- **适用边界**　这是宿主确定性恢复控制面修复，不改变 Prompt、模型、预算、工具权限、Binary Grading 或安全路由，不追加真实 SVIP 抽样，也不宣称完成率或性能收益。SQLite 的 task 与 Goal 快照同事务，`goal-state.json` 与 `goal.json` 仍是独立投影文件，不存在跨文件单原子事务；绑定不匹配的配对被拒绝后依赖调用方重新读取权威快照重试。Provider 缓存句柄持久化、响应级接管确认、工程师压缩后的源模型更新与跨会话回放仍属后续独立工作。

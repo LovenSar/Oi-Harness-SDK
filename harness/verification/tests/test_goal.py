@@ -762,6 +762,58 @@ def test_confirm_handoff_persists_before_projection(tmp_path: Path):
         state_path.read_text(encoding="utf-8"))) == confirmed
 
 
+def test_confirm_handoff_mismatch_with_persist_leaves_sidecar_untouched(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    state_path = tmp_path / "confirm-mismatch-persist.json"
+    controller = GoalController(
+        state_path, _spec(contract_bundle=bundle),
+        _ScriptedAdapter([GoalDecision(True, "paused")]),
+    )
+    controller.run()
+    payload = controller.load_state().to_dict()
+    payload["revision"] = 4
+    state_path.write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    before = state_path.read_bytes()
+    seen = []
+
+    def paired_commit(candidate):
+        seen.append(candidate)
+        assert state_path.read_bytes() == before
+        return True
+
+    with pytest.raises(ValueError, match="binding mismatch"):
+        controller.confirm_handoff(
+            handoff_id=bundle.handoff_id,
+            generation=bundle.intent_slice.generation,
+            intent_hash="f" * 64,
+            envelope_hash=bundle.engineer_envelope.envelope_hash,
+            persist=paired_commit,
+        )
+
+    assert seen == []
+    assert state_path.read_bytes() == before
+    assert controller.load_state().revision == 4
+    assert controller.load_state().handoff_confirmed is False
+
+    confirmed = controller.confirm_handoff(
+        handoff_id=bundle.handoff_id,
+        generation=bundle.intent_slice.generation,
+        intent_hash=bundle.intent_hash,
+        envelope_hash=bundle.engineer_envelope.envelope_hash,
+        persist=paired_commit,
+    )
+    assert len(seen) == 1
+    assert seen[0]["revision"] == 5
+    assert seen[0]["handoff_confirmed"] is True
+    assert seen[0]["status"] == "running"
+    assert confirmed.revision == 5
+    assert confirmed.handoff_confirmed is True
+    assert json.loads(
+        state_path.read_text(encoding="utf-8")) == confirmed.to_dict()
+
+
 def test_verified_completion_rejects_unverified_completed(tmp_path: Path):
     completed = _ScriptedAdapter([
         GoalDecision(True, "completed", progress=True, verified=True, evidence_refs=("e1",)),
