@@ -5334,3 +5334,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　覆盖缺省状态、`completed/success/ok`、失败排除、重复压缩去重、原文/路径不进入摘要和预算上限。压缩测试、Agent Runtime和架构检查均通过。
 - **真实SVIP A/B**　固定Astra窄窗口夹具连续5次，5/5真实压缩并完成。4/5只调用1次`read_file`，1/5调用3次后完成。输入Token为3019、3005、2973、2989、6127，输出Token为73、77、67、98、159，耗时4.634、4.878、4.737、7.523、9.966秒。无Provider容量失败、内容过滤、传输错误或`INCOMPLETE_REASONING`。
 - **结论**　名称证据让压缩摘要携带了更明确的工具类别信息，但与上一批4/5单次调用相比，当前5次没有测出重复率下降，不能宣称性能收益。保留该改动的理由是可观察性和语义连续性增强，后续需要多工具、连续压缩和更大样本验证。
+
+### 2026-12-31　真实SVIP多文件压缩交接边界五次复测
+
+- **原始问题**　工具名称投影已经能在单文件夹具中保留成功工具类别，但还需要验证连续多个授权文件读取时，压缩是否能让工程师安全完成证据汇总。此次只复用已有Astra Prompt profile、IntentSlice、EngineerTaskEnvelope、`read_file`工具和Binary Rubric，扩大为三个授权文件，每个文件约1.5KB，并固定Context窗口2000、压缩预算1600。
+- **原始证据**　`_temp/real_svip_durable_handoff_profile_astra_multi_3_long_5x_summary.json`，以及`real-durable-handoff-profile-astra-multi-3-long5`至`-9`目录中的`journal/events.jsonl`、`goal-state.json`和stdout日志。五次均使用真实`gpt-6.3-astra`请求，未出现Provider容量失败、内容过滤或传输错误。
+- **结果**　5/5触发压缩，压缩次数分别为1、1、1、2、1，Goal外层状态均为`completed/verified`。但工具证据显示压缩发生在文件读取过程中，模型最终有样本返回`needs_reconciliation`，指出前序文件正文未保留，不能确认三个文件的完整标记。`run_summary`中的`tool_calls`为1、1、1、2、1，说明外层完成状态不能替代业务Rubric验收。
+- **新增认识**　当前稀疏压缩策略有意丢弃成功工具正文，只保留完成提醒和工具名称。它能避免把长输出重新塞回上下文，却不足以支持“压缩发生在多文件证据收集期间仍能汇总全部正文”的验收。Astra在证据不足时返回`needs_reconciliation`是正确的安全行为，不应被改写成成功，也不能把这五次记为多文件任务完成率。
+- **设计决策**　暂不增加把工具正文全部复制到摘要的逻辑，也不把Provider容量失败混入OI能力结论。后续应在顾问层生成可复算的证据摘要或按证据引用重新读取缺失文件，并单独做消融，确认既保留隐私最小化又能满足多文件Rubric。当前证据只证明压缩事件、工具名称投影和`needs_reconciliation`边界可观察。
+- **适用边界**　该批次只覆盖三文件只读、一次目标模型Astra、两千Token窗口和真实SVIP端点，不外推写操作、多工程师并行、Provider缓存句柄复用或跨模型KV迁移。
