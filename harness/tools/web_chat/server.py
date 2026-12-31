@@ -7221,25 +7221,61 @@ class ChatSession:
                 "goal_state_unavailable")
         pending = state.pending_task_start
         envelope = bundle.engineer_envelope
-        task_id = str(goal.get("task_id") or pending.get("task_id")
-                      if isinstance(pending, Mapping) else "").strip()
-        if not task_id:
-            task_id = envelope.task_id
-        generation = pending.get("generation") if isinstance(pending, Mapping) else None
-        if type(generation) is not int:
-            generation = goal.get("task_generation")
-        if (not isinstance(pending, Mapping)
-                or pending.get("task_id") != task_id
-                or pending.get("generation") != generation
-                or task_id != envelope.task_id
-                or generation != envelope.generation
-                or state.goal_id != goal.get("goal_id")
-                or state.intent_hash != bundle.intent_hash
-                or state.envelope_hash != bundle.envelope_hash
-                or state.handoff_id != bundle.handoff_id):
-            return self._goal_error(
-                "pending task binding does not match the Goal contract",
-                "reconciliation_binding_mismatch")
+        budget_gate_reconciliation = (
+            pending is None
+            and state.status == "needs_reconciliation"
+            and state.reason in _GOAL_BUDGET_GATE_REASONS
+            and state.pending_task_commit is None
+            and state.failure_classification == ""
+        )
+        if budget_gate_reconciliation:
+            if not budget_confirmed:
+                return self._goal_error(
+                    "budget_confirmed=true is required for a budget gate",
+                    "budget_confirmation_required")
+            task_id = str(
+                goal.get("task_id") or state.task_id or envelope.task_id
+            ).strip()
+            generation = state.task_generation
+            if type(generation) is not int:
+                generation = goal.get("task_generation")
+            if (task_id != envelope.task_id
+                    or state.task_id != task_id
+                    or generation != envelope.generation
+                    or state.goal_id != goal.get("goal_id")
+                    or state.intent_hash != bundle.intent_hash
+                    or state.envelope_hash != bundle.envelope_hash
+                    or state.handoff_id != bundle.handoff_id
+                    or (goal.get("task_id")
+                        and goal.get("task_id") != task_id)
+                    or (type(goal.get("task_generation")) is int
+                        and goal.get("task_generation") != generation)):
+                return self._goal_error(
+                    "budget gate binding does not match the Goal contract",
+                    "reconciliation_binding_mismatch")
+        else:
+            task_id = str(goal.get("task_id") or pending.get("task_id")
+                          if isinstance(pending, Mapping) else "").strip()
+            if not task_id:
+                task_id = envelope.task_id
+            generation = (
+                pending.get("generation")
+                if isinstance(pending, Mapping) else None
+            )
+            if type(generation) is not int:
+                generation = goal.get("task_generation")
+            if (not isinstance(pending, Mapping)
+                    or pending.get("task_id") != task_id
+                    or pending.get("generation") != generation
+                    or task_id != envelope.task_id
+                    or generation != envelope.generation
+                    or state.goal_id != goal.get("goal_id")
+                    or state.intent_hash != bundle.intent_hash
+                    or state.envelope_hash != bundle.envelope_hash
+                    or state.handoff_id != bundle.handoff_id):
+                return self._goal_error(
+                    "pending task binding does not match the Goal contract",
+                    "reconciliation_binding_mismatch")
         try:
             task = self.store.get_task(task_id)
             operations = self.store.list_reconciliation_operations(self.session_id)
@@ -7248,9 +7284,17 @@ class ChatSession:
             return self._goal_error(
                 f"reconciliation metadata unavailable: {type(exc).__name__}",
                 "reconciliation_metadata_unavailable")
+        allowed_task_statuses = (
+            {"needs_reconciliation", "queued", "running"}
+            if budget_gate_reconciliation
+            else {"needs_reconciliation", "queued"}
+        )
         if not isinstance(task, Mapping) or (
-                task.get("status") not in {"needs_reconciliation", "queued"}
-                or task.get("generation") != generation):
+                task.get("status") not in allowed_task_statuses
+                or task.get("generation") != generation
+                or (budget_gate_reconciliation
+                    and str(task.get("checkpoint_ref") or "")
+                    != str(state.checkpoint_ref or ""))):
             return self._goal_error(
                 "task is not conditionally reconcilable", "reconciliation_task_mismatch")
         if operations:
@@ -7287,8 +7331,13 @@ class ChatSession:
                 "conditional Goal snapshot commit is unavailable",
                 "reconciliation_commit_unavailable")
         try:
+            commit_checkpoint_ref = (
+                str(task.get("checkpoint_ref") or "")
+                if budget_gate_reconciliation
+                else pending["checkpoint_ref"]
+            )
             committed = commit(
-                task_id, generation, "queued", pending["checkpoint_ref"],
+                task_id, generation, "queued", commit_checkpoint_ref,
                 state.to_dict(),
             )
         except Exception as exc:

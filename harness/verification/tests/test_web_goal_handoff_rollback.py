@@ -566,3 +566,100 @@ def test_resume_after_rollback_requires_complete_budget_snapshot(
         assert goal["can_resume"] is False
     finally:
         session.close()
+
+
+@pytest.mark.parametrize(
+    ("budget", "expected_reason"),
+    [
+        (None, "budget_snapshot_missing"),
+        ({}, "budget_snapshot_incomplete"),
+    ],
+)
+def test_budget_gate_reconciliation_requires_confirmation_and_continues(
+        tmp_path: Path, budget, expected_reason: str):
+    model = _RecordingModel()
+    session, original, _ = _seed_session(
+        tmp_path, failure_count=1, adapter=model,
+    )
+    try:
+        if budget is not None:
+            _save_budget_checkpoint(session, budget)
+        assert session.goal_action(
+            {"action": "rollback_handoff"},
+        )["ok"] is True
+        assert session.goal_action(
+            {"action": "resume", "message": "continue"},
+        )["ok"] is True
+        _wait_idle(session)
+        assert model.calls == 0
+        goal = session.goal_snapshot()["goal"]
+        assert goal["status"] == "needs_reconciliation"
+        assert goal["reason"] == expected_reason
+
+        without_budget = session.goal_action({
+            "action": "continue_after_reconciliation",
+            "confirmed": True,
+            "evidence": "operator reconciled budget gate",
+        })
+        assert without_budget["ok"] is False
+        assert without_budget["error_code"] == "budget_confirmation_required"
+        assert model.calls == 0
+        goal = session.goal_snapshot()["goal"]
+        assert goal["status"] == "needs_reconciliation"
+        assert goal["reason"] == expected_reason
+
+        reconciled = session.goal_action({
+            "action": "continue_after_reconciliation",
+            "confirmed": True,
+            "evidence": "operator confirmed existing finite budget",
+            "budget_confirmed": True,
+        })
+        assert reconciled["ok"] is True
+        assert reconciled["budget_reconfirmed"] is True
+        _wait_idle(session)
+
+        assert model.calls == 1
+        goal = session.goal_snapshot()["goal"]
+        assert goal["status"] == "paused"
+        assert goal["phase"] == "verification"
+        assert goal["reason"] == "awaiting_verification"
+        assert goal["handoff_id"] == "handoff-web-old"
+        assert goal["failure_classification"] == ""
+        assert goal["task_status"] == "running"
+        assert goal["task_generation"] == original.task_generation
+        snapshot = session.store.get_goal_snapshot(original.task_id)
+        assert snapshot is not None
+        restored = GoalState.from_dict(snapshot["state"])
+        assert restored.status == "paused"
+        assert restored.reason == "awaiting_verification"
+        assert any(
+            item.startswith("manual_reconciliation:")
+            for item in restored.evidence_refs
+        )
+        task = session.store.get_task(original.task_id)
+        assert task["status"] == "running"
+        assert task["generation"] == original.task_generation
+    finally:
+        session.close()
+
+
+def test_reconciliation_without_pending_start_rejects_non_budget_reason(
+        tmp_path: Path):
+    model = _RecordingModel()
+    session, original, _ = _seed_session(
+        tmp_path, failure_count=1, adapter=model,
+    )
+    try:
+        result = session.goal_action({
+            "action": "continue_after_reconciliation",
+            "confirmed": True,
+            "evidence": "operator confirmed",
+            "budget_confirmed": True,
+        })
+        assert result["ok"] is False
+        assert result["error_code"] == "reconciliation_binding_mismatch"
+        assert model.calls == 0
+        task = session.store.get_task(original.task_id)
+        assert task["status"] == "needs_reconciliation"
+    finally:
+        session.close()
