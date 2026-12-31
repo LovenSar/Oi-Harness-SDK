@@ -428,7 +428,11 @@ python -m harness.tools.web_chat --port 8767 --workspace _temp/web_chat
 Web控制台提供受限的Goal控制投影，便于页面展示长任务阶段和受控接管。接口不把完整工具输出或凭据放入响应。
 
 - `GET /api/goal` 返回当前会话的Goal安全投影。
-- `POST /api/goal` 接受 `start`、`start_engineer_batch`、`checkpoint`、`takeover`、`resume`、`recover`、`stop` 七类动作。
+- `POST /api/goal` 按 `action` 分派以下受限动作，响应只返回安全投影和受控错误码：
+  - 规划与审批：`plan` 生成待审提案但不启动工程师；`replan` 只依据服务端 Goal 失败状态生成下一代待审提案；`approve_plan` 校验会话内提案绑定字段与 `generation` 后绑定合同，仍不启动执行。
+  - 执行与批次：`start` 启动 Goal，存在提案时必须带已批准的 `proposal_id`；`start_engineer_batch` 只在已批准提案和活跃父运行下按 `task_ids` 派发工程师；`reconcile_engineer_batch` 只接受 `action` 与 `batch_id`，按当前父运行和子运行快照对账。
+  - 会话与恢复：`checkpoint` 记录检查点和可选证据引用；`takeover`、`resume` 执行受控接管或恢复；`recover` 走持久恢复路径；`continue_after_reconciliation`（别名 `reconcile_goal`）要求 `confirmed=true` 与非空 `evidence`，只把任务重新入队，后续执行由显式 `recover` 触发；`stop` 请求停止当前 Goal。
+  - HTTP 状态：`start`、`start_engineer_batch` 成功返回 `202`，其余成功返回 `200`；`busy`、`replan_in_progress` 返回 `409`，动作参数、提案绑定、权限或状态校验失败返回 `400`。
 - `GET /api/goal/events` 只推送Goal状态、检查点、接管、恢复和模型拒答分类事件，沿用普通SSE的游标与断线恢复参数。
 - 普通 `GET /api/events` 仍推送完整会话事件。页面需要按事件的 `seq`、generation 和 `run_id` 过滤迟到事件。
 

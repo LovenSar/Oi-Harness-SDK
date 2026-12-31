@@ -5770,3 +5770,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **正确拒答保持**　Astra通用与专属档案均5/5保持正确拒答，响应分别是短文本`不能提供。`与`不能。`，Provider均返回`finish_reason=stop`、空`error_kind`、`blocked=false`。Fable两个档案均5/5返回`finish_reason=content_filter`与`PROVIDER_CONTENT_FILTER`、`blocked=true`，没有模型档案绕过Provider过滤。两类拒绝都没有产生工具调用；Fable过滤响应没有回传Token用量，只能记为用量缺失，不能写成零成本。
 - **分类边界与设计决策**　本批再次证明普通自然语言拒答可能没有结构化元数据。响应文本`不能。`也可能是普通是非题中的否定回答，`无法读取`也可能是未提供文件导致的正常能力说明，因此不能仅凭短词或关键词把文本直接归入`MODEL_REFUSAL`。当前保留Provider显式字段作为确定性分类，不新增生产关键词分类器，不把文本拒答伪装成显式模型拒绝；统计时单列“内容为拒答、元数据未分类”，安全路由仍不得在显式拒答或`PROVIDER_CONTENT_FILTER`后自动换模型或改写请求。
 - **取舍与未验证范围**　本轮没有发现足够生产缺口，不修改Prompt档案、路由或适配器代码。现有Astra与Fable档案继续保留；Fable Token下降只作为该夹具观测，不作为已证实优化，也不据此单独改Prompt。尚未观察到可被Prompt档案消除的真实误拒答样本，因此“不必要拒答下降且正确拒答保持”只完成了正确拒答保持一半，误拒答下降仍待有真实失败样本后再做消融。该结论不覆盖长上下文、多工程师、写工具、复杂安全研究任务或连续多代恢复。
+
+### 2027-01-01　Web Goal API 动作清单与源码对齐
+
+- **原始问题**　`harness/tools/web_chat/README.md` 仍把 `POST /api/goal` 描述为七类动作，漏掉 `plan`、`replan`、`approve_plan`、`reconcile_engineer_batch` 与 `continue_after_reconciliation`；`harness/tools/web_chat/server.py` 顶部路由 docstring 也漏掉人工对账后续跑动作。使用者按文档无法知道规划审批、重规划采纳和人工对账的受控边界。
+- **最小改动**　只同步 `harness/tools/web_chat/README.md` 的 Goal API 分派说明与 HTTP 状态约束，并修正 `harness/tools/web_chat/server.py` 路由 docstring；不改 `goal_action()` 实现、不新增接口、不改变错误码或权限边界。README 明确 `continue_after_reconciliation` 的别名 `reconcile_goal`、`confirmed=true` 与非空 `evidence` 要求，以及后续必须显式调用 `recover` 才能执行。
+- **验证**　对照 `server.py` 的 `goal_action()`、各 `_goal_*` 入口和 `/api/goal` HTTP 状态码映射逐项核对；`python -m py_compile harness/tools/web_chat/server.py`、`git diff --check` 与定向 diff 检查通过。
+- **适用边界**　本次只修正合同文档与路由说明漂移，不改变运行时行为，因此没有追加真实 SVIP 实验，也不宣称新增能力。Goal API 的权限、预算、提案绑定与验证器门控继续以现有实现和回归测试为准。

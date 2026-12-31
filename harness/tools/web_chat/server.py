@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "plan|replan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|stop", ...}
+  POST /api/goal      {"action": "plan|replan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|continue_after_reconciliation|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
