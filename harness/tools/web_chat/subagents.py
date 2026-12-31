@@ -492,7 +492,16 @@ class WebSubagentBridge:
         file-content or conflict check.  Unknown evidence is discarded so this
         hook cannot silently expand a child rubric.
         """
-        verifier = getattr(self.session, "engineer_batch_verifier", None)
+        binding = getattr(
+            self.session, "_engineer_batch_verifier_binding_for_bundle", None)
+        if callable(binding):
+            try:
+                verifier = binding(
+                    getattr(self.session, "goal_contract_bundle", None))[0]
+            except Exception:
+                return set()
+        else:
+            verifier = getattr(self.session, "engineer_batch_verifier", None)
         if not callable(verifier):
             return set()
         try:

@@ -688,7 +688,12 @@ class WebGoalTaskAdapter:
         verifier must explicitly bind that evidence to the parent Goal before
         this bridge can report the Goal as verified.
         """
-        verifier = getattr(self.session, "engineer_batch_verifier", None)
+        binding = getattr(
+            self.session, "_engineer_batch_verifier_binding_for_bundle", None)
+        if callable(binding):
+            verifier = binding(self.contract_bundle)[0]
+        else:
+            verifier = getattr(self.session, "engineer_batch_verifier", None)
         if not callable(verifier):
             return None
         store = getattr(self.session, "store", None)

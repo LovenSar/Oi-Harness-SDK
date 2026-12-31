@@ -5699,3 +5699,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证结果**　定向验证为`12 passed, 246 deselected, 2 subtests passed`。完整`test_web_chat_goal_svip.py`为`258 passed, 80 subtests passed`，Web子代理与持久化回归为`47 passed`，Goal、持久化、Intent planner与顾问服务回归为`279 passed`。`arch_guard.py` 7/7通过，`py_compile`和`git diff --check`通过。`engineer_batch_verifier`的旧构造、持久字段和恢复路径没有改动，相关跨进程用例继续通过。
 - **真实触发证据**　`_temp/real-web-goal-replan-adoption-svip-5x-20261231-234756/summary.json`中第2、5轮因模型要求`verifier:content-marker`而宿主没有可恢复的Goal验证器被门控拒绝。本改动不修改Prompt、模型、预算或工具执行，是宿主确定性恢复边界，因此没有追加SVIP抽样，也不把离线回归写成真实完成率或性能提升。
 - **适用边界**　注册表仍是显式本地allowlist。新重规划如果生成此前未登记的新Rubric，必须由宿主提供匹配的本地描述符，否则继续失败闭锁，不会自动猜验证器。本次没有修改既有`engineer_batch_verifier`正常路径中的独立Rubric检查，没有验证Provider内部KV缓存迁移，也没有把描述符恢复写成连续多代自动调度已经完成。
+
+### 2027-01-01　批次验证器描述符绑定与恢复闭锁
+
+- **原始问题**　`engineer_batch_verifier`已有描述符恢复能力，但构造时同时传入错配描述符与裸callable，裸callable会被保留并让能力门放行；重启恢复时只要注入裸callable，损坏或错配的持久`verifier_descriptor`也会被提前跳过。这会让批次验收绕过Rubric和Goal合同绑定。
+- **最小复用与位置取舍**　在`ChatSession`增加独立的`_engineer_batch_verifier_binding_for_bundle`，复用现有`VerifierDescriptor`、`VerifierRegistry`、`_rubric_hash()`、`_same_contract_binding()`和`_goal_snapshot_matches_contract()`，保持独立默认注册表。显式描述符按严格注册表键解析；持久描述符只在Goal快照与当前Bundle匹配时适用。`goal_bridge._engineer_batch_verifier_verdict`、`subagents._engineer_verified_evidence`、`_goal_verifier_capability_error`的batch/either门、`recover`的completed receipt预检和`_finalize_verified_engineer_goal`的会话回退统一使用该绑定；子代理证据入口以当前`session.goal_contract_bundle`作为父Goal合同，没有绑定方法的旧会话保留直接callable兼容，没有适用持久元数据时才保留裸callable进程内兼容。
+- **单因素消融与反例**　A旧实现中，错配描述符加裸callable会保留裸callable并让能力门放行，`subagents._engineer_verified_evidence`也会绕过绑定返回额外证据；重启时损坏或错配的持久描述符还能被注入裸callable绕过，三条新增回归先复现失败。B候选把显式描述符视为严格注册表键，恢复时先清除注入callable；注册表抛异常、返回非callable、描述符损坏、Rubric错配和不匹配Goal快照均失败闭锁。反例关闭后三条新增回归及其2个子测试通过，正确注册表的跨进程恢复与最终收尾语义保持通过。
+- **保留理由**　该修复只收紧宿主的验证器解析和调用门，不改变Prompt、模型、预算、工具权限或证据格式。裸callable仅保留在无适用持久元数据的进程内兼容路径，避免旧任务或不同合同的验证器被复用。
+- **验证结果**　新增定向回归为`3 passed, 2 subtests passed`；批次与跨进程定向回归为`8 passed, 253 deselected, 4 subtests passed`；Goal verifier定向回归为`9 passed, 252 deselected, 2 subtests passed`；`test_web_chat_subagent_async.py`为`34 passed`；完整`test_web_chat_goal_svip.py`为`261 passed, 82 subtests passed`。`arch_guard.py`为7/7通过，`py_compile`与`git diff --check`通过。
+- **适用边界**　注册表仍是宿主显式提供的本地allowlist，callable不写入Goal快照。本次是确定性宿主约束修复，没有修改Prompt、模型、预算或工具执行，因此未追加真实SVIP运行，也不宣称真实SVIP完成率或性能提升。该改动不覆盖Provider缓存句柄复用、跨模型交接、多工程师自动调度或Goal verifier的其他路径。

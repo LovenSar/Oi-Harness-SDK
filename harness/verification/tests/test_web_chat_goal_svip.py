@@ -9264,6 +9264,260 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_verifier_descriptor_rejects_raw_callable_override(self):
+        bundle = self._bundle(
+            "batch-verifier-mismatch",
+            self._engineer_profile(),
+            required_evidence=("verifier:batch-check",),
+        )
+        other = self._bundle(
+            "batch-verifier-mismatch-other",
+            self._engineer_profile(),
+            step_id="step-2",
+            path="workspace/other.txt",
+            required_evidence=("verifier:other-check",),
+        )
+        descriptor = VerifierDescriptor(
+            "tests.engineer_batch_mismatch",
+            "1",
+            _rubric_hash(other.engineer_envelope),
+        )
+        raw_calls = []
+        registered_calls = []
+
+        def raw_verifier(projection):
+            raw_calls.append(projection)
+            return {
+                "verified": True,
+                "evidence_refs": ["verifier:batch-check"],
+            }
+
+        def registered_verifier(projection):
+            registered_calls.append(projection)
+            return {
+                "verified": True,
+                "evidence_refs": ["verifier:batch-check"],
+            }
+
+        registry = VerifierRegistry()
+        registry.register(descriptor, registered_verifier)
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp),
+                adapter=_FakeModel(),
+                executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                engineer_batch_verifier=raw_verifier,
+                engineer_batch_verifier_descriptor=descriptor,
+                engineer_batch_verifier_registry=registry,
+            )
+            try:
+                self.assertIs(
+                    session.engineer_batch_verifier, registered_verifier)
+                self.assertIsNot(session.engineer_batch_verifier, raw_verifier)
+                self.assertEqual(
+                    session._engineer_batch_verifier_binding_for_bundle(bundle),
+                    (None, None),
+                )
+                blocked = session._goal_verifier_capability_error(
+                    (bundle,), mode="batch", selected_bundle=bundle)
+                self.assertIsNotNone(blocked)
+                self.assertEqual(
+                    blocked["error_code"], "engineer_batch_verifier_required")
+                adapter = WebGoalTaskAdapter(
+                    session,
+                    goal_id=bundle.engineer_envelope.goal_id,
+                    prompt="continue",
+                    contract_bundle=bundle,
+                )
+                self.assertIsNone(
+                    adapter._engineer_batch_verifier_verdict())
+                self.assertEqual(raw_calls, [])
+                self.assertEqual(registered_calls, [])
+            finally:
+                session.close()
+
+    def test_engineer_verified_evidence_rejects_mismatched_batch_verifier(self):
+        bundle = self._bundle(
+            "batch-evidence-mismatch",
+            self._engineer_profile(),
+            required_evidence=("verifier:batch-check",),
+        )
+        other = self._bundle(
+            "batch-evidence-mismatch-other",
+            self._engineer_profile(),
+            step_id="step-2",
+            path="workspace/other.txt",
+            required_evidence=("verifier:other-check",),
+        )
+        descriptor = VerifierDescriptor(
+            "tests.engineer_batch_evidence",
+            "1",
+            _rubric_hash(other.engineer_envelope),
+        )
+        raw_calls = []
+        registered_calls = []
+
+        def raw_verifier(*args):
+            raw_calls.append(args)
+            return ("verifier:batch-check",)
+
+        def registered_verifier(*args):
+            registered_calls.append(args)
+            return ("verifier:batch-check",)
+
+        registry = VerifierRegistry()
+        registry.register(descriptor, registered_verifier)
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp),
+                adapter=_FakeModel(),
+                executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                engineer_batch_verifier=raw_verifier,
+                engineer_batch_verifier_descriptor=descriptor,
+                engineer_batch_verifier_registry=registry,
+            )
+            try:
+                self.assertEqual(
+                    session.subagent_bridge._engineer_verified_evidence(
+                        bundle.engineer_envelope, "child-1"),
+                    set(),
+                )
+                self.assertEqual(raw_calls, [])
+                self.assertEqual(registered_calls, [])
+            finally:
+                session.close()
+
+    def test_restart_batch_verifier_descriptor_failure_blocks_raw_callable(self):
+        for case in ("corrupt", "mismatch"):
+            with self.subTest(case=case), TemporaryDirectory() as tmp:
+                bundle = self._bundle(
+                    f"batch-restart-{case}",
+                    self._engineer_profile(),
+                    required_evidence=("tool_success",),
+                )
+                other = self._bundle(
+                    f"batch-restart-{case}-other",
+                    self._engineer_profile(),
+                    step_id="step-2",
+                    path="workspace/other.txt",
+                    required_evidence=("other:evidence",),
+                )
+                correct_descriptor = VerifierDescriptor(
+                    "tests.engineer_batch_restart",
+                    "1",
+                    _rubric_hash(bundle.engineer_envelope),
+                )
+                mismatch_descriptor = VerifierDescriptor(
+                    "tests.engineer_batch_restart",
+                    "1",
+                    _rubric_hash(other.engineer_envelope),
+                )
+                persisted_descriptor = (
+                    {"invalid": True}
+                    if case == "corrupt"
+                    else mismatch_descriptor.to_dict()
+                )
+                first = ChatSession(
+                    Path(tmp),
+                    adapter=_FakeModel(),
+                    executor=_FakeExecutor(),
+                )
+                try:
+                    first.goal_contract_bundle = bundle
+                    first.goal_contract_bundle_set = GoalContractBundleSet(
+                        (bundle,))
+                    first._goal = {
+                        "goal_id": bundle.engineer_envelope.goal_id,
+                        "generation": 1,
+                        "contract_bound": True,
+                        "status": "needs_reconciliation",
+                        "phase": "reconciliation",
+                        "next_action": "reconcile",
+                        "can_resume": False,
+                        "reason": "task_status_mismatch",
+                        "objective": bundle.intent_slice.objective,
+                        "acceptance": bundle.intent_slice.acceptance,
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "task_status": "needs_reconciliation",
+                        "task_generation": 1,
+                        "intent_hash": bundle.intent_hash,
+                        "envelope_hash": bundle.envelope_hash,
+                        "handoff_id": bundle.handoff_id,
+                        "verifier_descriptor": persisted_descriptor,
+                    }
+                    with first.lock:
+                        self.assertTrue(first._persist_goal_locked())
+                finally:
+                    first.close()
+
+                raw_calls = []
+                registry = VerifierRegistry()
+                registry.register(correct_descriptor, lambda _projection: {
+                    "verified": True,
+                    "evidence_refs": ["tool_success"],
+                })
+
+                def raw_verifier(projection):
+                    raw_calls.append(projection)
+                    return {
+                        "verified": True,
+                        "evidence_refs": ["tool_success"],
+                    }
+
+                reopened = ChatSession(
+                    Path(tmp),
+                    adapter=_FakeModel(),
+                    executor=_FakeExecutor(),
+                    goal_contract_bundle=bundle,
+                    engineer_batch_verifier=raw_verifier,
+                    engineer_batch_verifier_registry=registry,
+                )
+                try:
+                    self.assertIsNone(reopened.engineer_batch_verifier)
+                    receipt = EngineerReceipt.issue(
+                        batch_id=f"batch-restart-{case}",
+                        child_id="child-1",
+                        envelope=bundle.engineer_envelope,
+                        status="completed",
+                    )
+                    batch = {
+                        "batch_id": f"batch-restart-{case}",
+                        "goal_id": bundle.engineer_envelope.goal_id,
+                        "status": "completed",
+                        "children": [{
+                            "child_id": "child-1",
+                            "task_id": bundle.engineer_envelope.task_id,
+                            "generation": 1,
+                            "envelope_hash": (
+                                bundle.engineer_envelope.envelope_hash),
+                            "status": "completed",
+                            "receipt_hash": receipt.receipt_hash,
+                            "receipt_authority": receipt.authority,
+                        }],
+                    }
+                    with patch.object(
+                            reopened,
+                            "_engineer_batches_projection",
+                            return_value=[batch],
+                    ), patch.object(reopened, "recover_session") as recover, \
+                            patch.object(reopened, "_start_durable_goal") as start:
+                        blocked = reopened.goal_action({
+                            "action": "recover",
+                            "owner": f"batch-binding-{case}",
+                        })
+                    self.assertFalse(blocked["ok"])
+                    self.assertEqual(
+                        blocked["error_code"],
+                        "engineer_batch_verifier_required",
+                    )
+                    self.assertEqual(raw_calls, [])
+                    recover.assert_not_called()
+                    start.assert_not_called()
+                finally:
+                    reopened.close()
+
     def test_goal_recover_rebuilds_registered_verifier_from_descriptor(self):
         """A new session resolves only the persisted descriptor, never a callable."""
         with TemporaryDirectory() as tmp:

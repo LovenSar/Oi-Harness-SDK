@@ -728,6 +728,10 @@ class ChatSession:
             if isinstance(engineer_batch_verifier_descriptor, VerifierDescriptor):
                 descriptor = engineer_batch_verifier_descriptor
             elif isinstance(engineer_batch_verifier_descriptor, Mapping):
+                if set(engineer_batch_verifier_descriptor) != {
+                        "verifier_id", "version", "rubric_hash"}:
+                    raise ValueError(
+                        "engineer_batch_verifier_descriptor has unsupported fields")
                 descriptor = VerifierDescriptor.from_dict(
                     engineer_batch_verifier_descriptor)
             else:
@@ -738,10 +742,16 @@ class ChatSession:
         verifier_registry = (engineer_batch_verifier_registry
                              if engineer_batch_verifier_registry is not None
                              else VerifierRegistry())
-        if not hasattr(verifier_registry, "resolve"):
+        if not callable(getattr(verifier_registry, "resolve", None)):
             raise TypeError("engineer_batch_verifier_registry must expose resolve(descriptor)")
-        if descriptor is not None and engineer_batch_verifier is None:
-            engineer_batch_verifier = verifier_registry.resolve(descriptor)
+        if descriptor is not None:
+            # A descriptor is a strict registry key.  Never let a bare callable
+            # supplied alongside it override registry resolution.
+            try:
+                resolved = verifier_registry.resolve(descriptor)
+            except Exception:
+                resolved = None
+            engineer_batch_verifier = resolved if callable(resolved) else None
         if goal_contract_bundle is not None and not isinstance(
                 goal_contract_bundle, GoalContractBundle):
             raise TypeError("goal_contract_bundle must be a GoalContractBundle or None")
@@ -765,6 +775,7 @@ class ChatSession:
         self.engineer_batch_verifier = engineer_batch_verifier
         self.engineer_batch_verifier_descriptor = descriptor
         self.engineer_batch_verifier_registry = verifier_registry
+        self._engineer_batch_verifier_explicit_descriptor = descriptor
         self.goal_contract_bundle = goal_contract_bundle
         self.goal_contract_bundle_set = (
             GoalContractBundleSet((goal_contract_bundle,))
@@ -1428,23 +1439,29 @@ class ChatSession:
 
     def _restore_engineer_batch_verifier_from_goal(self) -> None:
         """Resolve a persisted verifier descriptor through the local allowlist."""
-        if callable(getattr(self, "engineer_batch_verifier", None)):
+        if isinstance(getattr(
+                self, "_engineer_batch_verifier_explicit_descriptor", None),
+                VerifierDescriptor):
             return
         goal = getattr(self, "_goal", None)
-        raw = goal.get("verifier_descriptor") if isinstance(goal, Mapping) else None
-        if not isinstance(raw, Mapping) or raw.get("invalid"):
+        if not isinstance(goal, Mapping):
             return
-        try:
-            descriptor = VerifierDescriptor.from_dict(raw)
-        except (TypeError, ValueError):
+        stored, descriptor = self._stored_goal_verifier_metadata(
+            goal.get("verifier_descriptor"))
+        if not stored:
             return
+        # Persisted metadata is authoritative during restart.  Clear any
+        # injected bare callable before resolving so failures stay closed.
+        self.engineer_batch_verifier = None
         self.engineer_batch_verifier_descriptor = descriptor
-        try:
-            resolved = self.engineer_batch_verifier_registry.resolve(descriptor)
-        except Exception:
-            resolved = None
-        if callable(resolved):
+        if descriptor is None:
+            return
+        resolved, bound_descriptor = (
+            self._engineer_batch_verifier_binding_for_bundle(
+                getattr(self, "goal_contract_bundle", None)))
+        if callable(resolved) and bound_descriptor is not None:
             self.engineer_batch_verifier = resolved
+            self.engineer_batch_verifier_descriptor = bound_descriptor
 
     @staticmethod
     def _stored_verifier_descriptor(value: Any) -> VerifierDescriptor | None:
@@ -1560,6 +1577,71 @@ class ChatSession:
         if descriptor is None and callable(verifier):
             # Bare callables remain an in-process compatibility path only when
             # the current contract has no persisted descriptor metadata.
+            return verifier, None
+        return None, None
+
+    def _engineer_batch_verifier_binding_for_bundle(
+            self, bundle: GoalContractBundle | None,
+    ) -> tuple[Any | None, VerifierDescriptor | None]:
+        """Resolve only the batch verifier bound to this exact Goal contract."""
+        explicit_descriptor = getattr(
+            self, "_engineer_batch_verifier_explicit_descriptor", None)
+        registry = getattr(self, "engineer_batch_verifier_registry", None)
+        resolve = getattr(registry, "resolve", None)
+        if not isinstance(bundle, GoalContractBundle):
+            verifier = getattr(self, "engineer_batch_verifier", None)
+            descriptor = getattr(
+                self, "engineer_batch_verifier_descriptor", None)
+            if (explicit_descriptor is None and descriptor is None
+                    and callable(verifier)):
+                return verifier, None
+            return None, None
+        try:
+            expected_rubric = _rubric_hash(bundle.engineer_envelope)
+        except Exception:
+            return None, None
+        if isinstance(explicit_descriptor, VerifierDescriptor):
+            if explicit_descriptor.rubric_hash != expected_rubric:
+                return None, None
+            if not callable(resolve):
+                return None, explicit_descriptor
+            try:
+                resolved = resolve(explicit_descriptor)
+            except Exception:
+                resolved = None
+            if callable(resolved):
+                return resolved, explicit_descriptor
+            return None, explicit_descriptor
+
+        current_goal = getattr(self, "goal_contract_bundle", None)
+        goal = getattr(self, "_goal", None)
+        persisted = False
+        descriptor = None
+        if (isinstance(current_goal, GoalContractBundle)
+                and isinstance(goal, Mapping)
+                and self._same_contract_binding(current_goal, bundle)
+                and self._goal_snapshot_matches_contract(goal, current_goal)):
+            persisted, descriptor = self._stored_goal_verifier_metadata(
+                goal.get("verifier_descriptor"))
+        if persisted:
+            if descriptor is None or descriptor.rubric_hash != expected_rubric:
+                return None, None
+            if not callable(resolve):
+                return None, descriptor
+            try:
+                resolved = resolve(descriptor)
+            except Exception:
+                resolved = None
+            if callable(resolved):
+                return resolved, descriptor
+            return None, descriptor
+
+        verifier = getattr(self, "engineer_batch_verifier", None)
+        stored_descriptor = getattr(
+            self, "engineer_batch_verifier_descriptor", None)
+        if stored_descriptor is None and callable(verifier):
+            # Bare callables remain an in-process compatibility path only when
+            # the current contract has no applicable persisted metadata.
             return verifier, None
         return None, None
 
@@ -2510,16 +2592,25 @@ class ChatSession:
         required = self._goal_required_verifier_refs(bundles)
         if not required:
             return None
+        selected = selected_bundle
+        if selected is None and len(bundles) == 1:
+            selected = bundles[0]
         goal_ready = False
         if mode in {"goal", "either"}:
-            selected = selected_bundle
-            if selected is None and len(bundles) == 1:
-                selected = bundles[0]
             resolved, _descriptor = self._goal_verifier_binding_for_bundle(
                 selected)
             goal_ready = callable(resolved)
-        batch_ready = callable(
-            getattr(self, "engineer_batch_verifier", None))
+        batch_ready = False
+        if mode in {"batch", "either"}:
+            batch_bundle = selected
+            if batch_bundle is None:
+                current_goal = getattr(self, "goal_contract_bundle", None)
+                if isinstance(current_goal, GoalContractBundle):
+                    batch_bundle = current_goal
+            batch_verifier, _batch_descriptor = (
+                self._engineer_batch_verifier_binding_for_bundle(
+                    batch_bundle))
+            batch_ready = callable(batch_verifier)
         if ((mode == "goal" and goal_ready)
                 or (mode == "batch" and batch_ready)
                 or (mode == "either" and (goal_ready or batch_ready))):
@@ -4714,22 +4805,23 @@ class ChatSession:
                     return False
             except Exception:
                 return False
-        if (not callable(verifier)
-                and callable(getattr(self, "engineer_batch_verifier", None))
-                and self.goal_contract_bundle is not None):
+        if not callable(verifier) and self.goal_contract_bundle is not None:
             bundle = self.goal_contract_bundle
-            try:
-                projection = {
-                    "goal_id": bundle.engineer_envelope.goal_id,
-                    "batches": self._engineer_batches_projection(),
-                }
-                raw_verdict = self.engineer_batch_verifier(projection)
-                if isinstance(raw_verdict, Mapping):
-                    raw_refs = raw_verdict.get("evidence_refs")
-                    verifier = lambda: (
-                        raw_verdict.get("verified") is True, raw_refs)
-            except Exception:
-                verifier = None
+            batch_verifier, _batch_descriptor = (
+                self._engineer_batch_verifier_binding_for_bundle(bundle))
+            if callable(batch_verifier):
+                try:
+                    projection = {
+                        "goal_id": bundle.engineer_envelope.goal_id,
+                        "batches": self._engineer_batches_projection(),
+                    }
+                    raw_verdict = batch_verifier(projection)
+                    if isinstance(raw_verdict, Mapping):
+                        raw_refs = raw_verdict.get("evidence_refs")
+                        verifier = lambda: (
+                            raw_verdict.get("verified") is True, raw_refs)
+                except Exception:
+                    verifier = None
         if not callable(verifier) or bundle is None or self.store is None:
             return False
         try:
@@ -6566,8 +6658,14 @@ class ChatSession:
             and has_valid_receipts(batch)
             for batch in engineer_batches
         )
-        if (has_completed_receipt
-                and not callable(getattr(self, "engineer_batch_verifier", None))):
+        completed_batch_verifier = None
+        if has_completed_receipt:
+            batch_bundle = getattr(self, "goal_contract_bundle", None)
+            completed_batch_verifier, _batch_descriptor = (
+                self._engineer_batch_verifier_binding_for_bundle(
+                    batch_bundle
+                    if isinstance(batch_bundle, GoalContractBundle) else None))
+        if has_completed_receipt and not callable(completed_batch_verifier):
             return self._block_goal_recovery_for_engineer_batch(
                 owner, engineer_batches,
                 error="completed engineer batch requires a parent Goal verifier",
