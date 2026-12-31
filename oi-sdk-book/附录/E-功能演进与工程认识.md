@@ -5871,3 +5871,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **单因素消融**　A基线只增加连续握手断言即失败：第二次来源仍为`deepseek-v4.1-flash-1214`，而已确认目标为`gpt-6.3-astra`。B候选只在已确认路径把来源切到旧目标后，连续握手通过；相邻首次未确认压缩仍保持原来源和目标，Provider缓存降级与阈值回归保持通过。
 - **验证结果**　定向三项`3 passed`；`test_goal.py`与`test_context_handoff.py`合计`95 passed, 8 subtests passed`。`arch_guard.py` 7/7通过，`py_compile`与`git diff --check`通过。
 - **适用边界**　这是确定性握手身份语义修复，不改变Prompt、模型选择、预算、权限或路由，没有追加真实SVIP抽样。它依据已确认的目标绑定判定来源，不证明真实工程师运行过、不验证Provider缓存句柄，也不支持在同一个已验证Envelope内任意改写目标模型；目标变化仍须生成新契约与相应握手。
+
+### 2027-01-01　SQLite高修订Goal快照复用完整合同校验
+
+- **原始问题**　`DurableGoalRunner._load_state_with_snapshot()`在SQLite快照修订号更高时绕过磁盘入口`GoalController.load_state()`的合同校验，只比较`goal_id`就把快照写回控制器并刷新`goal.json`。同ID但目标、验收标准、Intent/Envelope/Handoff哈希或交接绑定已改变的快照，以及没有accepted Binary Grade的`completed`快照，可能被误当成权威状态。
+- **复用与位置取舍**　把`GoalController.load_state()`原有合同检查提取为私有`_validate_state_contract()`，让磁盘侧车和SQLite高修订快照共用同一条校验路径。校验仍由掌握当前`GoalSpec`、`GoalContractBundle`和Binary Grading合同的控制器负责；持久化层先判断快照是否被采用，只对真正采用的SQLite快照执行合同校验。候选Handoff和Bundle先在局部构造并完成全部检查，成功后才写回`spec`，避免被忽略或拒绝的快照污染当前合同。校验范围保持目标与验收匹配、Intent/Envelope/Handoff哈希匹配、持久化Handoff重绑定、已有Grade与当前Envelope匹配，以及带合同Bundle的`completed`必须拥有accepted Grade。没有新增字段、状态机、账本或重试路径。
+- **单因素消融**　A基线新增回归把一个同`goal_id`、修订号更高但目标被替换的SQLite快照作为恢复权威，旧入口没有抛错且把该状态写入侧车，目标合同与未验证完成两项回归最初为`1 failed, 1 passed`。随后只读复核发现首个候选把校验放在采用判断之前，两条旧快照路径均失败：更早的无Handoff检查点会误拦较新的磁盘Handoff，旧的异Handoff检查点会污染尚未采用的`spec`。最终候选先判断采用，再以无副作用方式校验，四项全部通过：篡改高修订快照在写侧车前拒绝且不构建runtime；被忽略的旧快照既不误拦合法恢复，也不改写当前Handoff绑定。正常高修订恢复、崩溃后修复损坏侧车、同修订分叉修复和合法Handoff重绑定保持通过。
+- **验证结果**　定向回归`4 passed`；`test_goal_durable.py`、`test_goal.py`与`test_context_handoff.py`合计`228 passed, 8 subtests passed`；`test_web_goal_persistence.py`为`13 passed`。`arch_guard.py` 7/7、`py_compile`与`git diff --check`通过。
+- **适用边界**　这是确定性恢复控制面修复，不改变Prompt、模型、预算、工具权限、安全路由或评分规则，因此不追加真实SVIP抽样，也不宣称完成率或性能收益。SQLite的task与Goal快照仍处于同一事务，`goal-state.json`与`goal.json`仍是独立投影，不存在跨文件单原子事务。本项不验证Provider内部KV缓存迁移、跨模型缓存复用、响应级接管确认或真实跨会话回放。

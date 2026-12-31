@@ -1698,8 +1698,6 @@ class DurableGoalRunner:
         except ValueError:
             disk_state = None
         snapshot_state = GoalState.from_dict(snapshot["state"])
-        if snapshot_state.goal_id != self.controller.spec.goal_id:
-            raise ValueError("goal snapshot does not match controller spec")
         snapshot_is_newer = (
             disk_state is None
             or snapshot_state.revision > disk_state.revision
@@ -1715,6 +1713,13 @@ class DurableGoalRunner:
             and disk_state.pending_task_commit is None
         )
         if snapshot_is_newer or snapshot_conflicts_at_revision:
+            if snapshot_state.goal_id != self.controller.spec.goal_id:
+                raise ValueError("goal snapshot does not match controller spec")
+            self.controller._validate_state_contract(
+                snapshot_state,
+                source="goal snapshot",
+                spec_error="goal snapshot does not match controller spec",
+            )
             self.controller._state = snapshot_state
             # SQLite is the transactionally paired authority. Repair both a
             # stale projection and a same-revision divergent projection.

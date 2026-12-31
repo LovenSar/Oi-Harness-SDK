@@ -893,6 +893,56 @@ class GoalController:
     def _lock_path(self) -> Path:
         return self.state_path.with_name(self.state_path.name + ".lock")
 
+    def _validate_state_contract(
+            self, state: GoalState, *, source: str = "corrupt goal state",
+            spec_error: str | None = None) -> None:
+        """Apply the persisted-state contract checks to any recovery authority."""
+        candidate_bundle = self.contract_bundle
+        rebind_handoff = (
+            state.context_handoff is not None
+            and self.contract_bundle is not None
+        )
+        if state.context_handoff is not None and self.contract_bundle is not None:
+            try:
+                candidate_bundle = GoalContractBundle(
+                    self.contract_bundle.intent_slice,
+                    self.contract_bundle.engineer_envelope,
+                    state.context_handoff,
+                )
+            except Exception as exc:
+                raise ValueError(
+                    f"{source}: context handoff does not match contract"
+                ) from exc
+        expected_handoff_id = (
+            state.context_handoff.handoff_id
+            if rebind_handoff and state.context_handoff is not None
+            else self.spec.handoff_id
+        )
+        if (state.goal_id != self.spec.goal_id
+                or state.objective != self.spec.objective
+                or state.acceptance != self.spec.acceptance
+                or (self.spec.intent_hash and state.intent_hash != self.spec.intent_hash)
+                or (self.spec.envelope_hash and state.envelope_hash != self.spec.envelope_hash)
+                or (self.spec.handoff_id and state.handoff_id != expected_handoff_id)):
+            raise ValueError(spec_error or f"{source}: spec does not match snapshot")
+        if state.last_grade is not None:
+            try:
+                self._validate_grade(state.last_grade)
+            except Exception as exc:
+                raise ValueError(
+                    f"{source}: binary grade does not match contract"
+                ) from exc
+        if candidate_bundle is not None and state.status == "completed":
+            intent = candidate_bundle.intent_slice
+            if not self._accepted_grade_verifies_intent(
+                    intent, state.last_grade):
+                raise ValueError(
+                    f"{source}: completed requires an accepted binary grade"
+                )
+        if rebind_handoff and candidate_bundle is not None:
+            self.spec.contract_bundle = candidate_bundle
+            self.spec.handoff_id = expected_handoff_id
+
     def load_state(self) -> GoalState:
         """读取磁盘快照；文件不存在时返回新的 running 快照。"""
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -909,39 +959,7 @@ class GoalController:
                 raise ValueError(
                     f"corrupt goal state at {self.state_path}: {exc}"
                 ) from exc
-            if state.context_handoff is not None and self.contract_bundle is not None:
-                try:
-                    self.spec.contract_bundle = GoalContractBundle(
-                        self.contract_bundle.intent_slice,
-                        self.contract_bundle.engineer_envelope,
-                        state.context_handoff,
-                    )
-                    self.spec.handoff_id = state.context_handoff.handoff_id
-                except Exception as exc:
-                    raise ValueError(
-                        "corrupt goal state: context handoff does not match contract"
-                    ) from exc
-            if (state.goal_id != self.spec.goal_id
-                    or state.objective != self.spec.objective
-                    or state.acceptance != self.spec.acceptance
-                    or (self.spec.intent_hash and state.intent_hash != self.spec.intent_hash)
-                    or (self.spec.envelope_hash and state.envelope_hash != self.spec.envelope_hash)
-                    or (self.spec.handoff_id and state.handoff_id != self.spec.handoff_id)):
-                raise ValueError("corrupt goal state: spec does not match snapshot")
-            if state.last_grade is not None:
-                try:
-                    self._validate_grade(state.last_grade)
-                except Exception as exc:
-                    raise ValueError(
-                        "corrupt goal state: binary grade does not match contract"
-                    ) from exc
-            if self.contract_bundle is not None and state.status == "completed":
-                intent = self.contract_bundle.intent_slice
-                if not self._accepted_grade_verifies_intent(
-                        intent, state.last_grade):
-                    raise ValueError(
-                        "corrupt goal state: completed requires an accepted binary grade"
-                    )
+            self._validate_state_contract(state)
             self._state = state
             return state
 

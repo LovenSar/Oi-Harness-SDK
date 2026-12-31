@@ -2642,6 +2642,193 @@ def test_goal_snapshot_repairs_same_revision_divergent_json_without_rerun(
     assert repaired["status"] == "completed"
 
 
+def test_newer_goal_snapshot_rejects_contract_mismatch_before_projection(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """A higher SQLite revision cannot replace the controller's Goal contract."""
+    controller = _controller(tmp_path, _Adapter([]))
+    controller.load_state()
+    controller._write_state()
+    goal_path = tmp_path / "goal.json"
+    disk_before = goal_path.read_bytes()
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued",
+    )
+    mismatched = controller.load_state().to_dict()
+    mismatched.update({
+        "revision": 2,
+        "status": "waiting_approval",
+        "objective": "另一个未授权目标",
+    })
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "waiting_approval", "", mismatched,
+    )
+
+    resumed_adapter = _Adapter([])
+    resumed = _controller(tmp_path, resumed_adapter)
+    with pytest.raises(ValueError, match="goal snapshot does not match controller spec"):
+        _runner(resumed, runtime_store).run(resume=True)
+
+    assert goal_path.read_bytes() == disk_before
+    assert resumed_adapter.build_count == 0
+
+
+def test_newer_goal_snapshot_rejects_unverified_contract_completion(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """SQLite authority cannot bypass the accepted-grade completion gate."""
+    bundle = _handoff_bundle()
+    first = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        _Adapter([]),
+    )
+    first.load_state()
+    first._write_state()
+    goal_path = tmp_path / "goal.json"
+    disk_before = goal_path.read_bytes()
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued",
+    )
+    unverified = first.load_state().to_dict()
+    unverified.update({
+        "revision": 2,
+        "status": "completed",
+        "phase": "",
+        "next_action": "",
+    })
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "completed", "", unverified,
+    )
+
+    resumed_adapter = _Adapter([])
+    resumed = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        resumed_adapter,
+    )
+    with pytest.raises(
+            ValueError, match="goal snapshot: completed requires an accepted binary grade"):
+        _runner(resumed, runtime_store).run(resume=True)
+
+    assert goal_path.read_bytes() == disk_before
+    assert resumed_adapter.build_count == 0
+
+
+def test_older_snapshot_without_handoff_does_not_block_newer_disk_handoff(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """A valid older SQLite checkpoint is ignored after the sidecar advances."""
+    bundle = _handoff_bundle()
+    old_bundle = GoalContractBundle(
+        bundle.intent_slice, bundle.engineer_envelope,
+    )
+    old_state = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=old_bundle,
+        ),
+        _Adapter([]),
+    )._new_state()
+    old_state.revision = 4
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued",
+    )
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "", old_state.to_dict(),
+    )
+
+    current = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        _Adapter([]),
+    )
+    disk_state = current._new_state()
+    disk_state.revision = 4
+    current._state = disk_state
+    current._write_state()
+
+    resumed_adapter = _Adapter([])
+    resumed = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        resumed_adapter,
+    )
+    _runner(resumed, runtime_store)._load_state_with_snapshot()
+
+    assert resumed._state is not None
+    assert resumed._state.revision == 5
+    assert resumed._state.handoff_id == "handoff-durable"
+    assert resumed.spec.handoff_id == "handoff-durable"
+
+
+def test_ignored_older_snapshot_does_not_rebind_current_handoff(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """An ignored SQLite checkpoint cannot mutate the active contract bundle."""
+    bundle = _handoff_bundle()
+    old_handoff = replace(
+        bundle.context_handoff, handoff_id="handoff-sqlite-old",
+    )
+    old_bundle = GoalContractBundle(
+        bundle.intent_slice, bundle.engineer_envelope, old_handoff,
+    )
+    old_state = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=old_bundle,
+        ),
+        _Adapter([]),
+    )._new_state()
+    old_state.revision = 4
+    runtime_store.create_task(
+        "session-1", "task-1", "request-1", {}, status="queued",
+    )
+    assert runtime_store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "", old_state.to_dict(),
+    )
+
+    current = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        _Adapter([]),
+    )
+    disk_state = current._new_state()
+    disk_state.revision = 4
+    current._state = disk_state
+    current._write_state()
+
+    resumed_adapter = _Adapter([])
+    resumed = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=5, contract_bundle=bundle,
+        ),
+        resumed_adapter,
+    )
+    _runner(resumed, runtime_store)._load_state_with_snapshot()
+
+    assert resumed._state is not None
+    assert resumed._state.handoff_id == "handoff-durable"
+    assert resumed.spec.handoff_id == "handoff-durable"
+    assert resumed.contract_bundle is not None
+    assert resumed.contract_bundle.handoff_id == "handoff-durable"
+
+
 def test_goal_snapshot_rejects_lower_revision_without_advancing_task(
         runtime_store: SQLiteRuntimeStore):
     """A stale same-generation snapshot cannot overwrite a newer commit."""
