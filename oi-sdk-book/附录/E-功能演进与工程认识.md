@@ -5226,3 +5226,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　`_temp/real-svip-deepseek-engineer-profile-5x-20261231.json`及每次运行目录中的摘要。5/5状态为`completed`，5/5每次使用1次工具，Token为2143、2178、2149、2190、2152，耗时7.192、8.127、5.639、7.137、6.434秒。Profile的`prompt_id`、版本、模型和模板SHA在5次中一致，Provider容量失败、内容过滤和传输错误均为0。
 - **结论**　真实SVIP阶段工程师已经可以在OI控制链中接收已绑定的Prompt profile和IntentSlice，并完成单文件只读闭环。该结果只证明当前DeepSeek工程师兼容性和Profile注入、权限投影、工具调用链，不把DeepSeek结果外推为Astra/Fable能力，也不证明多工程师并行或长程接管成功率。
 - **消融边界**　本次只修正夹具主入口保护，没有修改生产代码。此前失败样本与修正后样本的差异来自夹具启动条件，不能作为模型性能A/B。下一步仍需在真实可用的Astra/Fable端点上分别验证其Profile，当前SVIP环境只有DeepSeek证据。
+
+### 2026-12-31　真实SVIP双工程师并行与路径隔离五次复测
+
+- **原始问题**　单个DeepSeek阶段工程师已经可以完成受限只读闭环，但还需要证明顾问拆出的两个IntentSlice可以同时交给两个工程师，且每个工程师只使用自己的路径白名单。
+- **实验条件**　固定同一DeepSeek SVIP模型、同一个工程师Prompt profile、两个共享Goal下的独立IntentSlice、两个授权文件和同一个`read_file`工具。OI通过`WebSubagentBridge.start_engineers`一次启动两个子进程，父级预算为50000 Token，单工程师最多2次请求和12000 Token。
+- **真实证据**　`_temp/real-svip-deepseek-parallel-engineers-5x-20261231.json`及5个运行目录。5/5父Goal批次完成，10/10子工程师完成，10/10各使用1次工具。控制面观察到的路径为：每次一个子工程师读取`workspace/a.txt`，另一个读取`workspace/b.txt`，没有其他路径。每次均发布2个`subagent_started`事件，子任务Profile一致，错误和Provider容量失败均为0。批次耗时7.061、7.068、7.704、7.048、7.458秒。
+- **结论**　当前OI控制链已经用真实SVIP证明两个阶段工程师可以并行启动、分别持有自己的IntentSlice和路径白名单，并在固定只读任务中5/5完成。该证据支持并行调度和权限投影，不证明四个以上子任务、大规模写冲突、复杂依赖图或Astra/Fable模型差异。
+- **消融边界**　本轮没有修改生产代码，只复用已有`GoalContractBundleSet`、`WebSubagentBridge`、`EngineerTaskEnvelope`和路径Broker。比较变量是单工程师与双工程师调度，任务、模型、Profile和工具保持一致。Provider缓存复用、上下文80%接管和跨进程Goal恢复仍需单独验证。
