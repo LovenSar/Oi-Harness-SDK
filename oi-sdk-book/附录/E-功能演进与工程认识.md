@@ -5518,3 +5518,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **事务崩溃复核**　在独立`spawn`进程中让SQLite执行完`UPDATE tasks`后立即硬退出，未执行Goal snapshot插入。新进程重新打开同一账本后，任务仍为原先的`queued`且没有快照，随后revision 2正常提交成功。说明`BEGIN IMMEDIATE`事务在进程异常退出时回滚了半提交状态。
 - **多进程崩溃交错复核**　新增`test_goal_snapshot_crash_interleaves_with_stale_writers_and_recovery`。高revision事务在`UPDATE tasks`后硬退出，账本回到revision 4；随后3个独立进程提交revision 1至3均被拒绝，恢复进程提交revision 6成功，最终任务和快照都保持revision 6。
 - **适用边界**　本修复覆盖同一SQLite账本中的条件写入顺序，不宣称跨文件事务或Provider缓存迁移安全。跨进程仍依赖SQLite的`BEGIN IMMEDIATE`串行化；高并发压力、一次事务内硬退出和本次崩溃交错组合已验证，更复杂的多数据库交错仍未覆盖。
+
+### 2026-12-31　真实Provider缓存句柄能力审计
+
+- **原始问题**　`ContextHandoff`契约支持显式`provider_cache`模式，但不能据此推断当前SVIP适配器已经提供跨请求KV Cache句柄。
+- **审计证据**　`OpenAIChatAdapter`没有声明`supports_provider_cache_handoff`，也没有从响应中解析opaque cache handle。`WebGoalTaskAdapter`因此把带句柄的handoff安全标记为`unavailable`并回落`replay_prefix`；已有测试验证句柄不会进入Goal JSON、事件或其他投影。
+- **设计决策**　不伪造句柄，不把Provider上报的`cache_read_tokens`当作OI获得缓存复用能力。只有适配器明确声明能力并实际取得句柄时才允许复用，否则保持可观测的回放降级。
+- **适用边界**　当前结论是SVIP真实缓存句柄未接入，不代表Provider永远不支持该能力。若未来Provider公开稳定句柄协议，应另做响应字段白名单、同模型绑定、过期和失效回放验证。
