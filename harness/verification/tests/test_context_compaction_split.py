@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import json
+
 from oi_core.context import (
     MICRO_COMPACT_CLEARED,
     SUMMARY_PREFIX,
@@ -143,6 +145,100 @@ def test_successful_tool_names_are_unique_ordered_and_budgeted():
             "secret-beta", "secret-output-2", "C:\\secret\\beta"):
         assert secret not in summary
     assert len(summary) <= SUMMARY_CHARS
+
+
+def test_successful_tool_paths_project_only_authorized_call_arguments():
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": json.dumps({"path": "workspace/a.txt"}),
+            }},
+            {"id": "c2", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": json.dumps({"path": r"C:\secret\abs.txt"}),
+            }},
+            {"id": "c3", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": {"path": "workspace/failed.txt"},
+            }},
+            {"id": "c4", "type": "function", "function": {
+                "name": "read_file",
+                "arguments": json.dumps({"path": "/tmp/abs.txt"}),
+            }},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file",
+         "status": "completed", "content": "file body"},
+        {"role": "tool", "tool_call_id": "c2", "name": "read_file",
+         "status": "completed", "content": "output C:\\secret\\abs.txt",
+         "path": r"C:\secret\abs.txt"},
+        {"role": "tool", "tool_call_id": "c3", "name": "read_file",
+         "status": "failed", "content": "failure output"},
+        {"role": "tool", "tool_call_id": "c4", "name": "read_file",
+         "status": "completed", "content": "absolute file body"},
+        {"role": "tool", "tool_call_id": "missing", "name": "read_file",
+         "status": "completed", "content": "unauthorized output",
+         "path": "workspace/not-authorized.txt"},
+        {"role": "user", "content": "recent request"},
+    ]
+
+    _, summary = compact_messages(
+        messages, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    assert summary.count("- 已完成授权文件路径：workspace/a.txt") == 1
+    assert "- 已完成工具：read_file" in summary
+    assert r"C:\secret\abs.txt" not in summary
+    assert "/tmp/abs.txt" not in summary
+    assert "- 已完成授权文件路径：workspace/failed.txt" not in summary
+    assert "- 已完成授权文件路径：workspace/not-authorized.txt" not in summary
+    assert "output C:" not in summary
+    assert len(summary) <= SUMMARY_CHARS
+
+
+def test_repeated_compaction_deduplicates_tool_path_evidence_with_budget():
+    initial = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "tool_calls": [{
+            "id": "c1", "type": "function",
+            "function": {"name": "read_file",
+                         "arguments": {"path": "workspace/a.txt"}},
+        }]},
+        {"role": "tool", "tool_call_id": "c1", "name": "read_file",
+         "status": "completed", "content": "first body"},
+        {"role": "user", "content": "recent request"},
+    ]
+    compacted, _ = compact_messages(
+        initial, max_messages=2, keep_recent=1, summary_chars=SUMMARY_CHARS)
+
+    repeated = compacted + [
+        {"role": "assistant", "tool_calls": [{
+            "id": "c2", "type": "function",
+            "function": {"name": "read_file",
+                         "arguments": {"path": "workspace/a.txt"}},
+        }]},
+        {"role": "tool", "tool_call_id": "c2", "name": "read_file",
+         "status": "completed", "content": "second body"},
+        {"role": "assistant", "tool_calls": [{
+            "id": "c3", "type": "function",
+            "function": {"name": "read_file",
+                         "arguments": {"path": "workspace/b.txt"}},
+        }]},
+        {"role": "tool", "tool_call_id": "c3", "name": "read_file",
+         "status": "completed", "content": "third body"},
+        {"role": "user", "content": "new recent request"},
+    ]
+    _, summary = compact_messages(
+        repeated, max_messages=2, keep_recent=1, summary_chars=128)
+
+    paths = [line for line in summary.splitlines()
+             if line.startswith("- 已完成授权文件路径：")]
+    assert paths == [
+        "- 已完成授权文件路径：workspace/a.txt",
+        "- 已完成授权文件路径：workspace/b.txt",
+    ]
+    assert summary.count("- 已完成工具：read_file") == 1
+    assert len(summary) <= 128
 
 
 def test_failed_tool_results_never_add_success_reminder():

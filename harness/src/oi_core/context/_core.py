@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 from ..contracts import NullRetainedValuePolicy, RetainedValuePolicy
@@ -29,6 +30,7 @@ _TOOL_SUCCESS_STATUSES = frozenset({"completed", "success", "ok"})
 _TOOL_SUCCESS_REMINDER = (
     "工具结果已成功记录，除非验收明确要求重试，不要重复同一工具调用")
 _TOOL_NAME_EVIDENCE_PREFIX = "- 已完成工具："
+_TOOL_PATH_EVIDENCE_PREFIX = "- 已完成授权文件路径："
 # The summary is the only long-lived copy of folded history, so size it from
 # the request window instead of a fixed character cap.  The estimator counts
 # UTF-8 bytes, so characters are a close proxy for the mostly-ASCII history.
@@ -308,6 +310,97 @@ def _successful_tool_names(messages: Sequence[Mapping]) -> list[str]:
     return names
 
 
+def _tool_call_id(call: Mapping) -> str | None:
+    for key in ("id", "call_id", "tool_call_id"):
+        value = call.get(key)
+        if type(value) is str and value.strip():
+            return value
+    return None
+
+
+def _tool_call_arguments(call: Mapping) -> Mapping | None:
+    arguments = call.get("arguments")
+    function = call.get("function")
+    if arguments is None and isinstance(function, Mapping):
+        arguments = function.get("arguments")
+    if isinstance(arguments, Mapping):
+        return arguments
+    if type(arguments) is not str:
+        return None
+    try:
+        parsed = json.loads(arguments)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, Mapping) else None
+
+
+def _tool_call_arguments_by_id(messages: Sequence[Mapping]) -> dict[str, Mapping]:
+    calls: dict[str, Mapping] = {}
+    for message in messages:
+        if not isinstance(message, Mapping):
+            continue
+        candidates: list[Mapping] = []
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, (list, tuple)):
+            candidates.extend(
+                call for call in tool_calls if isinstance(call, Mapping))
+        if message.get("type") == "function_call":
+            candidates.append(message)
+        function_call = message.get("function_call")
+        if isinstance(function_call, Mapping):
+            candidates.append(function_call)
+        for call in candidates:
+            call_id = _tool_call_id(call)
+            arguments = _tool_call_arguments(call)
+            if call_id is not None and arguments is not None:
+                calls[call_id] = arguments
+    return calls
+
+
+def _tool_result_call_id(message: Mapping) -> str | None:
+    for key in ("tool_call_id", "call_id"):
+        value = message.get(key)
+        if type(value) is str and value.strip():
+            return value
+    return None
+
+
+def _projectable_relative_path(value: Any) -> str | None:
+    if type(value) is not str or not value.strip() or any(
+            char in value for char in "\r\n"):
+        return None
+    try:
+        posix = PurePosixPath(value)
+        windows = PureWindowsPath(value)
+    except (TypeError, ValueError):
+        return None
+    if (value.startswith(("/", "\\"))
+            or posix.is_absolute() or windows.is_absolute()
+            or bool(windows.drive)):
+        return None
+    return value
+
+
+def _successful_tool_paths(messages: Sequence[Mapping]) -> list[str]:
+    calls = _tool_call_arguments_by_id(messages)
+    paths: list[str] = []
+    seen: set[str] = set()
+    for message in messages:
+        if (not isinstance(message, Mapping)
+                or not _is_successful_tool_result(message)):
+            continue
+        call_id = _tool_result_call_id(message)
+        arguments = calls.get(call_id) if call_id is not None else None
+        if arguments is None:
+            continue
+        path = _projectable_relative_path(arguments.get("path"))
+        if path is None or path in seen:
+            continue
+        seen.add(path)
+        paths.append(path)
+    return paths
+
+
 def _summary_tool_names(summary: str) -> list[str]:
     names: list[str] = []
     seen: set[str] = set()
@@ -323,8 +416,28 @@ def _summary_tool_names(summary: str) -> list[str]:
     return names
 
 
+def _summary_tool_paths(summary: str) -> list[str]:
+    paths: list[str] = []
+    seen: set[str] = set()
+    for line in summary.splitlines():
+        line = line.strip()
+        if not line.startswith(_TOOL_PATH_EVIDENCE_PREFIX):
+            continue
+        path = _projectable_relative_path(
+            line[len(_TOOL_PATH_EVIDENCE_PREFIX):].strip())
+        if path is None or path in seen:
+            continue
+        seen.add(path)
+        paths.append(path)
+    return paths
+
+
 def _tool_name_lines(names: Sequence[str]) -> list[str]:
     return [_TOOL_NAME_EVIDENCE_PREFIX + name for name in names]
+
+
+def _tool_path_lines(paths: Sequence[str]) -> list[str]:
+    return [_TOOL_PATH_EVIDENCE_PREFIX + path for path in paths]
 
 
 def _fit_tool_name_lines(
@@ -335,6 +448,16 @@ def _fit_tool_name_lines(
             reminder, retained_line, fitted) > summary_chars:
         fitted.pop()
     return fitted
+
+
+def _fit_tool_evidence_lines(
+    name_lines: list[str], path_lines: list[str], summary_chars: int,
+    reminder: str, retained_line: str,
+) -> tuple[list[str], list[str]]:
+    fitted = _fit_tool_name_lines(
+        [*name_lines, *path_lines], summary_chars, reminder, retained_line)
+    name_count = min(len(name_lines), len(fitted))
+    return fitted[:name_count], fitted[name_count:]
 
 
 def _select_weighted(lines: list[str], budget: int,
@@ -763,7 +886,8 @@ def _old_summary_body(old_summary: str, reminder: str) -> str:
     return "\n".join(
         line for line in body.splitlines()
         if line.strip() not in reminder_lines
-        and not line.strip().startswith(_TOOL_NAME_EVIDENCE_PREFIX))
+        and not line.strip().startswith(_TOOL_NAME_EVIDENCE_PREFIX)
+        and not line.strip().startswith(_TOOL_PATH_EVIDENCE_PREFIX))
 
 
 def _retained_line(
@@ -871,45 +995,55 @@ def _build_compacted_summary(
     for name in _successful_tool_names(dropped):
         if name not in tool_names:
             tool_names.append(name)
+    tool_paths = _summary_tool_paths(old_summary)
+    for path in _successful_tool_paths(dropped):
+        if path not in tool_paths:
+            tool_paths.append(path)
     tool_name_lines = _tool_name_lines(tool_names)
+    tool_path_lines = _tool_path_lines(tool_paths)
     all_reminders = "\n".join(
         part for part in (policy_reminder, tool_reminder) if part)
     old_body = _old_summary_body(old_summary, all_reminders)
     tool_reserve = len(tool_reminder) + 1 if tool_reminder else 0
     tool_name_reserve = sum(len(line) + 1 for line in tool_name_lines)
+    tool_path_reserve = sum(len(line) + 1 for line in tool_path_lines)
     retained_budget = max(
         0, summary_chars - len(SUMMARY_PREFIX) - 1
-        - tool_reserve - tool_name_reserve)
+        - tool_reserve - tool_name_reserve - tool_path_reserve)
     retained_line = _retained_line(policy, old_summary, dropped, retained_budget)
 
     # 尾部是不可裁剪的硬部分：保留值行优先占位；reminder 只是提示文本，预算
     # 放不下时整行丢弃，绝不在行内切断。正文（旧摘要正文 + 新折叠行）只吃
     # 扣除尾部后的剩余预算，避免把关键值或提醒行挤出摘要。
     reminder = all_reminders
-    tool_name_lines = _fit_tool_name_lines(
-        tool_name_lines, summary_chars, reminder, retained_line)
+    tool_name_lines, tool_path_lines = _fit_tool_evidence_lines(
+        tool_name_lines, tool_path_lines, summary_chars, reminder, retained_line)
     reminder_kept = bool(reminder) and (
-        _summary_fixed_chars(reminder, retained_line, tool_name_lines)
+        _summary_fixed_chars(
+            reminder, retained_line, [*tool_name_lines, *tool_path_lines])
         <= summary_chars)
     if tool_reminder and not reminder_kept:
         reminder = tool_reminder
-        tool_name_lines = _fit_tool_name_lines(
-            tool_name_lines, summary_chars, reminder, retained_line)
+        tool_name_lines, tool_path_lines = _fit_tool_evidence_lines(
+            tool_name_lines, tool_path_lines, summary_chars, reminder, retained_line)
         reminder_kept = (
-            _summary_fixed_chars(reminder, retained_line, tool_name_lines)
+            _summary_fixed_chars(
+                reminder, retained_line, [*tool_name_lines, *tool_path_lines])
             <= summary_chars)
     if not reminder_kept:
         reminder = ""
-        tool_name_lines = _fit_tool_name_lines(
-            tool_name_lines, summary_chars, reminder, retained_line)
+        tool_name_lines, tool_path_lines = _fit_tool_evidence_lines(
+            tool_name_lines, tool_path_lines, summary_chars, reminder, retained_line)
     tail_parts: list[str] = []
     if retained_line:
         tail_parts.append(retained_line)
     tail_parts.extend(tool_name_lines)
+    tail_parts.extend(tool_path_lines)
     if reminder_kept:
         tail_parts.append(reminder)
     fixed = _summary_fixed_chars(
-        reminder if reminder_kept else "", retained_line, tool_name_lines)
+        reminder if reminder_kept else "", retained_line,
+        [*tool_name_lines, *tool_path_lines])
     budget = max(0, summary_chars - fixed)
 
     lines: list[str] = []
