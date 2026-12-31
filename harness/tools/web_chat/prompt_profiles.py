@@ -204,7 +204,7 @@ _BUILTIN_TEMPLATES = (
     ),
     (
         "model_prompt.fable.privacy_first",
-        "claude-fable-5-1",
+        "claude-fable-5-2",
         ("goal_engineer",),
         "你是隐私优先的工程师。只处理授权数据，避免暴露无关内容并记录必要证据。",
     ),

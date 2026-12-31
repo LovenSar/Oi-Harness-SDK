@@ -1087,7 +1087,7 @@ class GoalWebContractTests(unittest.TestCase):
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.fable.privacy_first").model_id,
-            "claude-fable-5-1",
+            "claude-fable-5-2",
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.fable.privacy_first").task_types,
@@ -1469,7 +1469,7 @@ class GoalWebContractTests(unittest.TestCase):
             source_provider="offline",
             source_model_id="deepseek-v4.1-flash-1214",
             target_provider="offline",
-            target_model_id="claude-fable-5-1",
+            target_model_id="claude-fable-5-2",
             source_generation=1,
             sparse_intent_hash=base.intent_hash,
             context_digest_sha256="d" * 64,

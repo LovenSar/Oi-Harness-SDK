@@ -5399,3 +5399,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　修复前最小跨进程回归为0，失败点是`_goal_adapter is None`导致收尾无法完成。离线复制同一Journal后注入等价适配器可完成父Goal。修复后定向跨进程回归通过，既有父验证器fallback回归也通过，`test_web_chat_goal_svip.py`全文件回归、`arch_guard.py`和`git diff --check`用于最终验收。
 - **真实SVIP复测**　使用同一四文件、同一DeepSeek顾问/Astra工程师、同一Prompt profile、工具集合和Binary Rubric，父进程强杀后新进程恢复，连续5次完整记录。每次均按四个子收据和父Goal状态复算，Provider容量、429、内容过滤和传输错误单独记录，不把它们计入OI能力结论。最终汇总文件为`_temp/real-svip-parallel-force-kill-recovery-fixed-5x-20261231-summary.json`，原始Journal与stdout保留在对应运行目录。
 - **适用边界**　本修复只覆盖父Goal收尾时适配器缺失的跨进程恢复窗口，不证明供应商KV缓存跨模型迁移、多进程同时写入的全局事务原子性或所有模型都能完成工程师子任务。任何`INCOMPLETE_REASONING`、`MODEL_REFUSAL`或业务Rubric失败仍按各自类别保留，不能归入Provider失败。
+
+### 2026-12-31　Fable Prompt profile 模型标识对齐
+
+- **原始问题**　内置`model_prompt.fable.privacy_first`仍记录`claude-fable-5-1`，而当前Goal默认模型组合和上下文接管契约使用`claude-fable-5-2`，会让模型匹配校验在真实接管前拒绝。
+- **最小改动**　仅将内置profile和两处直接契约测试值统一为`claude-fable-5-2`，不改异步子代理中的独立`gpt-6.3-fable`测试，也不改变Prompt模板内容。
+- **消融证据**　修改前 profile identity 与 ContextHandoff 目标模型值存在漂移。修改后定向Prompt profile测试6项通过，`arch_guard.py` 7/7通过，`git diff --check`通过。
+- **适用边界**　本次只证明内置身份和接管匹配一致，不代表Fable真实SVIP调用或跨模型缓存迁移已经验证。
