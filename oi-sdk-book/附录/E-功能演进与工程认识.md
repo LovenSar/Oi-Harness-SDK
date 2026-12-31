@@ -5548,3 +5548,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实结果**　使用相同DeepSeek模型、Prompt profile、IntentSlice、授权文件、工具和预算连续重跑5次。5/5状态为`completed`，5/5用量`tool_uses=1`，5/5父级收到2条工具生命周期事件，均为`tool_started`加`tool_completed`，工具名均为`read_file`，`has_error=false`。Token为2207、2165、2177、2130、2148，耗时为15.656、19.784、10.326、9.373、8.016秒。
 - **证据边界**　本轮证明了工程师工具生命周期的安全元数据能够从子进程投影到父级EventHub，并与模型用量中的一次工具调用一致。它没有把文件正文、参数或凭据暴露给父级，也不证明Provider内部缓存迁移、复杂多工具任务或长程恢复成功率。Provider容量失败若出现仍应单独归类。
 - **原始证据**　`_temp/real-svip-deepseek-engineer-profile-5x-20261231.json`，每次摘要目录中的`summary.json`包含工具事件明细。
+
+### 2026-12-31　工程师工具生命周期安全投影进入生产路径
+
+- **原始问题**　真实工程师运行已经产生工具调用，但父级Web Hub此前只收到通用`subagent_event`，无法直接按事件级证据观察工具开始和完成。
+- **最小方案**　在`WebSubagentBridge._relay_child_event`中复用已有工程师事件隔离分支，只增加`subagent_tool_event`安全投影。投影保留事件类型、子事件序号、调用ID、工具名、状态、错误标记和有限计数，不透传参数、输出、错误正文、artifact URI或路径。普通子代理路径保持不变。
+- **消融证据**　新增安全生命周期回归，注入包含敏感参数、输出、错误和路径的子事件后，父级只看到`tool_started`和`tool_completed`元数据，敏感字段均不出现。工程师Prompt profile与子代理定向测试10项和异步子代理测试34项通过，`arch_guard.py`通过。
+- **真实复测**　同一SVIP工程师夹具修正统计集合后连续5次运行，5/5完成，5/5父级收到`tool_started`加`tool_completed`，工具名为`read_file`，错误标记为false。该证据支持事件级工具观测链已经接通。
+- **适用边界**　安全投影不提供工具参数或结果正文，也不替代确定性文件验收。复杂多工具任务、工具失败恢复、跨进程长程任务和Provider缓存迁移仍需独立验证。
