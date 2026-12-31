@@ -5461,3 +5461,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线消融证据**　新增显式SVIP适配器无source tag的接管夹具，并保留provider切换拒绝夹具。定向2项通过，全文件Goal测试和架构检查作为提交前回归。
 - **真实SVIP五次复测**　同一六文件、同一Fable 5.2目标模型、同一1600窗口和1280压缩预算，修复后五次均启动第二代`claude-fable-5-2`，均在`INCOMPLETE_REASONING`安全暂停。没有再出现provider mismatch、Provider容量、429、内容过滤或传输错误。原始证据为`_temp/recoverprobe_run11.log`、`run12.log`、`run13.log`、`run14.log`和`run16.log`，以及对应`real-durable-handoff-fable52-multi6-recoverprobe-11`、`-12`、`-13`、`-14`、`-16`目录。
 - **结论与边界**　修复证明第二代模型接管链路已真实打通，但同一压力夹具仍未完成六文件业务Rubric。当前主要瓶颈从身份校验错误收敛为模型连续输出未完成，不能把安全暂停改写成成功，也不能把它归因于Provider容量。后续应做分段续作或顾问重规划消融。
+
+### 2026-12-31　恢复动作消息注入消融与撤回
+
+- **实验问题**　第二代Fable请求只包含稀疏工程师上下文，尝试把“继续当前闭环”动作追加到runtime消息，以改善截断后的执行指向。
+- **消融条件**　只改变工程师runtime消息是否追加该用户动作，保持三文件授权夹具、Fable 5.2、Prompt profile、工具集合和上下文窗口不变。
+- **结果**　真实三文件探针出现长时间重复执行，超过观察窗口后被取消，未得到可复算的业务完成证据。该结果不能证明动作注入有收益，反而显示工具循环风险上升。
+- **决策**　撤回生产改动，不把`start_messages`直接复制进工程师runtime历史。当前保留原有稀疏投影和安全暂停语义，后续改为顾问生成更小的IntentSlice并用明确Rubric驱动分段，而不是追加泛化提示。
+- **证据边界**　原始输出为`_temp/fable52_three_action6.log`及对应Journal。该失败属于实验夹具行为，不归因于Provider容量，也不作为OI能力分数。
