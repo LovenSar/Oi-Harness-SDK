@@ -5081,6 +5081,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　真实Fable写入的副作用成功率为4/5，但Goal级Receipt完成率为0/5。OI保留了“文件已写入但任务未完成”的对账边界，没有把副作用直接升级为成功。后续应优先补充写工具的确定性Verifier和预算收敛策略。
 - **适用边界**　该批次只覆盖单文件写入和Fable工程师，不覆盖多文件事务、回滚、冲突写入、跨进程恢复或Provider缓存复用。
 
+### 2026-12-31　Fable写工具预算单因素A/B与安全闭锁复核
+
+- **原始问题**　Fable写工具在2048工程师预算下出现“文件已写入、Receipt为`budget_exceeded`”。需要区分单任务输出上限和父级总预算是否导致闭锁，同时确认安全语义不会把副作用误判为完成。
+- **实验条件**　复用同一授权写入Envelope、Fable profile、`write_file`工具、精确内容和路径。A仅将工程师`max_model_tokens`从2048提高到4096，B在4096基础上仅将父级`RequestAttemptBudget`从10000提高到20000，均连续5次真实SVIP运行。
+- **原始证据**　A：`_temp/real-svip-fable-engineer-write-ab4096-20261231-082659-summary.json`；B：`_temp/real-svip-fable-engineer-write-ab-parent20k-20261231-082839-summary.json`。
+- **结果**　A、B均为5/5`budget_exceeded`，但每次文件内容都精确匹配，工具副作用已发生。A和B都没有出现`completed` Receipt。定向代码审查确认`subagents.py`只对`completed`Receipt生成BinaryGrade，`budget_exceeded`会进入失败/闭锁路径；没有确定性Verifier时不会把文件存在或模型自述升级为成功。
+- **结论**　单独提高工程师上限或父级总预算均未改变写工具的安全闭锁。当前行为是有意的安全边界，不应为追求完成率放宽。要让写任务完成，必须提供可复算的确定性Verifier并在证据齐全时走既有验收路径。
+- **适用边界**　该A/B只覆盖Fable单文件写入，不覆盖Verifier已注册时的真实闭环、多文件事务、回滚、冲突写入或跨进程恢复。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
