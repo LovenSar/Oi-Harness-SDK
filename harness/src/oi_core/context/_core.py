@@ -25,6 +25,9 @@ from ..tools import micro_compactable_tool_names
 from ..transport.json_codec import dumps_bytes
 
 SUMMARY_PREFIX = "[COMPACTED CONTEXT]"
+_TOOL_SUCCESS_STATUSES = frozenset({"completed", "success"})
+_TOOL_SUCCESS_REMINDER = (
+    "工具结果已成功记录，除非验收明确要求重试，不要重复同一工具调用")
 # The summary is the only long-lived copy of folded history, so size it from
 # the request window instead of a fixed character cap.  The estimator counts
 # UTF-8 bytes, so characters are a close proxy for the mostly-ASCII history.
@@ -270,6 +273,21 @@ def _one_line(message: dict, limit: int = 300) -> str:
     if role == "assistant":
         content = content.splitlines()[0] if content.splitlines() else content
     return f"- {role}: {content[:limit]}"
+
+
+def _is_successful_tool_result(message: Mapping) -> bool:
+    if message.get("role") != "tool":
+        return False
+    if message.get("is_error") is True or "error" in message:
+        return False
+    return ("status" not in message
+            or message.get("status") in _TOOL_SUCCESS_STATUSES)
+
+
+def _has_successful_tool_result(messages: Sequence[Mapping]) -> bool:
+    return any(
+        isinstance(message, Mapping) and _is_successful_tool_result(message)
+        for message in messages)
 
 
 def _select_weighted(lines: list[str], budget: int,
@@ -692,8 +710,11 @@ def _old_summary_body(old_summary: str, reminder: str) -> str:
     if not old_summary:
         return ""
     body = old_summary[len(SUMMARY_PREFIX):].lstrip()
+    reminder_lines = {line.strip() for line in reminder.splitlines()}
+    if not reminder:
+        reminder_lines.add("")
     return "\n".join(line for line in body.splitlines()
-                     if line.strip() != reminder)
+                      if line.strip() not in reminder_lines)
 
 
 def _retained_line(
@@ -754,8 +775,12 @@ def _dropped_lines(
     weights: Mapping[str, int] | None,
     extract_values: Callable[[str], Sequence[str]] | None,
 ) -> list[str]:
-    new_lines = [line for line in (_one_line(message) for message in dropped)
-                 if line]
+    new_lines = [
+        line for message in dropped
+        if not _is_successful_tool_result(message)
+        for line in (_one_line(message),)
+        if line
+    ]
 
     def marker_for(count: int) -> str:
         return f"- [... {count} earlier message line(s) elided by weight]"
@@ -782,16 +807,33 @@ def _build_compacted_summary(
     # A previous summary is copied verbatim and can otherwise consume the whole
     # budget, pushing newly folded lines out of the summary.  Cap it and keep
     # the most recent folded lines, which describe the current working state.
-    reminder = policy.reminder()
-    old_body = _old_summary_body(old_summary, reminder)
-    retained_budget = max(0, summary_chars - len(SUMMARY_PREFIX) - 1)
+    policy_reminder = policy.reminder()
+    old_tool_reminder = any(
+        line.strip() == _TOOL_SUCCESS_REMINDER
+        for line in old_summary.splitlines())
+    tool_reminder = (
+        _TOOL_SUCCESS_REMINDER
+        if _has_successful_tool_result(dropped) or old_tool_reminder else "")
+    all_reminders = "\n".join(
+        part for part in (policy_reminder, tool_reminder) if part)
+    old_body = _old_summary_body(old_summary, all_reminders)
+    tool_reserve = len(tool_reminder) + 1 if tool_reminder else 0
+    retained_budget = max(
+        0, summary_chars - len(SUMMARY_PREFIX) - 1 - tool_reserve)
     retained_line = _retained_line(policy, old_summary, dropped, retained_budget)
 
     # 尾部是不可裁剪的硬部分：保留值行优先占位；reminder 只是提示文本，预算
     # 放不下时整行丢弃，绝不在行内切断。正文（旧摘要正文 + 新折叠行）只吃
     # 扣除尾部后的剩余预算，避免把关键值或提醒行挤出摘要。
+    reminder = all_reminders
     reminder_kept = bool(reminder) and (
         _summary_fixed_chars(reminder, retained_line) <= summary_chars)
+    if tool_reminder and not reminder_kept:
+        reminder = tool_reminder
+        reminder_kept = (
+            _summary_fixed_chars(reminder, retained_line) <= summary_chars)
+    if not reminder_kept:
+        reminder = ""
     tail_parts: list[str] = []
     if retained_line:
         tail_parts.append(retained_line)
