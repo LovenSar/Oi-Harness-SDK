@@ -94,10 +94,11 @@ class _FakeModel:
 class _AdvisorFakeModel(_FakeModel):
     model = "deepseek-v4.1-flash-1214"
 
-    def __init__(self):
+    def __init__(self, required_evidence: tuple[str, ...] = ("tool_success",)):
         super().__init__()
         self.last_context = None
         self.last_messages = None
+        self.required_evidence = tuple(required_evidence)
 
     def complete_with_context(self, messages, request_context):
         self.last_messages = list(messages)
@@ -118,10 +119,10 @@ class _AdvisorFakeModel(_FakeModel):
                 "acceptance_rubric": [{
                     "rubric_id": "read",
                     "pass_condition": "工具成功返回内容",
-                    "required_evidence": ["tool_success"],
+                    "required_evidence": list(self.required_evidence),
                     "rubric_version": 1,
                 }],
-                "required_evidence": ["tool_success"],
+                "required_evidence": list(self.required_evidence),
                 "report_schema": "oi.engineer.report.v1",
             }],
         }, ensure_ascii=False), input_tokens=10, output_tokens=20,
@@ -208,7 +209,8 @@ class _RetryAdvisorFakeModel(_AdvisorFakeModel):
 def _replan_next_plan(
         *, goal_id: str = "goal-web", generation: int = 2,
         paths: tuple[str, ...] = ("workspace/a.txt",),
-        tools: tuple[str, ...] = ("read_file",)) -> dict:
+        tools: tuple[str, ...] = ("read_file",),
+        required_evidence: tuple[str, ...] = ("tool_success",)) -> dict:
     return {
         "schema_version": 1,
         "goal_id": goal_id,
@@ -225,10 +227,10 @@ def _replan_next_plan(
             "acceptance_rubric": [{
                 "rubric_id": "read",
                 "pass_condition": "工具成功返回内容",
-                "required_evidence": ["tool_success"],
+                "required_evidence": list(required_evidence),
                 "rubric_version": 1,
             }],
-            "required_evidence": ["tool_success"],
+            "required_evidence": list(required_evidence),
             "report_schema": "oi.engineer.report.v1",
         }],
     }
@@ -239,12 +241,14 @@ class _ReplanAdvisorFakeModel(_FakeModel):
 
     def __init__(self, *, goal_id: str = "goal-web", generation: int = 2,
                  paths: tuple[str, ...] = ("workspace/a.txt",),
-                 tools: tuple[str, ...] = ("read_file",)) -> None:
+                 tools: tuple[str, ...] = ("read_file",),
+                 required_evidence: tuple[str, ...] = ("tool_success",)) -> None:
         super().__init__()
         self.plan_goal_id = goal_id
         self.plan_generation = generation
         self.plan_paths = tuple(paths)
         self.plan_tools = tuple(tools)
+        self.plan_required_evidence = tuple(required_evidence)
         self.last_messages = None
         self.last_context = None
 
@@ -254,7 +258,8 @@ class _ReplanAdvisorFakeModel(_FakeModel):
         self.last_context = request_context
         plan = _replan_next_plan(
             goal_id=self.plan_goal_id, generation=self.plan_generation,
-            paths=self.plan_paths, tools=self.plan_tools)
+            paths=self.plan_paths, tools=self.plan_tools,
+            required_evidence=self.plan_required_evidence)
         return ModelResponse(
             text=json.dumps(plan, ensure_ascii=False),
             input_tokens=12, output_tokens=24, finish_reason="stop",
@@ -5569,6 +5574,463 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(
                     session.goal_contract_bundle.handoff_id,
                     proposal["handoff_id"])
+            finally:
+                session.close()
+
+    def test_goal_plan_rejects_verifier_evidence_without_host_verifier(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel(
+                required_evidence=("verifier:content-marker-check",))
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile("deepseek-v4.1-flash-1214"),
+                engineer_prompt_profile=self._engineer_profile(),
+                defer_catalog=True,
+            )
+            try:
+                request = {
+                    "action": "plan",
+                    "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64,
+                    "generation": 1,
+                    "objective": "读取授权文件",
+                    "acceptance": "返回文件内容",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                }
+                result = session.goal_action(request)
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "verifier_required")
+                self.assertIsNone(session._goal_proposal)
+                self.assertIsNotNone(adapter.last_messages)
+                session.engineer_batch_verifier = lambda *_args: ()
+                accepted = session.goal_action(request)
+                self.assertTrue(accepted["ok"])
+                self.assertEqual(
+                    session._goal_proposal["status"], "pending")
+            finally:
+                session.close()
+
+    def test_goal_replan_rejects_unavailable_verifier_evidence_before_persist(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel(
+                required_evidence=("verifier:content-marker-check",))
+            session, _bundle, parent_proposal = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                before = json.dumps(
+                    session._goal_proposal, ensure_ascii=False, sort_keys=True)
+                result = session.goal_action({"action": "replan"})
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "goal_verifier_required")
+                self.assertEqual(
+                    json.dumps(session._goal_proposal, ensure_ascii=False,
+                               sort_keys=True),
+                    before,
+                )
+                self.assertEqual(
+                    session._goal_proposal["proposal_id"],
+                    parent_proposal["proposal_id"],
+                )
+                self.assertEqual(
+                    len(session.store.list_tasks(session.session_id)), 1)
+                self.assertEqual(adapter.calls, 1)
+            finally:
+                session.close()
+
+    def test_goal_replan_verifier_requirement_blocks_restart_approval(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel(
+                required_evidence=("verifier:content-marker-check",))
+            session, _bundle, _parent = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                session.goal_verifier = lambda result: {
+                    "verified": True,
+                    "evidence_refs": ["verifier:content-marker-check"],
+                }
+                proposed = session.goal_action({"action": "replan"})
+                self.assertTrue(proposed["ok"])
+                self.assertEqual(
+                    session._goal_proposal["status"], "pending")
+                session_id = session.session_id
+                proposal = proposed["proposal"]
+            finally:
+                session.close()
+            reopened = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(),
+                engineer_prompt_profile=self._engineer_profile(),
+                context_window=2048, defer_catalog=True,
+                session_id=session_id,
+            )
+            try:
+                self.assertIsNone(reopened.goal_verifier)
+                blocked = reopened.goal_action({
+                    "action": "approve_plan", **proposal})
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(
+                    blocked["error_code"], "goal_verifier_required")
+                self.assertEqual(
+                    reopened._goal_proposal["status"], "pending")
+                self.assertIsNone(reopened.goal_contract_bundle)
+            finally:
+                reopened.close()
+
+    def test_goal_replan_keeps_verifier_evidence_when_verifier_is_available(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel(
+                required_evidence=("verifier:content-marker-check",))
+            session, _bundle, _parent = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                session.goal_verifier = lambda result: {
+                    "verified": True,
+                    "evidence_refs": ["verifier:content-marker-check"],
+                }
+                proposed = session.goal_action({"action": "replan"})
+                self.assertTrue(proposed["ok"])
+                proposal = proposed["proposal"]
+                approved = session.goal_action({
+                    "action": "approve_plan", **proposal})
+                self.assertTrue(approved["ok"])
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(True, "")) as starter:
+                    resumed = session.goal_action({
+                        "action": "resume", "message": "continue"})
+                self.assertTrue(resumed["ok"])
+                self.assertTrue(resumed["adopted"])
+                starter.assert_called_once_with(
+                    "continue", resume=False, adopted=True)
+                rubric = (
+                    session.goal_contract_bundle.engineer_envelope
+                    .acceptance_rubric[0]
+                )
+                self.assertEqual(
+                    rubric.required_evidence,
+                    ("verifier:content-marker-check",),
+                )
+            finally:
+                session.close()
+
+    def test_start_engineer_batch_requires_batch_verifier_not_goal_verifier(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "batch-verifier-only-goal", profile,
+                required_evidence=("verifier:content-marker-check",))
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (bundle,))
+                bridge = _BatchBridge()
+                session.subagent_bridge = bridge
+                session.goal_verifier = lambda result: {
+                    "verified": True,
+                    "evidence_refs": ["verifier:content-marker-check"],
+                }
+                session.busy = True
+                session.active_run_id = "parent-run"
+                request = {
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [bundle.engineer_envelope.task_id],
+                }
+                blocked = session.goal_action(request)
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(
+                    blocked["error_code"],
+                    "engineer_batch_verifier_required",
+                )
+                self.assertEqual(bridge.calls, [])
+                self.assertEqual(
+                    session.store.list_engineer_batches(session.session_id), [])
+                self.assertIsNone(session._pending_engineer_batch)
+
+                session.engineer_batch_verifier = lambda *_args: ()
+                accepted = session.goal_action(request)
+                self.assertTrue(accepted["ok"])
+                self.assertEqual(len(bridge.calls), 1)
+                self.assertEqual(
+                    len(session.store.list_engineer_batches(session.session_id)),
+                    1,
+                )
+            finally:
+                session.close()
+
+    def test_goal_recover_requires_verifier_before_generation_change(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "goal-recover-verifier-gate", profile,
+                required_evidence=("verifier:content-marker-check",))
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet(
+                    (bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "status": "paused", "phase": "paused",
+                    "next_action": "recover", "generation": 1,
+                    "can_resume": True, "reason": "",
+                    "contract_bound": True,
+                }
+                with patch.object(
+                        session, "recover_session",
+                        side_effect=AssertionError("missing verifier recovered")) as recover, \
+                        patch.object(
+                            session, "_start_durable_goal",
+                            side_effect=AssertionError(
+                                "missing verifier started Goal")) as starter:
+                    blocked = session.goal_action({
+                        "action": "recover", "owner": "verifier-gate",
+                    })
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(blocked["error_code"], "verifier_required")
+                self.assertEqual(session._goal["generation"], 1)
+                self.assertEqual(session._goal["status"], "paused")
+                recover.assert_not_called()
+                starter.assert_not_called()
+
+                session.engineer_batch_verifier = lambda *_args: ()
+                with patch.object(
+                        session, "recover_session",
+                        return_value={
+                            "ok": False,
+                            "error": "nothing to recover",
+                            "recovery": {"can_recover": False},
+                        }), patch.object(
+                            session, "_start_durable_goal",
+                            return_value=(True, "")) as starter:
+                    accepted = session.goal_action({
+                        "action": "recover", "owner": "verifier-gate",
+                    })
+                self.assertTrue(accepted["ok"])
+                self.assertEqual(accepted["goal"]["generation"], 2)
+                self.assertEqual(accepted["goal"]["status"], "running")
+                starter.assert_called_once_with(
+                    bundle.intent_slice.objective, resume=True)
+            finally:
+                session.close()
+
+    def test_goal_recover_blocks_terminal_marker_promotion_without_verifier(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "goal-recover-terminal-marker", profile,
+                required_evidence=("verifier:content-marker-check",),
+                budget_contract=EngineerBudgetContract(max_model_tokens=111),
+            )
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (bundle,))
+                session._goal.update(
+                    status="paused", phase="paused", next_action="recover",
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                )
+                task_id = bundle.engineer_envelope.task_id
+                batch_id = "batch-recover-verifier"
+                session.store.create_engineer_batch(
+                    session.session_id, batch_id, proposal["goal_id"],
+                    "parent-run", proposal["proposal_id"],
+                    proposal["bundle_set_hash"], [task_id],
+                    status="starting",
+                    runtime_config={"per_engineer_limits": {
+                        task_id: {
+                            "max_model_tokens": 222,
+                            "max_request_attempts": None,
+                        },
+                    }},
+                )
+                session.store.update_engineer_batch(
+                    session.session_id, batch_id, "running",
+                    children=[{
+                        "child_id": "child-recover-verifier",
+                        "task_id": task_id,
+                        "generation": bundle.engineer_envelope.generation,
+                        "envelope_hash": bundle.envelope_hash,
+                        "prompt_profile_id": profile.prompt_id,
+                        "prompt_profile_version": profile.prompt_version,
+                        "prompt_profile_model_id": profile.model_id,
+                        "prompt_profile_template_sha256":
+                            profile.template_sha256,
+                        "status": "running",
+                    }], expected_status="starting",
+                )
+                session.store.record_engineer_terminal_marker(
+                    session.session_id, batch_id,
+                    "child-recover-verifier", task_id,
+                    bundle.engineer_envelope.generation,
+                    bundle.envelope_hash, "completed",
+                    "child-run-recover-verifier", [],
+                )
+                before_batch = session.store.get_engineer_batch(batch_id)
+                before_goal = dict(session._goal)
+                with patch.object(
+                        session, "_promote_engineer_terminal_markers",
+                        wraps=session._promote_engineer_terminal_markers
+                ) as promote, patch.object(
+                        session, "recover_session",
+                        side_effect=AssertionError(
+                            "missing verifier recovered")):
+                    blocked = session.goal_action({
+                        "action": "recover", "owner": "verifier-gate",
+                    })
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(blocked["error_code"], "verifier_required")
+                promote.assert_not_called()
+                self.assertEqual(
+                    session.store.get_engineer_batch(batch_id), before_batch)
+                self.assertEqual(session._goal, before_goal)
+            finally:
+                session.close()
+
+    def test_goal_recover_non_runner_status_skips_verifier_gate(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "goal-recover-running-no-verifier", profile,
+                required_evidence=("verifier:content-marker-check",))
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet(
+                    (bundle,))
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "status": "running", "phase": "model_run",
+                    "next_action": "model_run", "generation": 1,
+                    "can_resume": False, "reason": "",
+                    "contract_bound": True,
+                }
+                with patch.object(
+                        session, "recover_session",
+                        return_value={
+                            "ok": True,
+                            "recovery": {"kind": "session"},
+                        }) as recover, patch.object(
+                            session, "_start_durable_goal",
+                            side_effect=AssertionError(
+                                "non-runner started Goal")) as starter:
+                    recovered = session.goal_action({
+                        "action": "recover", "owner": "running-test",
+                    })
+                self.assertTrue(recovered["ok"])
+                self.assertNotEqual(
+                    recovered.get("error_code"), "verifier_required")
+                recover.assert_called_once_with()
+                starter.assert_not_called()
+                self.assertEqual(recovered["goal"]["generation"], 2)
+                self.assertEqual(recovered["goal"]["status"], "recovered")
+            finally:
+                session.close()
+
+    def test_goal_continue_after_reconciliation_requires_verifier_before_commit(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            bundle = self._bundle(
+                "manual-goal-reconcile-verifier", profile,
+                required_evidence=("verifier:content-marker-check",))
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session.goal_contract_bundle = bundle
+                session.goal_contract_bundle_set = GoalContractBundleSet(
+                    (bundle,))
+                task_id = bundle.engineer_envelope.task_id
+                checkpoint = "cp-reconcile-verifier"
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:"
+                    f"{bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="needs_reconciliation",
+                    checkpoint_ref=checkpoint)
+                state = GoalState(
+                    status="needs_reconciliation",
+                    goal_id=bundle.engineer_envelope.goal_id,
+                    objective=bundle.intent_slice.objective,
+                    acceptance=bundle.intent_slice.acceptance,
+                    phase="reconciliation", next_action="reconcile",
+                    reason="runtime_start_intent",
+                    intent_hash=bundle.intent_hash,
+                    envelope_hash=bundle.envelope_hash,
+                    handoff_id=bundle.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    pending_task_start={
+                        "task_id": task_id, "generation": 1,
+                        "checkpoint_ref": checkpoint,
+                        "reason": "runtime_start_intent",
+                    },
+                )
+                state_path = session.journal_dir / "goal-state.json"
+                state_path.write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False),
+                    encoding="utf-8")
+                session._goal = {
+                    "goal_id": bundle.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation",
+                    "phase": "reconciliation",
+                    "next_action": "reconcile", "can_resume": False,
+                    "reason": "runtime_start_intent",
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "task_id": task_id, "task_status": "needs_reconciliation",
+                    "task_generation": 1, "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id,
+                }
+                request = {
+                    "action": "continue_after_reconciliation",
+                    "confirmed": True,
+                    "evidence": "operator confirmed read-only result",
+                }
+                with patch.object(
+                        session, "_start_durable_goal",
+                        side_effect=AssertionError(
+                            "missing verifier started model")):
+                    blocked = session.goal_action(request)
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(blocked["error_code"], "verifier_required")
+                self.assertEqual(
+                    session.store.get_task(task_id)["status"],
+                    "needs_reconciliation",
+                )
+                self.assertEqual(
+                    GoalState.from_dict(json.loads(
+                        state_path.read_text(encoding="utf-8"))).to_dict(),
+                    state.to_dict(),
+                )
+                self.assertEqual(
+                    session._goal["status"], "needs_reconciliation")
+
+                session.engineer_batch_verifier = lambda *_args: ()
+                with patch.object(
+                        session, "_start_durable_goal",
+                        side_effect=AssertionError(
+                            "reconciliation must not start model")):
+                    accepted = session.goal_action(request)
+                self.assertTrue(accepted["ok"])
+                self.assertTrue(accepted["ready_for_recovery"])
+                self.assertEqual(
+                    session.store.get_task(task_id)["status"], "queued")
+                self.assertEqual(session._goal["status"], "paused")
+                self.assertEqual(session._goal["next_action"], "recover")
             finally:
                 session.close()
 

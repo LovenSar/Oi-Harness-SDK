@@ -272,6 +272,9 @@ _GOAL_TASK_STATUS_BY_STATUS = {
 _GOAL_RECOVERY_STATUSES = frozenset({
     "running", "starting", "resuming", "recovering", "recovery_required",
 })
+_GOAL_RECOVERY_RUNNER_STATUSES = frozenset({
+    "paused", "needs_reconciliation", "recovery_required", "budget_exceeded",
+})
 ENGINEER_BATCH_PARENT_GOAL_STATUSES = frozenset({
     "starting", "running", "resuming", "taken_over",
 })
@@ -2273,6 +2276,50 @@ class ChatSession:
             "enforced": True,
         }
 
+    @staticmethod
+    def _goal_required_verifier_refs(
+            bundles: tuple[GoalContractBundle, ...]) -> tuple[str, ...]:
+        refs: set[str] = set()
+        for bundle in bundles:
+            envelope = bundle.engineer_envelope
+            required = list(envelope.required_evidence)
+            for rubric in envelope.acceptance_rubric:
+                required.extend(rubric.required_evidence)
+            refs.update(
+                ref for ref in required
+                if isinstance(ref, str) and ref.startswith("verifier:")
+            )
+        return tuple(sorted(refs))
+
+    def _goal_verifier_capability_error(
+            self, bundles: tuple[GoalContractBundle, ...], *,
+            mode: str) -> dict[str, Any] | None:
+        """Reject verifier-backed evidence when the host cannot produce it."""
+        if mode not in {"goal", "batch", "either"}:
+            raise ValueError("unsupported verifier capability mode")
+        required = self._goal_required_verifier_refs(bundles)
+        if not required:
+            return None
+        goal_ready = callable(getattr(self, "goal_verifier", None))
+        batch_ready = callable(
+            getattr(self, "engineer_batch_verifier", None))
+        if ((mode == "goal" and goal_ready)
+                or (mode == "batch" and batch_ready)
+                or (mode == "either" and (goal_ready or batch_ready))):
+            return None
+        capability, code = {
+            "goal": ("goal_verifier", "goal_verifier_required"),
+            "batch": (
+                "engineer_batch_verifier", "engineer_batch_verifier_required"),
+            "either": (
+                "goal_verifier or engineer_batch_verifier", "verifier_required"),
+        }[mode]
+        return self._goal_error(
+            f"{capability} is required for "
+            f"{len(required)} verifier evidence reference(s)",
+            code,
+        )
+
     def _goal_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Propose an advisor plan without starting an engineer runtime."""
         if self._proposal_persistence_broken:
@@ -2460,6 +2507,10 @@ class ChatSession:
             )
             if error is not None:
                 return error
+            capability_error = self._goal_verifier_capability_error(
+                planned_bundles, mode="either")
+            if capability_error is not None:
+                return capability_error
             selected = planned_bundles[0]
             bundle_set = GoalContractBundleSet(planned_bundles)
             proposal = {
@@ -2790,6 +2841,10 @@ class ChatSession:
             return None, self._goal_error(
                 f"replan proposal bundle is invalid: {exc}",
                 "proposal_bundle_invalid")
+        capability_error = self._goal_verifier_capability_error(
+            tuple(bundle_set.bundles), mode="goal")
+        if capability_error is not None:
+            return None, capability_error
         if (selected.engineer_envelope.task_id != record.get("task_id")
                 or selected.intent_hash != record.get("intent_hash")
                 or selected.envelope_hash != record.get("envelope_hash")
@@ -3351,6 +3406,10 @@ class ChatSession:
             )
             if error is not None:
                 return error
+            capability_error = self._goal_verifier_capability_error(
+                planned_bundles, mode="goal")
+            if capability_error is not None:
+                return capability_error
             selected = planned_bundles[0]
             bundle_set = GoalContractBundleSet(planned_bundles)
             proposal = {
@@ -3506,9 +3565,18 @@ class ChatSession:
             return self._goal_error("proposal bundle hash mismatch",
                                     "proposal_binding_mismatch")
         try:
-            self._proposal_bundle_set(record)
+            bundle_set = self._proposal_bundle_set(record)
         except (KeyError, TypeError, ValueError) as exc:
             return self._goal_error(str(exc), "proposal_bundle_invalid")
+        capability_mode = (
+            "goal"
+            if bool(set(record) & _REPLAN_PARENT_FIELDS)
+            else "either"
+        )
+        capability_error = self._goal_verifier_capability_error(
+            tuple(bundle_set.bundles), mode=capability_mode)
+        if capability_error is not None:
+            return capability_error
         previous_record = self._goal_proposal
         previous_bundle = self.goal_contract_bundle
         previous_bundle_set = self.goal_contract_bundle_set
@@ -3617,6 +3685,11 @@ class ChatSession:
             execution = self._goal_execution_snapshot(payload)
         except ValueError as exc:
             return self._goal_error(str(exc), "invalid_execution")
+        if isinstance(self.goal_contract_bundle, GoalContractBundle):
+            capability_error = self._goal_verifier_capability_error(
+                (self.goal_contract_bundle,), mode="either")
+            if capability_error is not None:
+                return capability_error
         with self.lock:
             if self.busy:
                 return self._goal_error("a run is active", "busy")
@@ -3850,6 +3923,10 @@ class ChatSession:
             return self._goal_error("task_ids do not match approved bundles",
                                     "invalid_task_ids")
         bundles = tuple(by_task[task_id] for task_id in normalized_task_ids)
+        capability_error = self._goal_verifier_capability_error(
+            bundles, mode="batch")
+        if capability_error is not None:
+            return capability_error
         envelopes = tuple(bundle.engineer_envelope for bundle in bundles)
         path_conflict = self._engineer_path_conflict(bundles)
         if path_conflict is not None:
@@ -5154,6 +5231,11 @@ class ChatSession:
                 if any(str(goal.get(key) or "") != value
                        for key, value in expected_refs.items()):
                     return False, "goal contract bundle binding mismatch"
+                capability_error = self._goal_verifier_capability_error(
+                    (self.goal_contract_bundle,),
+                    mode="goal" if adopted else "either")
+                if capability_error is not None:
+                    return False, str(capability_error.get("error") or "")
             spec = GoalSpec(
                 goal_id=goal_id,
                 objective=str(goal.get("objective") or ""),
@@ -5731,6 +5813,12 @@ class ChatSession:
                             "replan adoption failed", "replan_adoption_refused"))
                 return self._start_adopted_replan_resume(
                     owner, prompt, prepared)
+        if (action == "resume" and not busy
+                and isinstance(self.goal_contract_bundle, GoalContractBundle)):
+            capability_error = self._goal_verifier_capability_error(
+                (self.goal_contract_bundle,), mode="either")
+            if capability_error is not None:
+                return capability_error
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")
@@ -6002,6 +6090,10 @@ class ChatSession:
             return self._goal_error(
                 "engineer batch recovery is still required",
                 "engineer_batch_recovery_required")
+        capability_error = self._goal_verifier_capability_error(
+            (bundle,), mode="either")
+        if capability_error is not None:
+            return capability_error
         state.status = "paused"
         state.phase = "recovery"
         state.next_action = "recover"
@@ -6096,7 +6188,19 @@ class ChatSession:
         if blocked is not None:
             return blocked
         owner = str(payload.get("owner") or "recovery").strip() or "recovery"
-        self._promote_engineer_terminal_markers()
+        with self.lock:
+            initial_goal = self._goal_copy_locked()
+            initial_bundle = self.goal_contract_bundle
+        deferred_capability_error = None
+        if (isinstance(initial_goal, Mapping)
+                and str(initial_goal.get("status") or "")
+                in _GOAL_RECOVERY_RUNNER_STATUSES
+                and initial_goal.get("contract_bound")
+                and isinstance(initial_bundle, GoalContractBundle)):
+            deferred_capability_error = self._goal_verifier_capability_error(
+                (initial_bundle,), mode="either")
+        if deferred_capability_error is None:
+            self._promote_engineer_terminal_markers()
 
         def has_valid_receipts(batch: Mapping[str, Any]) -> bool:
             """Accept recovery only when every persisted child has an OI receipt."""
@@ -6200,6 +6304,8 @@ class ChatSession:
             )
             self._publish_goal_recovery_result(result)
             return result
+        if deferred_capability_error is not None:
+            return deferred_capability_error
         has_completed_receipt = any(
             isinstance(batch, Mapping)
             and batch.get("status") == "completed"
@@ -6233,10 +6339,17 @@ class ChatSession:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")
             previous_status = str(self._goal.get("status") or "")
-            runner_allowed = previous_status in {
-                "paused", "needs_reconciliation", "recovery_required",
-                "budget_exceeded",
-            }
+            runner_allowed = previous_status in _GOAL_RECOVERY_RUNNER_STATUSES
+            if runner_allowed and self._goal.get("contract_bound"):
+                recovery_bundle = self.goal_contract_bundle
+                if not isinstance(recovery_bundle, GoalContractBundle):
+                    return self._goal_error(
+                        "contract bundle required for recovery",
+                        "contract_bundle_required")
+                capability_error = self._goal_verifier_capability_error(
+                    (recovery_bundle,), mode="either")
+                if capability_error is not None:
+                    return capability_error
             if runner_allowed:
                 svip_guard = self._publish_goal_svip_blocked()
                 if svip_guard is not None:
