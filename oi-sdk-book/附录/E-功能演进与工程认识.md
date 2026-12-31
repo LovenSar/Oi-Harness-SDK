@@ -5611,3 +5611,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融结论与决策**　新增提示没有提高5次成功率，还增加每次24输入Token并出现不同失败形态，证据不足以保留。按“效果相当选更简单、收益不足则撤回”的原则，撤回提示扩写，生产响应解析和分类不变；保留失败样本，不把一次空文本改写成成功。
 - **原始证据**　`_temp/real-svip-safe-replan-5x-20261231-195521/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`；基线证据仍为`_temp/real-svip-safe-replan-5x-20261231-195149/`。
 - **下一步边界**　后续若要处理漏字段，应单独比较结构化输出能力、有限格式修复或显式格式分类，不得用服务端静默补字段掩盖模型错误，也不得把一次5样本波动写成稳定收益。
+
+### 2026-12-31　JSON对象响应模式消融未采纳
+
+- **原始问题**　提示扩写无收益后，确认适配器已支持但默认未启用的`response_format=json_object`是否能用更少格式失败换取稳定输出。
+- **单因素条件**　保持原默认系统提示、同一模型`deepseek-v4.1-flash-1214`、同一Profile、任务、证据、8192最大输出、1次/30000 Token预算与5次抽样，仅向请求加上`response_format=json_object`。
+- **真实结果**　仍为4/5`accepted`。第3次原始响应仍是合法JSON但漏掉必需`goal_id`，被契约以`ADVISOR_PLAN_INVALID`拒绝。每次输入Token为1220，比基线1198多22；输出Token为631、652、575、583、854，均值659.0；墙钟均值8.404秒，没有相对基线7.535秒改善。无Provider容量、传输、模型拒答或内容过滤信号。
+- **结论与决策**　`json_object`只约束JSON语法，不保证必需字段。该模式没有提高本夹具成功率，且增加请求开销，因此不设为默认；继续保留严格解析与失败证据，不通过服务端静默补字段绕过模型错误。
+- **原始证据**　`_temp/real-svip-safe-replan-5x-20261231-195721-json-object/summary.json`及同目录`raw-response-01.txt`至`raw-response-05.txt`。
