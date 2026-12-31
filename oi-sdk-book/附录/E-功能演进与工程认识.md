@@ -5499,3 +5499,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **量化汇总**　5次墙钟分别约35.1、66.0、47.9、83.7、75.1秒，平均61.5秒。顾问输入Token均为1153，输出分别为3218、4029、3117、3252、5243，平均3771.8。两名工程师合计Token分别为9167、13411、13786、21348、16297，平均14801.8。5次合计工具调用30次，工程师请求尝试总数20次。
 - **原始证据**　`_temp/real-svip-intent-slices-guarded-20261231-161808-01/summary.json`、`-162136-05/summary.json`、`-162259-06/summary.json`、`-162348-07/summary.json`、`-162725-09/summary.json`，以及各目录下`workspace/journal/events.jsonl`和SQLite账本。此前的规划无效、预算耗尽、单子任务失败和锁错误样本均保留但不计入成功率。
 - **结论与边界**　真实证据支持“顾问拆分→两个稀疏IntentSlice→两个隔离工程师并行执行→确定性Binary Grading”的五次可重复闭环。它只证明该六文件夹具的分片执行稳定性，不外推到任意长任务，也不证明连续压缩、跨进程强杀恢复或Provider缓存句柄复用。批次聚合仍把部分子任务失败概括为`UNKNOWN_ERROR`，后续应单独修正错误分类，不影响本次5/5成功批次的原始证据判定。
+
+### 2026-12-31　工程师批次预算耗尽分类修复
+
+- **原始问题**　真实五次意图分片复测中，子工程师的真实终态是`budget_exceeded`时，批次聚合先将其压成`failed`，再因缺少错误码投影为`UNKNOWN_ERROR`。这掩盖了预算边界，也容易把工程师生命周期问题误读成Provider故障。
+- **最小改动**　在既有`_goal_reconcile_engineer_batch`中保留原始预算耗尽集合，只在事件/API失败投影阶段输出`BUDGET_EXCEEDED`与`budget_exceeded`。持久化子任务仍使用既有`failed`状态，不生成成功Grade，不改变Provider过滤、传输错误和明确拒答路径。
+- **离线消融证据**　新增全量预算耗尽和“一个成功、一个预算耗尽”两个夹具。前者保持批次失败且无Grade，后者保留成功子任务Grade并标记预算子任务失败。定向4项通过，全文件`test_web_chat_goal_svip.py`为215 passed、69 subtests，`arch_guard.py`为7/7，`git diff --check`通过。
+- **适用边界**　本修复只改善错误解释，不增加预算、不自动重试，也不把预算耗尽算作业务成功。真实SVIP重新验证应关注批次事件是否显示独立分类，不能只看批次`failed`状态。

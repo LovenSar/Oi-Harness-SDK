@@ -280,7 +280,7 @@ _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
 })
 _SAFE_ENGINEER_RECONCILE_CLASSIFICATIONS = frozenset({
     *_SAFE_ERROR_ROUTES,
-    "TRANSPORT_ERROR", "FORMAT_ERROR", "UNKNOWN_ERROR",
+    "TRANSPORT_ERROR", "FORMAT_ERROR", "UNKNOWN_ERROR", "BUDGET_EXCEEDED",
 })
 SESSION_LOG_CONTEXT: ContextVar[str] = ContextVar(
     "web_chat_session_log_context", default="")
@@ -3799,6 +3799,7 @@ class ChatSession:
         snapshot_grades: dict[str, dict[str, Any]] = {}
         snapshot_receipts: dict[str, dict[str, Any]] = {}
         snapshot_records: dict[str, Mapping[str, Any]] = {}
+        budget_exhausted_children: set[str] = set()
         for record in snapshot:
             if not isinstance(record, Mapping):
                 continue
@@ -3819,6 +3820,8 @@ class ChatSession:
                 continue
             raw_status = record.get("status")
             budget_exhausted = raw_status == "budget_exceeded"
+            if budget_exhausted:
+                budget_exhausted_children.add(child_id)
             # Runtime budget exhaustion is a terminal execution failure.  Keep
             # the storage/receipt contract narrow by normalizing it to the
             # existing failed engineer status at this control-plane boundary.
@@ -3920,6 +3923,12 @@ class ChatSession:
             child_id = child["child_id"]
             if snapshot_statuses.get(child_id) != "failed":
                 continue
+            if child_id in budget_exhausted_children:
+                failure_projection = {
+                    "classification": "BUDGET_EXCEEDED",
+                    "error_code": ModelErrorKind.BUDGET_EXCEEDED.value,
+                }
+                break
             classification = "UNKNOWN_ERROR"
             error_code = ModelErrorKind.UNKNOWN.value
             record = snapshot_records.get(child_id)

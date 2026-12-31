@@ -8045,6 +8045,108 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_reconcile_engineer_batch_projects_budget_exhaustion_without_unknown_error(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle("batch-budget-first", profile,
+                                 step_id="step-budget-a", intent_id="intent-budget-a",
+                                 path="workspace/a.txt")
+            second = self._bundle("batch-budget-second", profile,
+                                  step_id="step-budget-b", intent_id="intent-budget-b",
+                                  path="workspace/b.txt")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_ids = [child["child_id"] for child in started["children"]]
+                bridge.snapshot_records = [
+                    {"child_id": child_id, "status": "budget_exceeded"}
+                    for child_id in child_ids
+                ]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["classification"], "BUDGET_EXCEEDED")
+                self.assertEqual(result["error_code"], "budget_exceeded")
+                batch = next(item for item in result["engineer_batches"]
+                             if item["batch_id"] == started["batch_id"])
+                self.assertEqual(batch["status"], "failed")
+                self.assertEqual(
+                    [child["status"] for child in batch["children"]],
+                    ["failed", "failed"],
+                )
+                self.assertNotIn("grade", batch["children"][0])
+            finally:
+                session.close()
+
+    def test_reconcile_engineer_batch_keeps_grade_when_one_child_budget_exhausts(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle("batch-mixed-first", profile,
+                                 step_id="step-mixed-a", intent_id="intent-mixed-a",
+                                 path="workspace/a.txt")
+            second = self._bundle("batch-mixed-second", profile,
+                                  step_id="step-mixed-b", intent_id="intent-mixed-b",
+                                  path="workspace/b.txt")
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _ReconcileBridge()
+                session.subagent_bridge = bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+                started = session.goal_action({
+                    "action": "start_engineer_batch",
+                    "proposal_id": proposal["proposal_id"],
+                    "bundle_set_hash": proposal["bundle_set_hash"],
+                    "task_ids": [first.engineer_envelope.task_id,
+                                 second.engineer_envelope.task_id],
+                })
+                self.assertTrue(started["ok"])
+                child_ids = [child["child_id"] for child in started["children"]]
+                grade = BinaryGrade.from_envelope(
+                    first.engineer_envelope,
+                    (BinaryScore("exists", 1, ("tool_success",)),),
+                    "automated_check",
+                ).to_dict()
+                bridge.snapshot_records = [
+                    {"child_id": child_ids[0], "status": "completed",
+                     "grade": grade},
+                    {"child_id": child_ids[1], "status": "budget_exceeded"},
+                ]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["classification"], "BUDGET_EXCEEDED")
+                batch = next(item for item in result["engineer_batches"]
+                             if item["batch_id"] == started["batch_id"])
+                self.assertEqual(batch["status"], "failed")
+                self.assertEqual(batch["children"][0]["status"], "completed")
+                self.assertEqual(batch["children"][0]["grade"], grade)
+                self.assertEqual(batch["children"][1]["status"], "failed")
+                self.assertNotIn("grade", batch["children"][1])
+            finally:
+                session.close()
+
     def test_reconcile_engineer_batch_keeps_durable_success_when_event_publish_fails(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
