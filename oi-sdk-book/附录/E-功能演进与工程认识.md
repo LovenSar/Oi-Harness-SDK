@@ -5359,3 +5359,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线消融证据**　压缩、重复路径、摘要预算和失败工具边界共26项测试通过，`arch_guard.py`通过7/7。新增测试证明同一路径重复成功不会恢复重读提醒。
 - **真实SVIP证据**　同一三文件大输出夹具单轮复测见`_temp/real-path-projection-oneshot-astra-6/journal/events.jsonl`。运行在6次压缩、6次工具读取后正常结束，没有Provider容量失败或传输错误，未出现先前的无限重读超时。但最终状态为`needs_reconciliation`，不能计为多文件业务通过。
 - **结论与边界**　一次性提醒解决了重复重读的稳定性问题，却没有让模型获得被压缩掉的文件正文。当前路径投影仍只是可重读引用，不能替代确定性证据摘要。下一步应研究小尺寸、可复算的工具证据摘要，并继续区分Provider容量失败与OI业务失败。
+
+### 2026-12-31　路径一次性提醒的真实SVIP五次复测与批量调用对照
+
+- **实验条件**　固定三个授权文件、每个约5.5KB、`gpt-6.3-astra`、同一Astra Prompt profile、同一IntentSlice和Binary Rubric，窗口2000、压缩预算1600。一次性提醒修复后使用5个独立工作区，保存每次Journal和stdout。
+- **原始证据**　`_temp/real_svip_path_projection_oneshot_astra_5x_20261231/summary_runs2_5.json`与`real-path-projection-oneshot-astra-2`至`-5`目录，首个运行在`real-path-projection-oneshot-astra-6/journal/events.jsonl`。五次均发生6次压缩和6次工具读取，均在120秒内正常结束，未出现Provider容量失败、内容过滤或传输错误。
+- **结果**　5/5外层状态为`completed/verified`，但5/5模型最终报告`needs_reconciliation`，因为压缩后无法复核三个文件正文。一次性提醒避免了前一版的无限循环，却没有提升业务Rubric通过率。
+- **批量对照**　临时允许`read_files`并在输入中要求一次批量读取，真实单次仍选择连续`read_file`，6次压缩后同样`needs_reconciliation`。这说明仅开放工具或在用户输入中建议批量调用，尚不能证明模型会采用批量路径。
+- **结论与边界**　当前问题不是Provider容量失败，而是大工具输出在压缩后缺少可验证的短证据。路径引用和一次性提醒只能控制重读循环，不能恢复正文语义。下一步应在工具层或确定性验证器中设计受约束的证据摘要，不能把任意原文继续塞入内核摘要，也不能把外层完成状态当作业务通过。
