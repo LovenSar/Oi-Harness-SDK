@@ -5733,3 +5733,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **单因素消融**　使用同一组双工程师Envelope、同一有限父预算和保持子任务运行的门控。A旧路径中，Token与请求次数分别捕获为`[100, 0]`和`[2, 0]`，两个核心复现用例均失败。B当前路径中，同一夹具分别得到`[50, 50]`和`[1, 1]`。显式30与空额度共享父级100时得到`[70, 30]`，显式120已超过父级100时在启动前拒绝且子任务构建次数为0。既有显式独立额度`[111, 222]`、无限额表的父预算均分、无限父预算和启动失败回滚均保持通过，说明改变只发生在独立限额表中的空额度槽位。
 - **验证结果**　新增定向用例为`4 passed, 34 deselected`。`test_web_chat_subagent_async.py`与`test_subtask_kernel.py`为`46 passed`。完整`test_web_chat_goal_svip.py`为`267 passed, 82 subtests passed`。异步子代理、派发与子任务内核回归为`40 passed, 2 subtests passed`。`arch_guard.py`为7/7通过，`py_compile`与`git diff --check`通过。
 - **适用边界**　这是批次预算准入的确定性修复，没有改变Prompt、模型、预算总量、工具权限或子任务预留协议，因此没有追加真实SVIP抽样，也不宣称真实并行性能提升。账本中的`runtime_config.per_engineer_limits`仍保留调用方请求原值，本修复只保证派发请求和实际子预算不因空额度产生顺序饥饿，不把进程内均分结果伪装成顾问批准的新合同。仍未验证真实模型下的多工程师长程并发、跨进程恢复和Provider缓存迁移。
+
+### 2027-01-01　显式请求次数配额超父余额在工程师启动前拒绝
+
+- **原始问题**　上一提交已在独立限额表存在空槽位时校验显式额度总和，但`_fill_null_budget_quotas()`在数组没有`None`时仍会提前返回。父级只剩2次请求额度、两个工程师各自显式要求2次请求和5个Token时，旧路径不会拒绝，而是启动两个子任务并把实际请求额度压成`[2, 0]`，第二个工程师以零次请求额度进入运行。
+- **原有认识与新增认识**　同一批次里，显式Token额度合计超父余额已经会在启动前拒绝，显式请求次数超限却因“无空槽位”提前返回而漏检。批量入口必须先完整验证所有Envelope，再启动第一个子任务，不能先启动一个子任务并把后续已声明合同的工程师静默压到零额度。
+- **复用与位置取舍**　只调整`harness/tools/web_chat/subagents.py`中`_fill_null_budget_quotas()`的校验顺序。有限父余额存在时，先对所有非空额度求和并在超限时抛错，再判断是否有空槽位可均分。复用既有异常类型和错误消息，不新建预算器，不改`SubtaskKernel`的单子任务派生语义，也不改普通子代理对批次请求上限的截断行为。
+- **单因素消融**　门控固件固定双工程师Envelope、`RequestAttemptBudget(2, None)`、两个显式请求次数2和Token 5。A旧实现不抛错并启动两个子任务，捕获实际预算`[2, 0]`，新增回归失败。B当前实现只移动提前返回的位置，同一固件在构建任一子任务前抛出`attempt budgets exceed parent budget`，启动计数为0。父余额无限、全空槽位均分、显式加空槽位混合分配和既有显式额度场景保持通过。
+- **验证结果**　新增回归在旧实现上`1 failed`，修正后预算定向为`14 passed, 25 deselected`。`test_web_chat_subagent_async.py`与`test_subtask_kernel.py`为`47 passed`。`test_subagent_dispatch.py`与`test_subagent_async.py`为`32 passed, 2 subtests passed`。`test_web_chat_goal_svip.py`预算定向为`23 passed, 24 subtests passed`，完整文件为`267 passed, 82 subtests passed`。`arch_guard.py`7/7通过，`py_compile`与`git diff --check`通过。
+- **适用边界**　这是宿主确定性预算准入修复，不改变Prompt、模型、预算总量、工具权限、SQLite账本或子任务预留协议，因此没有追加真实SVIP抽样，也不宣称真实并行性能提升。账本继续保留调用方请求原值，本次不把运行时拒绝或均分结果写成顾问批准的新合同。真实多工程师长程并发、跨进程恢复和Provider缓存迁移仍未由本项证明。

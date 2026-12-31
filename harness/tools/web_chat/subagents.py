@@ -66,14 +66,16 @@ def _safe_engineer_failure(error: BaseException) -> tuple[str, str]:
 def _fill_null_budget_quotas(
         values: Sequence[int | None], available: int | None, *,
         label: str) -> tuple[int | None, ...]:
-    """Split one finite parent remainder across children with no quota."""
+    """Validate explicit quotas and split a finite parent remainder."""
     quotas = tuple(values)
-    if type(available) is not int or None not in quotas:
+    if type(available) is not int:
         return quotas
     explicit = sum(value for value in quotas if value is not None)
     if explicit > available:
         raise ValueError(
             f"per-engineer {label} budgets exceed parent budget")
+    if None not in quotas:
+        return quotas
     missing = tuple(index for index, value in enumerate(quotas) if value is None)
     remaining = available - explicit
     base, remainder = divmod(remaining, len(missing))

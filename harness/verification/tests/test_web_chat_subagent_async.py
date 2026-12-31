@@ -784,6 +784,53 @@ def test_control_plane_per_engineer_explicit_overage_rejects_before_start():
         bridge.finish_run()
 
 
+def test_control_plane_per_engineer_explicit_attempt_overage_rejects_before_start():
+    session = _Session()
+    first = _engineer_bundle()
+    second = _engineer_bundle("-2")
+    session.goal_contract_bundle = None
+    session.goal_contract_bundle_set = GoalContractBundleSet((first, second))
+    gate = threading.Event()
+    started = []
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+
+    class _BlockedChild:
+        def run(self):
+            if not gate.wait(timeout=5):
+                raise RuntimeError("test gate was never opened")
+            return RunResult(
+                RunStatus.COMPLETED, [{"role": "assistant", "content": "ok"}],
+                1, (), (), run_id="engineer-run",
+            )
+
+    def build_child(budget, child_id, _request):
+        started.append(budget.max_attempts)
+        return ChildRuntime(_BlockedChild(), f"child-session-{child_id}")
+
+    bridge._build_child = build_child
+    bridge.bind(RequestAttemptBudget(2, None), "parent-run")
+    try:
+        limits = {
+            first.engineer_envelope.task_id: {
+                "max_request_attempts": 2,
+                "max_model_tokens": 5,
+            },
+            second.engineer_envelope.task_id: {
+                "max_request_attempts": 2,
+                "max_model_tokens": 5,
+            },
+        }
+        with pytest.raises(ValueError, match="attempt budgets exceed parent budget"):
+            bridge.start_engineers(
+                (first.engineer_envelope, second.engineer_envelope),
+                per_engineer_limits=limits,
+            )
+        assert started == []
+    finally:
+        gate.set()
+        bridge.finish_run()
+
+
 def test_control_plane_batch_splits_finite_parent_attempts_evenly():
     session = _Session()
     first = _engineer_bundle()
