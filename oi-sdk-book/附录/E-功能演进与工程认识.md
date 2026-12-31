@@ -5506,3 +5506,4 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小改动**　在既有`_goal_reconcile_engineer_batch`中保留原始预算耗尽集合，只在事件/API失败投影阶段输出`BUDGET_EXCEEDED`与`budget_exceeded`。持久化子任务仍使用既有`failed`状态，不生成成功Grade，不改变Provider过滤、传输错误和明确拒答路径。
 - **离线消融证据**　新增全量预算耗尽和“一个成功、一个预算耗尽”两个夹具。前者保持批次失败且无Grade，后者保留成功子任务Grade并标记预算子任务失败。定向4项通过，全文件`test_web_chat_goal_svip.py`为215 passed、69 subtests，`arch_guard.py`为7/7，`git diff --check`通过。
 - **适用边界**　本修复只改善错误解释，不增加预算、不自动重试，也不把预算耗尽算作业务成功。真实SVIP重新验证应关注批次事件是否显示独立分类，不能只看批次`failed`状态。
+- **真实SVIP复核**　使用同一意图分片夹具，将父子请求尝试次数固定为1，两个子任务均真实返回`budget_exceeded`。`summary.json`中聚合分类为`BUDGET_EXCEEDED`、错误码为`budget_exceeded`，批次仍为`failed`且两个子任务均无Grade。这是错误分类回归证据，不代表Provider容量或OI业务能力结论。
