@@ -6820,6 +6820,216 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_cross_process_finalize_verified_engineer_goal_rehydrates_parent_adapter(self):
+        """跨进程恢复必须先重建父 Goal 适配器再完成收尾。"""
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            evidence_refs = tuple(
+                f"receipt-evidence-{index}" for index in range(4))
+            bundles = tuple(
+                self._bundle(
+                    f"batch-cross-process-finalize-{index}", profile,
+                    step_id=f"step-{index}",
+                    path=f"workspace/file-{index}.txt",
+                    intent_id=f"intent-web-{index}",
+                    required_evidence=(evidence_refs[index],),
+                )
+                for index in range(4)
+            )
+            bundle_set = GoalContractBundleSet(bundles)
+            parent_bundle = bundles[0]
+            descriptor = VerifierDescriptor(
+                "tests.parent_receipt", "1",
+                _rubric_hash(parent_bundle.engineer_envelope))
+            verifier_inputs = []
+
+            def parent_verifier(projection):
+                # 注册的验证器只消费适配器的有界投影，不接受 SQLite 原始 grade。
+                verifier_inputs.append(projection)
+                children = [
+                    child
+                    for batch in projection["batches"]
+                    for child in batch["children"]
+                ]
+                refs = tuple(sorted({
+                    ref
+                    for child in children
+                    for ref in (
+                        child.get("grade", {}).get("evidence_refs", ())
+                        or child.get("evidence_refs", ())
+                    )
+                }))
+                return {
+                    "verified": refs == tuple(sorted(evidence_refs)),
+                    "evidence_refs": list(refs),
+                }
+
+            first_registry = VerifierRegistry()
+            first_registry.register(descriptor, parent_verifier)
+            first = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id="web-chat",
+                engineer_batch_verifier_descriptor=descriptor,
+                engineer_batch_verifier_registry=first_registry)
+            batch_id = "batch-cross-process-finalize"
+            task_id = parent_bundle.engineer_envelope.task_id
+            try:
+                proposal = self._persist_approved_batch_proposal(first, bundles)
+                with first.lock:
+                    first._goal.update(
+                        goal_id=parent_bundle.engineer_envelope.goal_id,
+                        objective=parent_bundle.intent_slice.objective,
+                        acceptance=parent_bundle.intent_slice.acceptance,
+                        status="paused", phase="verification",
+                        next_action="verify", beat_count=0, generation=1,
+                        checkpoint_ref="cp-cross-process", evidence_refs=[],
+                        owner="advisor", run_id="parent-run",
+                        reason="awaiting_verification", can_resume=True,
+                        execution=None, task_id=task_id,
+                        task_status="running", task_generation=1,
+                        contract_bound=True,
+                        intent_hash=parent_bundle.intent_hash,
+                        envelope_hash=parent_bundle.envelope_hash,
+                        handoff_id=parent_bundle.handoff_id,
+                        last_grade=None,
+                        verifier_descriptor=descriptor.to_dict(),
+                    )
+                    self.assertTrue(first._persist_goal_locked())
+                first.store.create_task(
+                    first.session_id, task_id,
+                    f"web-goal-request:{first.session_id}:{parent_bundle.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="running",
+                    checkpoint_ref="cp-cross-process")
+                state = GoalState(
+                    status="paused",
+                    goal_id=parent_bundle.engineer_envelope.goal_id,
+                    objective=parent_bundle.intent_slice.objective,
+                    acceptance=parent_bundle.intent_slice.acceptance,
+                    phase="verification", next_action="verify",
+                    reason="awaiting_verification",
+                    intent_hash=parent_bundle.intent_hash,
+                    envelope_hash=parent_bundle.envelope_hash,
+                    handoff_id=parent_bundle.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    checkpoint_ref="cp-cross-process")
+                (first.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False),
+                    encoding="utf-8")
+                with first.lock:
+                    self.assertTrue(first._persist_goal_locked())
+
+                first.store.create_engineer_batch(
+                    first.session_id, batch_id,
+                    parent_bundle.engineer_envelope.goal_id,
+                    "parent-run", proposal["proposal_id"],
+                    bundle_set.bundle_set_hash,
+                    [bundle.engineer_envelope.task_id for bundle in bundles],
+                    status="starting")
+                receipts = []
+                children = []
+                for index, bundle in enumerate(bundles):
+                    child_id = f"child-{index}"
+                    grade = BinaryGrade.from_envelope(
+                        bundle.engineer_envelope,
+                        (BinaryScore(
+                            "exists", 1, (evidence_refs[index],)),),
+                        "automated_check")
+                    receipt = EngineerReceipt.issue(
+                        batch_id=batch_id, child_id=child_id,
+                        envelope=bundle.engineer_envelope,
+                        status="completed", grade=grade)
+                    receipts.append(receipt)
+                    children.append({
+                        "child_id": child_id,
+                        "task_id": bundle.engineer_envelope.task_id,
+                        "generation": bundle.engineer_envelope.generation,
+                        "envelope_hash": bundle.engineer_envelope.envelope_hash,
+                        "prompt_profile_id": profile.prompt_id,
+                        "prompt_profile_version": profile.prompt_version,
+                        "prompt_profile_model_id": profile.model_id,
+                        "prompt_profile_template_sha256": profile.template_sha256,
+                        "status": "running",
+                    })
+                first.store.update_engineer_batch(
+                    first.session_id, batch_id, "running", children=children,
+                    expected_status="starting")
+                reconciled = first.store.reconcile_engineer_batch(
+                    first.session_id, batch_id,
+                    children=[{
+                        "child_id": receipt.child_id,
+                        "status": receipt.status,
+                        "generation": receipt.generation,
+                        "receipt_hash": receipt.receipt_hash,
+                        "receipt_authority": receipt.authority,
+                        "grade": receipt.grade.to_dict(),
+                    } for receipt in receipts],
+                    expected_status="running",
+                    evidence_allowlist={
+                        receipt.child_id: receipt.evidence_refs
+                        for receipt in receipts
+                    },
+                    rubric_hashes={
+                        receipt.child_id: _rubric_hash(bundle.engineer_envelope)
+                        for receipt, bundle in zip(receipts, bundles)
+                    },
+                    expected_generations={
+                        receipt.child_id: receipt.generation
+                        for receipt in receipts
+                    })
+                self.assertEqual(reconciled["status"], "completed")
+                self.assertEqual(len(reconciled["children"]), 4)
+                self.assertTrue(all(
+                    child["grade"]["status"] == "accepted"
+                    for child in reconciled["children"]))
+                self.assertEqual(
+                    sorted(child["receipt_hash"]
+                           for child in reconciled["children"]),
+                    sorted(receipt.receipt_hash for receipt in receipts))
+            finally:
+                first.close()
+
+            second_registry = VerifierRegistry()
+            second_registry.register(descriptor, parent_verifier)
+            model = _FakeModel()
+            second = ChatSession(
+                Path(tmp), adapter=model, executor=_FakeExecutor(),
+                session_id="web-chat",
+                engineer_batch_verifier_registry=second_registry)
+            try:
+                self.assertIsInstance(
+                    second.goal_contract_bundle_set, GoalContractBundleSet)
+                self.assertIsNotNone(second.goal_contract_bundle)
+                self.assertEqual(
+                    second.goal_contract_bundle_set.bundle_set_hash,
+                    bundle_set.bundle_set_hash)
+                self.assertEqual(
+                    len(second.goal_contract_bundle_set.bundles), 4)
+                self.assertIsNotNone(second.engineer_batch_verifier)
+                self.assertEqual(
+                    second.engineer_batch_verifier_descriptor, descriptor)
+                self.assertIsNone(second._goal_adapter)
+                with patch.object(
+                        second, "recover_session",
+                        side_effect=AssertionError("model recovery must not start")) as recover, \
+                     patch.object(
+                         second, "_start_durable_goal",
+                         side_effect=AssertionError("new Goal run must not start")) as start:
+                    self.assertTrue(second._finalize_verified_engineer_goal())
+                state = GoalState.from_dict(json.loads(
+                    (second.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8")))
+                self.assertEqual(state.status, "completed")
+                self.assertEqual(
+                    second.goal_snapshot()["goal"]["status"], "completed")
+                self.assertEqual(
+                    second.store.get_task(task_id)["status"], "completed")
+                self.assertEqual(model.calls, 0)
+                self.assertEqual(len(verifier_inputs), 1)
+                recover.assert_not_called()
+                start.assert_not_called()
+            finally:
+                second.close()
+
     def test_goal_recover_finalizes_completed_receipt_with_parent_verifier(self):
         with TemporaryDirectory() as tmp:
             bundle = self._bundle("batch-recover-completed-with-verifier",

@@ -5391,3 +5391,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5次中2次完成四个工程师并留下4/4`accepted`收据，强杀后新进程均进入`needs_reconciliation`并返回`engineer_batch_verifier_failed`。2次出现单个工程师`INCOMPLETE_REASONING`，1次在计划阶段未形成`goal.json`。这些样本分别属于模型未完成、恢复夹具契约缺口和夹具未成批，不能合并成一个OI能力分数。
 - **新增认识与决策**　生产代码已有验证器描述符注册和父任务绑定的安全门，现有离线测试覆盖了有界收据恢复。此次真实夹具直接改写内部`_goal`，没有持久化`verifier_descriptor`和父Task，导致新进程无法安全关闭父Goal，这是夹具缺陷而不是足以修改生产恢复语义的证据。下一轮真实验证必须通过公开Goal启动路径或完整持久化描述符、父Task后再重跑5次。
 - **适用边界**　该批次证明了真实SVIP下四工程师并行收据可落盘，也暴露了当前强杀夹具无法证明父Goal闭合。未观察到Provider容量故障，故不把Provider容量算作OI能力失败；`INCOMPLETE_REASONING`和`FIXTURE_NO_GOAL_JSON`也不计入Provider结论。
+
+### 2026-12-31　跨进程Goal恢复适配器重建与真实五次复测
+
+- **原始问题**　修正强杀夹具后，四个工程师批次均留下`accepted`收据，GoalState、父Task和`verifier_descriptor`也已持久化，但新进程构造`ChatSession`后`_goal_adapter`为空，父Goal仍返回`engineer_batch_verifier_failed`。这不是Provider容量错误，必须先用离线回放定位。
+- **最小改动**　复用现有`_finalize_verified_engineer_goal()`、`WebGoalTaskAdapter`、`GoalController`和条件写入。只在已有GoalState、父Task、验证器、Rubric、证据和CAS提交全部通过后，若当前进程没有父适配器，按已验证的`state.goal_id`、`state.objective`和`contract_bundle`重建`WebGoalTaskAdapter`，不从收据推断契约，也不新建状态机。回归夹具按当前有界投影读取结构化`grade.evidence_refs`，不把它误判为原始收据。
+- **消融证据**　修复前最小跨进程回归为0，失败点是`_goal_adapter is None`导致收尾无法完成。离线复制同一Journal后注入等价适配器可完成父Goal。修复后定向跨进程回归通过，既有父验证器fallback回归也通过，`test_web_chat_goal_svip.py`全文件回归、`arch_guard.py`和`git diff --check`用于最终验收。
+- **真实SVIP复测**　使用同一四文件、同一DeepSeek顾问/Astra工程师、同一Prompt profile、工具集合和Binary Rubric，父进程强杀后新进程恢复，连续5次完整记录。每次均按四个子收据和父Goal状态复算，Provider容量、429、内容过滤和传输错误单独记录，不把它们计入OI能力结论。最终汇总文件为`_temp/real-svip-parallel-force-kill-recovery-fixed-5x-20261231-summary.json`，原始Journal与stdout保留在对应运行目录。
+- **适用边界**　本修复只覆盖父Goal收尾时适配器缺失的跨进程恢复窗口，不证明供应商KV缓存跨模型迁移、多进程同时写入的全局事务原子性或所有模型都能完成工程师子任务。任何`INCOMPLETE_REASONING`、`MODEL_REFUSAL`或业务Rubric失败仍按各自类别保留，不能归入Provider失败。

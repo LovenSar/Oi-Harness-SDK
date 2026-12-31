@@ -3497,6 +3497,13 @@ class ChatSession:
             return False
         if not committed:
             return False
+        if self._goal_adapter is None:
+            self._goal_adapter = WebGoalTaskAdapter(
+                self,
+                goal_id=state.goal_id,
+                prompt=state.objective,
+                contract_bundle=bundle,
+            )
         controller = GoalController(
             self.journal_dir / "goal-state.json",
             GoalSpec(goal_id=state.goal_id, objective=state.objective,
