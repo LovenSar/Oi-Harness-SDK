@@ -68,6 +68,30 @@ def _hard_exit_before_goal_snapshot(db_path: str) -> None:
     os._exit(0)
 
 
+def _hard_exit_after_task_update(db_path: str) -> None:
+    """Exit after the task UPDATE but before the Goal snapshot INSERT."""
+    store = SQLiteRuntimeStore(db_path)
+
+    class _CrashConnection:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def execute(self, sql, parameters=()):
+            cursor = self._connection.execute(sql, parameters)
+            if sql.lstrip().upper().startswith("UPDATE TASKS SET"):
+                os._exit(23)
+            return cursor
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+    store._db = _CrashConnection(store._db)
+    store.commit_task_turn_with_goal_snapshot(
+        "task-1", 1, "running", "crashed", {
+            "revision": 2, "status": "running", "checkpoint_ref": "crashed",
+        })
+
+
 def _hold_goal_lease(db_path: str, lease_key: str,
                      ready_queue, release_queue) -> None:
     """Keep the Goal lease while another process attempts a full resume."""
@@ -2740,6 +2764,47 @@ def test_goal_snapshot_revision_guard_survives_parallel_stale_writers_and_crash(
     assert snapshot is not None
     assert snapshot["revision"] == 5
     assert snapshot["state"]["checkpoint_ref"] == "recovered"
+
+
+def test_goal_snapshot_transaction_crash_rolls_back_task_update(
+        tmp_path: Path):
+    """A hard exit between task and snapshot writes leaves no half-commit."""
+    db_path = tmp_path / "runtime.sqlite3"
+    owner = SQLiteRuntimeStore(db_path)
+    owner.create_session("session-1", {})
+    owner.create_task("session-1", "task-1", "request-1", {}, status="queued")
+    owner.close()
+
+    context = multiprocessing.get_context("spawn")
+    crash = context.Process(target=_hard_exit_after_task_update,
+                            args=(str(db_path),))
+    crash.start()
+    crash.join(20)
+    assert crash.exitcode == 23
+
+    restored = SQLiteRuntimeStore(db_path)
+    try:
+        task = restored.get_task("task-1")
+        snapshot = restored.get_goal_snapshot("task-1")
+        assert task is not None
+        assert task["status"] == "queued"
+        assert task["checkpoint_ref"] == ""
+        assert snapshot is None
+        assert restored.commit_task_turn_with_goal_snapshot(
+            "task-1", 1, "completed", "recovered", {
+                "revision": 2, "status": "completed",
+                "checkpoint_ref": "recovered",
+            })
+        final_task = restored.get_task("task-1")
+        final_snapshot = restored.get_goal_snapshot("task-1")
+    finally:
+        restored.close()
+    assert final_task is not None
+    assert final_task["status"] == "completed"
+    assert final_task["checkpoint_ref"] == "recovered"
+    assert final_snapshot is not None
+    assert final_snapshot["revision"] == 2
+    assert final_snapshot["state"]["checkpoint_ref"] == "recovered"
 
 
 def test_hard_process_exit_before_task_commit_uses_one_safe_retry(

@@ -5515,4 +5515,5 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线消融证据**　新增高revision先提交、低revision后提交的顺序回归。低revision提交被拒绝，任务保持`running/high`，快照保持revision 2。`test_goal_durable.py`全文件122项通过。
 - **真实多进程复核**　两个独立`spawn`进程通过不同SQLite连接顺序提交revision 2和revision 1。前者返回成功，后者返回`False`，最终任务仍为`running/high`且快照保持revision 2。
 - **高并发复核**　`test_goal_durable.py`使用独立`spawn`进程对同一任务提交不同revision，并在高revision预先落盘后并行提交3个低版本，再模拟一个进程在提交前硬退出。回归通过，低版本全部返回`False`，恢复提交revision 5成功，最终任务和快照保持最新版本。另用8个独立进程对revision 1至8连续运行3次，每次最终任务都保持`running/cp-8`，快照都保持revision 8。并发启动时低版本可能先于高版本成功，这是按实际提交顺序形成的合法中间状态；高版本落盘后，后来的低版本会被拒绝。
-- **适用边界**　本修复覆盖同一SQLite账本中的条件写入顺序，不宣称跨文件事务或Provider缓存迁移安全。跨进程仍依赖SQLite的`BEGIN IMMEDIATE`串行化；高并发压力已做重复验证，进程崩溃交错仍未覆盖。
+- **事务崩溃复核**　在独立`spawn`进程中让SQLite执行完`UPDATE tasks`后立即硬退出，未执行Goal snapshot插入。新进程重新打开同一账本后，任务仍为原先的`queued`且没有快照，随后revision 2正常提交成功。说明`BEGIN IMMEDIATE`事务在进程异常退出时回滚了半提交状态。
+- **适用边界**　本修复覆盖同一SQLite账本中的条件写入顺序，不宣称跨文件事务或Provider缓存迁移安全。跨进程仍依赖SQLite的`BEGIN IMMEDIATE`串行化；高并发压力和一次事务内硬退出已验证，更复杂的多进程崩溃交错组合仍未覆盖。
