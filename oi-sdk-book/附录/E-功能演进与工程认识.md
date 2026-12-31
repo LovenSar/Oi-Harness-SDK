@@ -5574,3 +5574,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　同一失败工具条件下，OI保留了等待确定性验收、思考不完整和重复失败闭锁三种不同状态。工具失败没有被改写成成功Grade，也没有自动通过换词或拆题绕过失败。
 - **适用边界**　本批证明完整Web Goal的失败安全终态，不证明失败后的自动重规划已经完成，也不覆盖写入副作用、并行工程师恢复和Provider过滤。`INCOMPLETE_REASONING`属于模型输出不完整，不能归入Provider容量失败。
 - **原始证据**　`_temp/real-web-goal-missing-read-5x-20261231.json`及`_temp/real-missing-read-goal-1`至`-5`目录中的Goal快照和Journal。
+
+### 2026-12-31　完整Web Goal失败后的父级终态与恢复边界五次复测
+
+- **原始问题**　子代理桥失败和BinaryGrade拒绝已经验证，但父Goal是否保留失败证据、是否会错误进入`completed/verified`仍需真实Web链路确认。
+- **实验条件**　固定SVIP模型、DeepSeek顾问Prompt profile、DeepSeek工程师Prompt profile、同一IntentSlice、同一`read_file`工具和同一Allowlist。`missing.txt`处于授权范围但故意不存在，每次使用独立工作区，连续运行5次。
+- **真实结果**　5/5`handoff_confirmed=true`，5/5目标文件不存在，5/5`last_grade=null`。终态为3次`paused/verification/awaiting_verification`、1次`paused/incomplete/INCOMPLETE_REASONING`、1次`failed/error`。没有任何一次进入`completed/verified`。失败原因为模型重复一个已失败的`read_file`调用。
+- **消融证据**　完整Goal链保留了失败工具、未完成推理和重复失败闭锁的区别，未把子代理回执状态或模型自述当成验收。现有`resume`入口可以在满足条件时继续，但本批没有把它写成自动重规划。
+- **适用边界**　本批证明父Goal失败安全终态，不证明顾问会自动生成新的IntentSlice，也不覆盖写入副作用、并行工程师恢复、Provider过滤和跨模型缓存迁移。`INCOMPLETE_REASONING`仍单独归类，不能算Provider容量失败。
+- **原始证据**　`_temp/real-web-goal-missing-read-5x-20261231.json`及`_temp/real-missing-read-goal-1`至`-5`目录中的Goal快照和Journal。
