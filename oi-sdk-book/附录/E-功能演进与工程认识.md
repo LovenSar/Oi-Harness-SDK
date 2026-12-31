@@ -5242,3 +5242,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　`_temp/real-svip-same-model-handoff-5x-20261231.json`及5个运行目录。5次均启动Goal，5次均确认`sparse_projection`接管，5次最终状态均保留同一代次和同一目标。4/5最终`completed/verified`，耗时8.264、6.763、10.016、7.011秒；第5次经过接管后的请求被分类为`INCOMPLETE_REASONING`并暂停，耗时16.775秒。Provider容量失败、内容过滤和传输错误均为0。
 - **结论**　同模型的ContextHandoff在真实SVIP上可以完成接管和恢复，接管模式为`replay_prefix`降级路径，当前固定任务完成率为4/5。失败样本是模型不完整推理，OI没有换模型、改写目的或拆题绕过。该结果支持长程接管链路有效，但不证明所有长任务都能稳定完成。
 - **消融边界**　本轮只改变了窗口和夹具规模，未修改生产代码。与此前低窗口失败样本相比，差异来自实验预算和上下文余量，不能当作模型性能提升。Provider缓存句柄仍未启用，Astra/Fable真实目标模型仍需独立且可观察的端点证据。
+
+### 2026-12-31　同模型接管输出预算单因素A/B复测
+
+- **原始问题**　同模型ContextHandoff固定夹具在输出上限256时为4/5，唯一失败是接管后`INCOMPLETE_REASONING`。需要判断失败是否与接管后的输出余量有关。
+- **实验条件**　A为上一批次同模型接管夹具，输出上限256；B只把输出上限提高到512，模型、任务、授权路径、Context窗口4000、压缩预算3200、Goal预算50000和工具集合保持一致。B连续真实SVIP运行5次。
+- **原始证据**　A：`_temp/real-svip-same-model-handoff-5x-20261231.json`。B：`_temp/real-svip-same-model-handoff-ab512-5x-20261231.json`。B的5次均确认`sparse_projection`接管并完成，耗时9.767、9.265、7.263、6.010、10.265秒，Provider容量失败、内容过滤、传输错误和`INCOMPLETE_REASONING`均为0。
+- **A/B结果**　只提高输出上限后，固定任务完成率从4/5提高到5/5，唯一失败类别从`INCOMPLETE_REASONING`消失。该结果支持“接管后输出预算不足”是本夹具失败的一个具体因素，但不证明所有长任务都应统一使用512，也不证明模型能力整体提升。
+- **结论**　当前Goal接管链应保留按上下文余量和任务合同分配输出预算的策略，不能把过低的固定输出上限当成模型拒答或接管失败。Provider缓存仍不可用，生产代码没有因本次实验改变。
+- **适用边界**　只覆盖单文件只读任务、同一DeepSeek模型和一次ContextHandoff，不覆盖多工具写任务、Astra/Fable真实端点、长链多次接管或Token成本最优解。
