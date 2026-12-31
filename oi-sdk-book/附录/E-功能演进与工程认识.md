@@ -5182,3 +5182,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　A为修复前入口，可在忙或关闭状态下继续进入存储层；B只增加两项门禁和三条回归。B的对账定向测试3项通过，Web全量测试127项通过、2项跳过、4个子测试通过，`arch_guard.py`通过，`git diff --check`通过。回归同时验证空闲对账后的内存状态为`idle`、`automatic_replay=false`，以及忙/关闭时未知调用仍为`unknown`、会话仍为`needs_reconciliation`。
 - **结论**　Web对账入口现在与本地入口具有相同的生命周期门禁，避免在运行或关闭过程中改变不确定副作用状态。该修复只收紧入口时序，没有改变人工对账后重新取证的安全语义。
 - **适用边界**　本次验证覆盖同进程Web入口的忙、关闭和空闲状态，不覆盖跨进程同时对账、SQLite文件级故障或工具副作用本身的回滚。
+
+### 2026-12-31　实时SVIP Provider缓存接管能力探测
+
+- **原始问题**　OI的`ContextHandoff`允许在同Provider、同模型且存在有效句柄时复用Provider缓存，否则必须安全降级到`replay_prefix`。需要用当前SVIP环境实时探测，避免把契约能力或历史自评当成供应商真实能力。
+- **实验条件**　运行`_temp/check_svip_cache_capability.py`，仅从`SVIP_BASE_URL`、`SVIP_API_KEY`和`SVIP_MODEL_NAME`加载配置，创建当前OpenAI兼容适配器并读取能力探测结果，不输出或落盘凭据。
+- **原始证据**　当前运行输出为`{"model":"deepseek-v4.1-flash-1214","capabilities":null,"supports_provider_cache_handoff":false}`。探测没有发现可复用的Provider缓存句柄或缓存接管能力标志。
+- **结论**　当前SVIP端点没有提供可验证的Provider缓存接管能力。OI应继续使用`replay_prefix`和稀疏ContextHandoff，不注入伪造句柄，也不把缓存Token收益写入性能结论。这是Provider能力边界，不是OI缓存复用失败。
+- **适用边界**　该探测只证明当前SVIP模型适配器未声明缓存接管能力，不证明所有兼容端点或未来模型都不支持，也没有测量Provider内部KV Cache迁移收益。
