@@ -22,6 +22,15 @@ class WebWriteFileTests(unittest.TestCase):
             self.assertEqual(result.status, "completed", result.error)
             self.assertEqual((root / "new.txt").read_text(encoding="utf-8"), "fresh")
 
+    def test_unversioned_write_preserves_input_newlines_as_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = WebToolExecutor(root).execute(ToolCall(
+                "c1", "write_file",
+                {"path": "newlines.txt", "content": "A\nB\n"}))
+            self.assertEqual(result.status, "completed", result.error)
+            self.assertEqual((root / "newlines.txt").read_bytes(), b"A\nB\n")
+
     def test_missing_sentinel_rejects_existing_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

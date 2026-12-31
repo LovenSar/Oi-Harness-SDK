@@ -5126,6 +5126,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　SVIP恢复后的同口径重跑证明，严格字节副作用与工程师模型调用均为5/5，但Goal验收完成率仍只有1/5。未完成的4次分别属于验收等待和租约冲突，不能被文件存在或模型自述升级为成功，也不应被解释为Provider能力失败。当前最小真实缺口已经从“模型/Provider不稳定”收敛为Goal验证阶段的幂等性、租约和完成事件收敛。
 - **适用边界**　该批次只覆盖单文件严格字节Verifier和Fable工程师，不覆盖多文件事务、跨进程验收租约恢复、Provider缓存复用或长程恢复；5次仍不足以估计一般任务的长期成功率。
 
+### 2026-12-31　修复Windows write_file换行转换后的严格Verifier五次闭环
+
+- **原始问题**　严格Verifier审计发现，模型请求和工具事件均完成时，Windows无版本`write_file`仍可能把输入LF转换为CRLF，导致字节合同被正确拒绝。带原始字节审计的前置样本中出现了`OI_WRITE_AUTHORIZED\\r\\n`，此前`read_text()`摘要会把该差异隐藏。
+- **复用与位置取舍**　版本写入路径已经通过`FileVersionManager.write`按UTF-8字节原子替换，问题只存在于`WebToolExecutor._write_file`的无`expected_sha256`分支。保留权限、路径和版本写入语义，仅把该分支从`Path.write_text`改为`path.write_bytes(content.encode("utf-8"))`，让工具层保留模型实际提交的字节。
+- **消融证据**　A为修复前同一严格LF合同，原始Verifier审计样本可见CRLF并停在`awaiting_verification`；B只替换无版本写入实现，新增回归断言`read_bytes()==b"A\\nB\\n"`。定向测试`test_web_chat_write_file.py`与`test_parallel_scheduling_a8_a9.py`共18项通过，`arch_guard.py`通过，Goal相关3项回归通过。
+- **真实SVIP证据**　`_temp/real-svip-fable-write-strictsha-20261231-085742-summary.json`及5个工作区的`verifier-trace.json`、Journal和Goal快照。固定DeepSeek顾问、`claude-fable-5-1`工程师、同一授权路径、上下文窗口3000、压缩预算2400，连续5次运行。5/5原始字节为`OI_WRITE_AUTHORIZED\\n`，5/5严格Verifier通过，5/5 Goal为`completed/done`，5/5 BinaryGrade为`accepted`。输入Token为3925、3930、3920、3888、3896，输出Token为1630、2158、1632、1352、1788，耗时13.448、16.055、13.484、12.414、14.445秒；Provider过滤、容量和传输失败均为0。
+- **结论**　这是一个工具层跨平台字节语义缺口的确定性修复。修复没有放宽Verifier，也没有把CRLF样本升级为成功，而是使无版本写入与版本写入保持相同的字节保真语义。当前证据支持该固定单文件任务5/5闭环，不外推多文件事务、并行写入或长程恢复。
+- **适用边界**　保留输入字节意味着依赖Windows自动CRLF转换的旧调用方会改变结果。该行为与严格SHA、版本写入和跨平台复现目标一致，若业务需要平台换行，必须在调用方明确生成对应内容。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。

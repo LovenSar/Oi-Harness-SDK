@@ -670,7 +670,7 @@ class WebToolExecutor:
                 return _fail(call, "expected_sha256 does not match", "rejected")
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            path.write_bytes(content.encode("utf-8"))
         return ToolResult(call_id=call.id, name=call.name,
                           output=f"wrote {len(content)} chars to {path}")
 
