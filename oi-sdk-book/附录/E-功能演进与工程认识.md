@@ -5530,5 +5530,5 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 
 - **原始问题**　全量回归曾观察到`busy=False`时`goal-state.json`已经包含新的`checkpoint_ref`，但`goal.json`仍是旧投影。调用方按空闲状态读取会得到不一致的Goal视图。
 - **最小改动**　在Goal工作线程收尾时，先在仍保持`busy=True`期间持久化最终投影，再切换`busy=False`并发布最终状态事件。没有新建锁或第二套账本，保持现有SQLite作为恢复源。
-- **消融证据**　新增`test_idle_observation_sees_persisted_goal_projection`，在每次发布空闲状态时比较两个文件的`checkpoint_ref`。定向持久化测试13项、Web Goal测试215项通过，架构检查7/7通过。
+- **消融证据**　新增`test_idle_observation_sees_persisted_goal_projection`，在每次发布空闲状态时比较两个文件的`checkpoint_ref`。定向持久化测试13项、Web Goal测试215项通过，架构检查7/7通过；持久化测试连续10次重跑均为13 passed。
 - **适用边界**　该修复保证同一进程内的空闲可观察顺序，不宣称跨文件事务原子性。SQLite恢复和跨进程崩溃语义仍由既有Goal账本和恢复测试负责。
