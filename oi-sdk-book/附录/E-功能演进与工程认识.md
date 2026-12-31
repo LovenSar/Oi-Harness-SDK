@@ -5210,3 +5210,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　`_temp/real-svip-advisor-multistep-unique-20261231.json`。5/5`accepted`，每次均为2个Bundle，路径分别为`workspace/a.txt`和`workspace/b.txt`，输入Token均769，输出Token为1041、1578、1751、1988、1603，耗时7.460、8.658、10.746、12.175、10.008秒，`finish_reason`均为`stop`。本批次没有Provider容量失败、内容过滤或传输错误。
 - **结论**　当前Prompt约束消除了这组固定多路径夹具中的三类已观察格式问题，证明的是顾问计划可解析性和授权路径拆分，不证明复杂工程的拆分正确率或工程师执行成功率。Provider容量失败若出现，应单独记为环境证据，不能计入OI能力结论。
 - **适用边界**　只覆盖两个只读文件、一个工具和一个DeepSeek顾问，不覆盖多工程师并行执行、长会话接管、Provider缓存复用、拒答路由或跨进程恢复。
+
+### 2026-12-31　工程师Prompt profile真实接入探针的边界记录
+
+- **原始问题**　工程师Prompt profile的离线合同已经覆盖缺失Profile、任务类型错误、模型不匹配、模板哈希错误和Resolver缺失，但需要确认真实SVIP阶段工程师是否能在相同控制链中启动。
+- **实验条件**　固定单个`read_file`工具、单个授权文件、同一DeepSeek SVIP模型和一个带版本、模型标识、任务类型、模板哈希的工程师Profile。实验不把该Profile标为Astra或Fable，目标仅是验证Profile绑定和真实子进程装配。
+- **原始证据**　`_temp/real-svip-deepseek-engineer-profile-5x-20261231.json`。第一轮5次均在父级预算预留阶段返回`budget_exceeded`，没有模型或工具事件。提高实验预算后5次均在子进程运行时返回`WorkerNotStartedError: worker process could not start: RuntimeError`，同样没有Provider请求、Token或工具事件。
+- **结论**　这组样本不能给出工程师Prompt或DeepSeek能力结论。现有离线Profile合同和控制面闭锁仍有效，真实阶段工程师接入还缺少可启动的子进程夹具。预算闭锁与Worker启动失败必须单独归类，不能写成`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`或OI执行失败率。
+- **下一步**　先定位Worker启动错误的直接异常和可复现环境条件，再用同一Profile、同一授权夹具重跑5次。未得到Provider请求前，不调整Prompt或放宽权限合同。
