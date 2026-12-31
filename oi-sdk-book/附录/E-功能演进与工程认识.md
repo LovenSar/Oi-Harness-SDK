@@ -5429,3 +5429,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实结果**　5/5真实SVIP运行均为`completed/verified`，5/5`handoff_confirmed=true`，三个授权文件均存在并被确定性校验。五次均记录工程师模型为`claude-fable-5-2`，未出现Provider过滤、传输错误或`INCOMPLETE_REASONING`。
 - **原始证据**　`_temp/real-svip-fable52-multi3-long-5x-summary.json`，以及`_temp/real-durable-handoff-profile-fable52-multi-3`、`-1`至`-4`目录中的`journal/events.jsonl`和`journal/goal-state.json`。
 - **新增认识与边界**　该结果支持Fable 5.2在三个授权文件的稀疏交接夹具中保持完成能力，但本批上下文窗口没有实际触发压缩事件，因此不能外推为压缩期间的长会话稳定性，也不覆盖并行工程师、强杀恢复和写入冲突。
+
+### 2026-12-31　Fable 5.2多文件压缩交接五次复测
+
+- **原始问题**　前一批Fable 5.2三文件任务没有触发压缩，无法证明长输出被压缩后仍能继续完成。
+- **实验条件**　保持同一三个授权文件、IntentSlice、EngineerTaskEnvelope、`model_prompt.fable.privacy_first@1`、`claude-fable-5-2`和Binary Rubric，仅把文件内容扩展为受控长输出，并固定上下文窗口1600、压缩预算1280，以单因素触发压缩。
+- **真实结果**　5/5出现`compaction`事件，5/5`handoff_confirmed=true`，5/5 Goal为`completed/verified`，三个授权文件均保留并通过SHA-256校验。5次均无Provider过滤、传输错误或`INCOMPLETE_REASONING`。
+- **原始证据**　`_temp/real-svip-fable52-multi3-long5-compaction-5x-summary.json`，以及`_temp/real-durable-handoff-profile-fable52-multi-3-long5`、`-1`至`-4`目录中的Journal和Goal快照。
+- **新增认识与边界**　该批支持Fable 5.2在三文件长输出和一次压缩交接下保持完成能力。它只覆盖一次压缩、单工程师、只读工具和单次SVIP请求，不证明连续多次压缩、并行工程师、强杀恢复、Provider缓存句柄复用或写冲突场景。
