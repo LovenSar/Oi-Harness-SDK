@@ -5117,6 +5117,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　严格字节Verifier确实排除了换行差异，保留了“文件字节正确”和“Goal已验收”两道门。该批次的字节级副作用成功率为5/5，工程师模型完成率为4/5，Goal验收完成率为1/5。Provider过滤是独立的Provider结果，不能算作OI能力失败，也不能从分母中删除后宣称5/5；3次`awaiting_verification`暴露的是Goal验收收敛问题，不能由文件存在或模型自述替代。
 - **适用边界**　该批次只覆盖单文件严格LF字节Verifier和Fable工程师，不证明多文件事务、Verifier跨进程一致性、Provider缓存复用或长程恢复。当前严格Verifier的证据引用仍使用通用`tool_success:result.txt`，后续若要让验收可审计，应把实际SHA写入结构化证据而不是只写在运行日志中。
 
+### 2026-12-31　严格字节Verifier修正证据后的SVIP恢复重跑
+
+- **原始问题**　上一批严格Verifier的比较逻辑正确，但临时夹具的证据引用残留旧哈希。SVIP恢复后需要修正证据字段，按完全相同的任务、模型、预算和验收条件重跑5次，避免把Provider异常与OI能力混为一谈。
+- **实验条件**　仅将临时夹具中的`tool_output_sha256`修正为严格LF字节的真实哈希`50ab13c833429def6df68dd8ed46a1704f99a3640c731db43cbe1d62aff33bd6`，其余仍为DeepSeek顾问、`claude-fable-5-1`工程师、上下文窗口3000、压缩预算2400、独立工作区和同一`write_file`白名单，连续5次真实SVIP运行。
+- **原始证据**　`_temp/real-svip-fable-write-strictsha-20261231-084147-summary.json`、5个独立工作区的`journal/events.jsonl`、`goal-state.json`和`result.txt`。5次Journal均出现实际模型`claude-fable-5-1`的`model_completed`和严格文件哈希。
+- **结果**　5/5文件字节内容和SHA均正确，5/5工程师运行完成两轮模型调用及1次`write_file`。累计输入Token为3891、3892、3924、3955、3884，输出Token为1790、1595、1832、1674、1570，耗时13.913、12.529、14.456、13.335、14.731秒。Goal层1次`completed/done`并生成`accepted`，3次`awaiting_verification`，1次因`goal_lease_busy`停在验证阶段；本批次没有`PROVIDER_CONTENT_FILTER`或Provider容量错误。
+- **结论**　SVIP恢复后的同口径重跑证明，严格字节副作用与工程师模型调用均为5/5，但Goal验收完成率仍只有1/5。未完成的4次分别属于验收等待和租约冲突，不能被文件存在或模型自述升级为成功，也不应被解释为Provider能力失败。当前最小真实缺口已经从“模型/Provider不稳定”收敛为Goal验证阶段的幂等性、租约和完成事件收敛。
+- **适用边界**　该批次只覆盖单文件严格字节Verifier和Fable工程师，不覆盖多文件事务、跨进程验收租约恢复、Provider缓存复用或长程恢复；5次仍不足以估计一般任务的长期成功率。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
