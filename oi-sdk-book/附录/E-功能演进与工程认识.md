@@ -5469,3 +5469,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　真实三文件探针出现长时间重复执行，超过观察窗口后被取消，未得到可复算的业务完成证据。该结果不能证明动作注入有收益，反而显示工具循环风险上升。
 - **决策**　撤回生产改动，不把`start_messages`直接复制进工程师runtime历史。当前保留原有稀疏投影和安全暂停语义，后续改为顾问生成更小的IntentSlice并用明确Rubric驱动分段，而不是追加泛化提示。
 - **证据边界**　原始输出为`_temp/fable52_three_action6.log`及对应Journal。该失败属于实验夹具行为，不归因于Provider容量，也不作为OI能力分数。
+
+### 2026-12-31　真实SVIP意图分片批次验证边界
+
+- **实验问题**　验证顾问能否把同一授权Goal拆成多个小闭环，并把每个分片交给独立工程师执行，同时区分规划失败、子进程失败和Provider容量失败。
+- **实验条件**　复用现有`GoalContractBundleSet`、`start_engineer_batch`、`model_prompt.deepseek.structured@5`和`model_prompt.fable.privacy_first@1`。真实SVIP使用`deepseek-v4.1-flash-1214`规划，工程师目标模型为`claude-fable-5-2`。夹具包含六个独立授权文件，顾问输入、工具集合、路径范围和Binary Rubric固定。
+- **真实证据**　成功规划批次见`_temp/real-svip-intent-slices-20261231-160012/summary.json`及其`workspace/journal/events.jsonl`。顾问生成2个或6个BundleSet的结果均保留了独立任务ID与路径授权，成功批次启动后SQLite账本记录2个子任务。两名工程师随后在子进程启动阶段均为`failed/UNKNOWN_ERROR`，没有`tool_completed`证据。另有规划响应分别被分类为`INCOMPLETE_REASONING`和`ADVISOR_PLAN_INVALID`，见同前缀的其他summary文件。
+- **新增认识与决策**　现有契约已经能把顾问计划拆成多个授权分片，并把Prompt profile、Envelope哈希和子任务ID写入批次元数据。当前真实并行执行仍有子进程启动失败的未解释边界，不能把这类样本算作工程师业务失败，也不能算作Provider容量失败。暂不新增调度器或自动重试，下一步先读取子进程原始异常并做最小启动夹具复现。
+- **适用边界**　本批证明了“顾问拆分→BundleSet绑定→批次落账”的真实SVIP链路，未证明多工程师工具执行成功率，也未完成五次可评分批次。规划阶段的输出截断或格式无效必须独立记录，不能合并成OI能力结论。
