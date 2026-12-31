@@ -5421,3 +5421,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实结果**　5/5真实SVIP运行完成，5/5 Goal状态为`completed/verified`，5/5 Binary Grade为`accepted`，文件SHA-256均为`50ab13c833429def6df68dd8ed46a1704f99a3640c731db43cbe1d62aff33bd6`。5次均出现`handoff_confirmed=true`，未出现`PROVIDER_CONTENT_FILTER`、`TRANSPORT_ERROR`或`INCOMPLETE_REASONING`。
 - **原始证据**　`_temp/real-svip-fable-write-strictsha-5-2-5x-summary.json`，以及`_temp/real-fable-write-strictsha-5-2-0`至`-4`目录下的`journal/events.jsonl`、`journal/goal-state.json`和运行stdout。
 - **适用边界**　本批只验证单文件写入、单个Fable 5.2 profile和一次上下文交接，不证明多文件长任务、并行工程师、跨进程强杀恢复或Fable在其他任务类型上的完成率。结论只针对本夹具，不外推为模型全面能力。
+
+### 2026-12-31　Fable 5.2多文件稀疏交接五次复测
+
+- **原始问题**　单文件写入只能证明Fable 5.2的基本Prompt profile可运行，不能证明稀疏上下文交接后仍能完成多个授权文件的长任务闭环。
+- **实验条件**　复用既有三文件交接夹具，固定三个授权文件、`read_file`、`model_prompt.fable.privacy_first@1`、`claude-fable-5-2`、同一IntentSlice和Binary Rubric。每次使用独立工作区，保存事件Journal和Goal快照。
+- **真实结果**　5/5真实SVIP运行均为`completed/verified`，5/5`handoff_confirmed=true`，三个授权文件均存在并被确定性校验。五次均记录工程师模型为`claude-fable-5-2`，未出现Provider过滤、传输错误或`INCOMPLETE_REASONING`。
+- **原始证据**　`_temp/real-svip-fable52-multi3-long-5x-summary.json`，以及`_temp/real-durable-handoff-profile-fable52-multi-3`、`-1`至`-4`目录中的`journal/events.jsonl`和`journal/goal-state.json`。
+- **新增认识与边界**　该结果支持Fable 5.2在三个授权文件的稀疏交接夹具中保持完成能力，但本批上下文窗口没有实际触发压缩事件，因此不能外推为压缩期间的长会话稳定性，也不覆盖并行工程师、强杀恢复和写入冲突。
