@@ -5295,3 +5295,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　真实SVIP同一只读Goal夹具中，适配器物理上限1024时为2/5完成，提升到4096而保持请求上限2048后为5/5完成。该A/B只说明物理上限冲突会造成可观察的计划截断，不证明OI整体完成率提升。新增离线夹具验证有能力上限时`128→32`并标记裁剪、无能力上限时`128→128`且不标记裁剪，流式和非流式共4种路径通过。
 - **验证结果**　`test_model_transport_contract.py`与`test_web_chat_transport.py`共126项通过，`arch_guard.py`的7条规则通过，`git diff --check`通过。真实SVIP原始证据保留在`_temp/real-svip-full-goal-chain-evidence-2048-20261231-103113`和`_temp/real-svip-full-goal-chain-evidence-adapter4096-20261231-103627`。
 - **适用边界**　指标反映OI实际发送的`max_tokens`，不代表Provider一定遵守该上限，也不推断Provider内部缓存或计费语义。当前只修改OpenAI兼容适配器，Anthropic适配器仍需独立决定是否采用同名指标。
+
+### 2026-12-31 11:25　输出上限诊断的真实SVIP五次验收
+
+- **实验条件**　使用当前HEAD的OpenAI兼容适配器和真实`SVIP_BASE_URL`配置，固定`deepseek-v4.1-flash-1214`、同一无工具短任务、请求输出上限512，并注入能力快照`max_output_tokens=256`。连续5次真实HTTP请求，只记录归一化响应指标和错误类别。
+- **原始证据**　`_temp/real-svip-output-limit-metrics-20261231-110219.json`。
+- **结果**　5/5请求成功，5/5响应均记录`requested_output_tokens=512`、`effective_output_tokens=256`、`output_limit_clamped=true`。输入Token均35，输出Token为13、9、12、9、9，耗时2.667至4.066秒。`finish_reason`均为`stop`，`error_kind`为空，未出现Provider容量、内容过滤或传输错误。
+- **结论**　新增诊断字段已经从真实SVIP请求链路稳定产出，能够区分调用方请求预算和能力裁剪后的有效预算。该批次验证的是诊断可观察性，不把短任务成功外推成长程完成率或Provider实际遵守上限的证明。
