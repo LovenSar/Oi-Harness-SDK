@@ -231,7 +231,10 @@ class TaskStorageMixin:
 
     def commit_task_turn_with_goal_snapshot(
             self, task_id: str, expected_generation: int, status: str,
-            checkpoint_ref: str, goal_state: Mapping[str, Any]) -> bool:
+            checkpoint_ref: str, goal_state: Mapping[str, Any], *,
+            expected_snapshot_revision: int | None = None,
+            expected_snapshot_sha256: str | None = None,
+            expected_task_status: str | None = None) -> bool:
         """Commit task status and its Goal snapshot in one SQLite transaction.
 
         ``goal.json`` remains a projection file. The snapshot is the durable
@@ -247,15 +250,53 @@ class TaskStorageMixin:
             raise RuntimeStoreError("task checkpoint reference must be text")
         if not isinstance(goal_state, Mapping):
             raise RuntimeStoreError("goal state snapshot must be an object")
+        if ((expected_snapshot_revision is None)
+                != (expected_snapshot_sha256 is None)):
+            raise RuntimeStoreError(
+                "expected Goal snapshot revision and hash must be provided together")
+        if (expected_snapshot_revision is not None
+                and (type(expected_snapshot_revision) is not int
+                     or expected_snapshot_revision < 0)):
+            raise RuntimeStoreError(
+                "expected Goal snapshot revision must be non-negative")
+        if (expected_snapshot_sha256 is not None
+                and (not isinstance(expected_snapshot_sha256, str)
+                     or len(expected_snapshot_sha256) != 64)):
+            raise RuntimeStoreError(
+                "expected Goal snapshot hash must be a SHA-256 digest")
+        if (expected_task_status is not None
+                and expected_task_status not in TASK_STATUSES):
+            raise RuntimeStoreError("expected task status is not supported")
         state_json = encode_json(dict(goal_state))
         state_sha256 = hashlib.sha256(state_json.encode("utf-8")).hexdigest()
         now = time.time()
         with self._transaction() as db:
             snapshot_revision = int(goal_state.get("revision", 0))
             current_snapshot = db.execute(
-                "SELECT generation,revision FROM goal_snapshots WHERE task_id=?",
+                "SELECT generation,revision,state_sha256 "
+                "FROM goal_snapshots WHERE task_id=?",
                 (task_id,),
             ).fetchone()
+            if expected_snapshot_revision is not None:
+                if (current_snapshot is None
+                        or int(current_snapshot["generation"])
+                        != expected_generation
+                        or int(current_snapshot["revision"])
+                        != expected_snapshot_revision
+                        or current_snapshot["state_sha256"]
+                        != expected_snapshot_sha256
+                        or snapshot_revision <= expected_snapshot_revision):
+                    return False
+            if expected_task_status is not None:
+                current_task = db.execute(
+                    "SELECT generation,status FROM tasks WHERE id=?",
+                    (task_id,),
+                ).fetchone()
+                if (current_task is None
+                        or int(current_task["generation"])
+                        != expected_generation
+                        or current_task["status"] != expected_task_status):
+                    return False
             if (current_snapshot is not None
                     and int(current_snapshot["generation"]) == expected_generation
                     and snapshot_revision < int(current_snapshot["revision"])):

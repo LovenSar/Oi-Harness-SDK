@@ -329,6 +329,20 @@ class _ReconcileBridge(_BatchBridge):
         return [dict(record) for record in self.snapshot_records]
 
 
+class _NamedReconcileBridge(_ReconcileBridge):
+    def __init__(self, *, child_id: str,
+                 parent_run_id: str = "parent-run") -> None:
+        super().__init__(parent_run_id=parent_run_id)
+        self._named_child_id = child_id
+
+    def start_engineers(self, envelopes, **kwargs):
+        items = tuple(envelopes)
+        self.calls.append((items, dict(kwargs)))
+        future = _BatchFuture(self._named_child_id)
+        self.futures = [future]
+        return (future,)
+
+
 class _AutoReconcileBridge(_ReconcileBridge):
     def __init__(self, *, parent_run_id: str = "parent-run",
                  fail_once_child_ids=(), result_status: str = "completed") -> None:
@@ -1119,13 +1133,276 @@ class GoalWebContractTests(unittest.TestCase):
         session.goal_contract_bundle_set = bundle_set
         session._goal = {
             "goal_id": proposal["goal_id"],
+            "objective": first.intent_slice.objective,
+            "acceptance": first.intent_slice.acceptance,
             "generation": proposal["generation"],
+            "phase": "run",
+            "next_action": "await_model",
+            "beat_count": 0,
+            "checkpoint_ref": "",
+            "evidence_refs": [],
+            "reason": "",
+            "failure_classification": "",
+            "can_resume": False,
+            "task_id": "",
+            "task_status": "",
+            "task_generation": None,
             "contract_bound": True,
+            "intent_hash": first.intent_hash,
+            "envelope_hash": first.envelope_hash,
+            "handoff_id": first.handoff_id,
             "status": "running",
         }
         with session.lock:
             self.assertTrue(session._persist_goal_locked())
         return proposal
+
+    def _persist_parent_goal_projection(
+            self, session: ChatSession, bundle: GoalContractBundle, *,
+            status: str, phase: str, next_action: str, reason: str,
+            revision: int = 4) -> str:
+        parent_task_id = bundle.engineer_envelope.task_id
+        task_status = {
+            "running": "running",
+            "paused": "running",
+            "needs_reconciliation": "needs_reconciliation",
+            "completed": "completed",
+            "failed": "failed",
+            "cancelled": "cancelled",
+            "budget_exhausted": "failed",
+        }.get(status, "running")
+        state = GoalState(
+            status=status,
+            goal_id=bundle.intent_slice.parent_goal_id,
+            objective=bundle.intent_slice.objective,
+            acceptance=bundle.intent_slice.acceptance,
+            phase=phase,
+            next_action=next_action,
+            beat_count=2,
+            progress_revision=1,
+            stagnation_count=0,
+            failure_count=0,
+            evidence_refs=(),
+            checkpoint_ref="cp-parent",
+            reason=reason,
+            failure_classification="",
+            revision=revision,
+            intent_hash=bundle.intent_hash,
+            envelope_hash=bundle.envelope_hash,
+            handoff_id=bundle.handoff_id,
+            context_handoff=bundle.context_handoff,
+            handoff_confirmed=False,
+            task_id=parent_task_id,
+            task_generation=1,
+        )
+        parent_request_id = WebGoalTaskAdapter.request_id_for(
+            session.session_id, state.goal_id,
+            bundle.intent_slice.generation, parent_task_id)
+        existing = session.store.get_task(parent_task_id)
+        if existing is None:
+            session.store.create_task_with_goal_snapshot(
+                session.session_id, parent_task_id, parent_request_id,
+                {"max_tokens": 4096, "max_beats": 8}, state.to_dict(),
+                status=task_status, checkpoint_ref="cp-parent")
+        else:
+            committed = session.store.commit_task_turn_with_goal_snapshot(
+                parent_task_id, 1, task_status, "cp-parent", state.to_dict())
+            self.assertTrue(committed)
+        (session.journal_dir / "goal-state.json").write_text(
+            json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
+        web_status = ("budget_exceeded" if status == "budget_exhausted"
+                      else status)
+        with session.lock:
+            session._goal.update(
+                objective=state.objective,
+                acceptance=state.acceptance,
+                status=web_status,
+                phase=phase,
+                next_action=next_action,
+                beat_count=state.beat_count,
+                generation=bundle.intent_slice.generation,
+                checkpoint_ref=state.checkpoint_ref,
+                evidence_refs=list(state.evidence_refs),
+                reason=reason,
+                failure_classification="",
+                can_resume=status not in {
+                    "running", "completed", "failed", "cancelled"},
+                task_id=parent_task_id,
+                task_status=task_status,
+                task_generation=1,
+                run_id="parent-run",
+                contract_bound=True,
+                intent_hash=bundle.intent_hash,
+                envelope_hash=bundle.envelope_hash,
+                handoff_id=bundle.handoff_id,
+            )
+            self.assertTrue(session._persist_goal_locked())
+        return parent_task_id
+
+    def _assert_parent_goal_failure_projection(
+            self, session: ChatSession, parent_task_id: str, *,
+            status: str, phase: str, next_action: str,
+            classification: str, task_status: str) -> None:
+        web_status = ("budget_exceeded" if status == "budget_exhausted"
+                      else status)
+        goal = session.goal_snapshot()["goal"]
+        self.assertEqual(goal["status"], web_status)
+        self.assertEqual(goal["phase"], phase)
+        self.assertEqual(goal["next_action"], next_action)
+        self.assertEqual(goal["failure_classification"], classification)
+        self.assertTrue(goal["can_resume"])
+        self.assertEqual(goal["task_status"], task_status)
+        persisted = json.loads(
+            session._goal_path().read_text(encoding="utf-8"))
+        self.assertEqual(persisted["goal"]["status"], web_status)
+        self.assertEqual(persisted["goal"]["phase"], phase)
+        self.assertEqual(persisted["goal"]["next_action"], next_action)
+        self.assertEqual(
+            persisted["goal"]["failure_classification"], classification)
+        durable = GoalState.from_dict(json.loads(
+            (session.journal_dir / "goal-state.json").read_text(
+                encoding="utf-8")))
+        self.assertEqual(durable.status, status)
+        self.assertEqual(durable.phase, phase)
+        self.assertEqual(durable.next_action, next_action)
+        self.assertEqual(durable.failure_classification, classification)
+        self.assertGreater(durable.revision, 4)
+        snapshot = session.store.get_goal_snapshot(parent_task_id)
+        self.assertIsNotNone(snapshot)
+        snapshot_state = GoalState.from_dict(snapshot["state"])
+        self.assertEqual(snapshot_state.status, status)
+        self.assertEqual(snapshot_state.phase, phase)
+        self.assertEqual(snapshot_state.next_action, next_action)
+        self.assertEqual(
+            snapshot_state.failure_classification, classification)
+        self.assertEqual(snapshot_state.revision, durable.revision)
+        self.assertEqual(snapshot["revision"], durable.revision)
+        task = session.store.get_task(parent_task_id)
+        self.assertIsNotNone(task)
+        self.assertEqual(task["status"], task_status)
+
+    def _start_batch_for_goal_projection(
+            self, session: ChatSession, bundle: GoalContractBundle,
+            proposal: dict) -> tuple[_ReconcileBridge, str, str]:
+        bridge = _ReconcileBridge(parent_run_id="parent-run")
+        bridge.finish_run = lambda: None
+        session.subagent_bridge = bridge
+        session.busy = True
+        session.active_run_id = "parent-run"
+        started = session.goal_action({
+            "action": "start_engineer_batch",
+            "proposal_id": proposal["proposal_id"],
+            "bundle_set_hash": proposal["bundle_set_hash"],
+            "task_ids": [bundle.engineer_envelope.task_id],
+        })
+        self.assertTrue(started["ok"])
+        return (
+            bridge,
+            started["batch_id"],
+            started["children"][0]["child_id"],
+        )
+
+    def _parent_goal_projection_fixture(
+            self, tmp: str, *, task_id: str, busy: bool = False,
+            parent_status: str = "paused",
+            parent_phase: str = "verification",
+            parent_next_action: str = "verify",
+    ) -> tuple[ChatSession, GoalContractBundle, _ReconcileBridge, dict,
+               str, str, str]:
+        profile = self._engineer_profile()
+        bundle = self._bundle(task_id, profile)
+        session = ChatSession(
+            Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+        proposal = self._persist_approved_batch_proposal(session, (bundle,))
+        bridge, batch_id, child_id = self._start_batch_for_goal_projection(
+            session, bundle, proposal)
+        parent_task_id = self._persist_parent_goal_projection(
+            session, bundle,
+            status=parent_status,
+            phase=parent_phase,
+            next_action=parent_next_action,
+            reason="awaiting_engineer_batch",
+        )
+        with session.lock:
+            session.busy = busy
+            session.active_run_id = "parent-run" if busy else ""
+        return (
+            session, bundle, bridge, proposal, batch_id,
+            parent_task_id, child_id,
+        )
+
+    def _two_batch_goal_projection_fixture(
+            self, tmp: str, *, task_id: str,
+    ) -> tuple[ChatSession, GoalContractBundle, _ReconcileBridge, dict,
+               tuple[str, str], tuple[str, str], str]:
+        profile = self._engineer_profile()
+        bundles = (
+            self._bundle(
+                f"{task_id}-a", profile, intent_id="intent-a",
+                step_id="step-a", path="workspace/a.txt"),
+            self._bundle(
+                f"{task_id}-b", profile, intent_id="intent-b",
+                step_id="step-b", path="workspace/b.txt"),
+        )
+        session = ChatSession(
+            Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+        proposal = self._persist_approved_batch_proposal(session, bundles)
+        first_bridge = _NamedReconcileBridge(child_id="child-a")
+        second_bridge = _NamedReconcileBridge(child_id="child-b")
+        first_bridge.finish_run = lambda: None
+        second_bridge.finish_run = lambda: None
+        with patch.object(session, "_start_engineer_batch_monitor"):
+            with session.lock:
+                session.subagent_bridge = first_bridge
+                session.busy = True
+                session.active_run_id = "parent-run"
+            first = session.goal_action({
+                "action": "start_engineer_batch",
+                "proposal_id": proposal["proposal_id"],
+                "bundle_set_hash": proposal["bundle_set_hash"],
+                "task_ids": [bundles[0].engineer_envelope.task_id],
+            })
+            self.assertTrue(first["ok"])
+            with session.lock:
+                session.subagent_bridge = second_bridge
+            second = session.goal_action({
+                "action": "start_engineer_batch",
+                "proposal_id": proposal["proposal_id"],
+                "bundle_set_hash": proposal["bundle_set_hash"],
+                "task_ids": [bundles[1].engineer_envelope.task_id],
+            })
+            self.assertTrue(second["ok"])
+        parent_task_id = self._persist_parent_goal_projection(
+            session, bundles[0],
+            status="paused", phase="verification",
+            next_action="verify", reason="awaiting_engineer_batch",
+        )
+        with session.lock:
+            session.busy = False
+            session.active_run_id = ""
+        return (
+            session, bundles[0], second_bridge, proposal,
+            (first["batch_id"], first["children"][0]["child_id"]),
+            (second["batch_id"], second["children"][0]["child_id"]),
+            parent_task_id,
+        )
+
+    @staticmethod
+    def _parent_goal_projection_snapshot(
+            session: ChatSession, parent_task_id: str) -> dict[str, Any]:
+        durable = json.loads(
+            (session.journal_dir / "goal-state.json").read_text(
+                encoding="utf-8"))
+        snapshot = session.store.get_goal_snapshot(parent_task_id)
+        task = session.store.get_task(parent_task_id)
+        return {
+            "goal": dict(session._goal or {}),
+            "goal_file": json.loads(
+                session._goal_path().read_text(encoding="utf-8")),
+            "durable": durable,
+            "snapshot": snapshot,
+            "task": task,
+        }
 
     def _bound_failed_goal_session(
             self, tmp: str, adapter, *,
@@ -11186,6 +11463,917 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_reconcile_engineer_batch_projects_safe_failures_to_parent_goal(self):
+        cases = (
+            ("MODEL_REFUSAL", "unknown", "paused", "safety",
+             "report_refusal", "running"),
+            ("PROVIDER_CONTENT_FILTER", "unknown", "paused", "safety",
+             "report_provider_filter", "running"),
+            ("INCOMPLETE_REASONING", "unknown", "paused", "incomplete",
+             "review_or_retry", "running"),
+            ("MISSING_AUTHORIZATION", "unknown", "paused", "authorization",
+             "request_authorization", "running"),
+            ("AMBIGUOUS_REQUEST", "unknown", "paused", "clarification",
+             "request_clarification", "running"),
+            ("CAPABILITY_GAP", "unknown", "paused", "capability",
+             "resolve_capability_gap", "running"),
+            ("TRANSPORT_ERROR", "connection", "failed", "error",
+             "recover", "failed"),
+            ("FORMAT_ERROR", "protocol", "failed", "error",
+             "recover", "failed"),
+            ("UNKNOWN_ERROR", "unknown", "failed", "error",
+             "recover", "failed"),
+        )
+        for (classification, error_code, status, phase, next_action,
+             task_status) in cases:
+            with self.subTest(classification=classification):
+                with TemporaryDirectory() as tmp:
+                    fixture = self._parent_goal_projection_fixture(
+                        tmp, task_id=f"task-{classification.lower()}")
+                    (session, _bundle, bridge, _proposal, batch_id,
+                     parent_task_id, child_id) = fixture
+                    try:
+                        bridge.snapshot_records = [{
+                            "child_id": child_id,
+                            "status": "failed",
+                            "classification": classification,
+                            "error_code": error_code,
+                            "error": "ERROR_SECRET",
+                            "credential": "TOKEN_SECRET",
+                        }]
+                        result = session.goal_action({
+                            "action": "reconcile_engineer_batch",
+                            "batch_id": batch_id,
+                        })
+                        self.assertTrue(result["ok"])
+                        self.assertEqual(
+                            result["classification"], classification)
+                        self._assert_parent_goal_failure_projection(
+                            session, parent_task_id,
+                            status=status, phase=phase,
+                            next_action=next_action,
+                            classification=classification,
+                            task_status=task_status,
+                        )
+                        public = json.dumps(
+                            {"result": result, "goal": session.goal_snapshot()},
+                            ensure_ascii=False)
+                        self.assertNotIn("ERROR_SECRET", public)
+                        self.assertNotIn("TOKEN_SECRET", public)
+                    finally:
+                        session.close()
+
+    def test_reconcile_engineer_batch_projects_budget_exhaustion_to_parent_goal(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-budget-parent")
+            try:
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "budget_exceeded",
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["classification"], "BUDGET_EXCEEDED")
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="budget_exhausted", phase="budget",
+                    next_action="revise_budget",
+                    classification="BUDGET_EXCEEDED",
+                    task_status="failed",
+                )
+            finally:
+                session.close()
+
+    def test_reconcile_engineer_batch_does_not_overwrite_stale_parent_projection(self):
+        cases = (
+            "completed", "cancelled", "goal_id", "contract_hash",
+            "task_generation",
+        )
+        for mutation in cases:
+            with self.subTest(mutation=mutation):
+                with TemporaryDirectory() as tmp:
+                    fixture = self._parent_goal_projection_fixture(
+                        tmp, task_id=f"task-stale-{mutation}")
+                    (session, _bundle, bridge, _proposal, batch_id,
+                     parent_task_id, child_id) = fixture
+                    try:
+                        if mutation in {"completed", "cancelled"}:
+                            self._persist_parent_goal_projection(
+                                session, _bundle,
+                                status=mutation,
+                                phase="done" if mutation == "completed"
+                                else "stopped",
+                                next_action="" if mutation == "completed"
+                                else "resume",
+                                reason="sealed-parent",
+                            )
+                            with session.lock:
+                                session.busy = False
+                                session.active_run_id = ""
+                        elif mutation == "goal_id":
+                            with session.lock:
+                                session._goal["goal_id"] = "other-goal"
+                                self.assertTrue(
+                                    session._persist_goal_locked())
+                        elif mutation == "contract_hash":
+                            with session.lock:
+                                session._goal["intent_hash"] = "b" * 64
+                                self.assertTrue(
+                                    session._persist_goal_locked())
+                        else:
+                            with session.lock:
+                                session._goal["task_generation"] = 2
+                                self.assertTrue(
+                                    session._persist_goal_locked())
+                        before = self._parent_goal_projection_snapshot(
+                            session, parent_task_id)
+                        bridge.snapshot_records = [{
+                            "child_id": child_id,
+                            "status": "failed",
+                            "classification": "MODEL_REFUSAL",
+                            "error_code": "unknown",
+                        }]
+                        result = session.goal_action({
+                            "action": "reconcile_engineer_batch",
+                            "batch_id": batch_id,
+                        })
+                        self.assertTrue(result["ok"])
+                        self.assertEqual(
+                            result["classification"], "MODEL_REFUSAL")
+                        after = self._parent_goal_projection_snapshot(
+                            session, parent_task_id)
+                        self.assertEqual(after, before)
+                    finally:
+                        session.close()
+
+    def test_reconcile_engineer_batch_defers_failure_until_parent_run_ends(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-active-parent", busy=True,
+                parent_status="running", parent_phase="run",
+                parent_next_action="await_model")
+            try:
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "PROVIDER_CONTENT_FILTER",
+                    "error_code": "unknown",
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertTrue(result["ok"])
+                self.assertEqual(
+                    result["classification"], "PROVIDER_CONTENT_FILTER")
+                self.assertEqual(
+                    self._parent_goal_projection_snapshot(
+                        session, parent_task_id),
+                    before,
+                )
+
+                with session.lock:
+                    session.busy = False
+                    session.active_run_id = ""
+                self._persist_parent_goal_projection(
+                    session, _bundle,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_reconcile")
+                self.assertEqual(
+                    session._flush_engineer_batch_failure_projections(
+                        parent_run_id="parent-run"),
+                    1,
+                )
+
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="paused", phase="safety",
+                    next_action="report_provider_filter",
+                    classification="PROVIDER_CONTENT_FILTER",
+                    task_status="running",
+                )
+            finally:
+                session.close()
+
+    def test_auto_reconcile_flushes_failure_only_after_parent_run_ends(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-auto-active-parent", busy=True,
+                parent_status="running", parent_phase="run",
+                parent_next_action="await_model")
+            try:
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+
+                session._auto_reconcile_engineer_batches("parent-run")
+
+                stored = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(stored["status"], "failed")
+                self.assertEqual(
+                    self._parent_goal_projection_snapshot(
+                        session, parent_task_id),
+                    before,
+                )
+
+                with session.lock:
+                    session.busy = False
+                    session.active_run_id = ""
+                self._persist_parent_goal_projection(
+                    session, _bundle,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_reconcile")
+                applied = session._flush_engineer_batch_failure_projections(
+                    "parent-run")
+
+                self.assertEqual(applied, 1)
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="paused", phase="safety",
+                    next_action="report_refusal",
+                    classification="MODEL_REFUSAL",
+                    task_status="running",
+                )
+            finally:
+                session.close()
+
+    def test_reconcile_defers_failure_while_goal_status_is_running(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-running-status-parent", busy=False,
+                parent_status="running", parent_phase="run",
+                parent_next_action="await_model")
+            try:
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "TRANSPORT_ERROR",
+                    "error_code": "connection",
+                }]
+
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+
+                self.assertTrue(result["ok"])
+                self.assertEqual(
+                    self._parent_goal_projection_snapshot(
+                        session, parent_task_id),
+                    before,
+                )
+                self.assertEqual(
+                    session._flush_engineer_batch_failure_projections(
+                        "parent-run"),
+                    0,
+                )
+                self.assertEqual(
+                    self._parent_goal_projection_snapshot(
+                        session, parent_task_id),
+                    before,
+                )
+                self._persist_parent_goal_projection(
+                    session, _bundle,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_reconcile")
+                self.assertEqual(
+                    session._flush_engineer_batch_failure_projections(
+                        "parent-run"),
+                    1,
+                )
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="failed", phase="error", next_action="recover",
+                    classification="TRANSPORT_ERROR", task_status="failed",
+                )
+            finally:
+                session.close()
+
+    def test_failed_batch_projection_replays_after_process_restart(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-restart-projection", busy=True,
+                parent_status="running", parent_phase="run",
+                parent_next_action="await_model")
+            bridge.snapshot_records = [{
+                "child_id": child_id,
+                "status": "failed",
+                "classification": "MODEL_REFUSAL",
+                "error_code": "unknown",
+            }]
+            result = session.goal_action({
+                "action": "reconcile_engineer_batch",
+                "batch_id": batch_id,
+            })
+            self.assertEqual(result["parent_projection_status"], "deferred")
+            pending = session.store.get_engineer_batch(batch_id)
+            self.assertEqual(
+                pending["outcome"]["parent_projection"], "pending")
+            before = session.store.get_goal_snapshot(parent_task_id)
+            session.close()
+
+            restarted = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                replay = restarted.store.get_engineer_batch(batch_id)
+                self.assertEqual(
+                    replay["outcome"]["parent_projection"], "applied")
+                self._assert_parent_goal_failure_projection(
+                    restarted, parent_task_id,
+                    status="paused", phase="safety",
+                    next_action="report_refusal",
+                    classification="MODEL_REFUSAL",
+                    task_status="running",
+                )
+                after = restarted.store.get_goal_snapshot(parent_task_id)
+                self.assertEqual(
+                    after["revision"], before["revision"] + 1)
+            finally:
+                restarted.close()
+
+    def test_failed_batch_projection_repairs_after_sqlite_commit_before_files(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-sqlite-before-files")
+            try:
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+                with patch.object(
+                        session,
+                        "_write_parent_failure_projection_locked",
+                        return_value=False):
+                    result = session.goal_action({
+                        "action": "reconcile_engineer_batch",
+                        "batch_id": batch_id,
+                    })
+                self.assertEqual(
+                    result["parent_projection_status"], "failed")
+                stored = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(
+                    stored["outcome"]["parent_projection"], "pending")
+                committed = session.store.get_goal_snapshot(parent_task_id)
+                self.assertEqual(
+                    committed["state"]["failure_classification"],
+                    "MODEL_REFUSAL",
+                )
+                self.assertEqual(
+                    committed["revision"],
+                    before["snapshot"]["revision"] + 1,
+                )
+                self.assertEqual(
+                    json.loads((session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8")),
+                    before["durable"],
+                )
+                self.assertEqual(
+                    self._flush_for_test(session, "parent-run"),
+                    1,
+                )
+                self.assertEqual(
+                    session.store.get_goal_snapshot(parent_task_id)["revision"],
+                    committed["revision"],
+                )
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="paused", phase="safety",
+                    next_action="report_refusal",
+                    classification="MODEL_REFUSAL",
+                    task_status="running",
+                )
+            finally:
+                session.close()
+
+    def test_failed_batch_projection_repairs_after_state_projection_write_failure(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-state-file-write-failure")
+            try:
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+                with patch(
+                        "harness.tools.web_chat.server."
+                        "GoalController._replace_state_projection",
+                        side_effect=OSError("state projection write failed")):
+                    result = session.goal_action({
+                        "action": "reconcile_engineer_batch",
+                        "batch_id": batch_id,
+                    })
+                self.assertEqual(
+                    result["parent_projection_status"], "failed")
+                stored = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(
+                    stored["outcome"]["parent_projection"], "pending")
+                committed = session.store.get_goal_snapshot(parent_task_id)
+                self.assertEqual(
+                    committed["state"]["failure_classification"],
+                    "MODEL_REFUSAL",
+                )
+                self.assertEqual(
+                    committed["revision"],
+                    before["snapshot"]["revision"] + 1,
+                )
+                self.assertEqual(
+                    json.loads((session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8")),
+                    before["durable"],
+                )
+                self.assertEqual(
+                    self._flush_for_test(session, "parent-run"),
+                    1,
+                )
+                self.assertEqual(
+                    session.store.get_goal_snapshot(parent_task_id)["revision"],
+                    committed["revision"],
+                )
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="paused", phase="safety",
+                    next_action="report_refusal",
+                    classification="MODEL_REFUSAL",
+                    task_status="running",
+                )
+            finally:
+                session.close()
+
+    @staticmethod
+    def _flush_for_test(session: ChatSession, parent_run_id: str) -> int:
+        return session._flush_engineer_batch_failure_projections(parent_run_id)
+
+    def test_failed_batch_projection_does_not_overwrite_failed_parent_task(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-failed-parent-guard")
+            try:
+                self.assertTrue(session.store.commit_task_turn(
+                    parent_task_id, 1, "failed"))
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertEqual(
+                    result["parent_projection_status"], "rejected")
+                stored = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(
+                    stored["outcome"]["parent_projection"], "rejected")
+                self.assertEqual(
+                    self._parent_goal_projection_snapshot(
+                        session, parent_task_id),
+                    before,
+                )
+            finally:
+                session.close()
+
+    def test_failed_batch_projection_does_not_reopen_failed_parent_task(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-failed-parent-reopen-guard")
+            try:
+                snapshot = session.store.get_goal_snapshot(parent_task_id)
+                state = GoalState.from_dict(snapshot["state"])
+                state.status = "failed"
+                state.phase = "error"
+                state.next_action = "recover"
+                state.failure_classification = "TRANSPORT_ERROR"
+                state.reason = "TRANSPORT_ERROR"
+                state.revision = int(snapshot["revision"]) + 1
+                self.assertTrue(
+                    session.store.commit_task_turn_with_goal_snapshot(
+                        parent_task_id,
+                        int(state.task_generation),
+                        "failed",
+                        state.checkpoint_ref,
+                        state.to_dict(),
+                    )
+                )
+                before = session.store.get_goal_snapshot(parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertEqual(
+                    result["parent_projection_status"], "rejected")
+                self.assertEqual(
+                    session.store.get_goal_snapshot(parent_task_id),
+                    before,
+                )
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "failed",
+                )
+            finally:
+                session.close()
+
+    def test_failed_batch_projection_respects_budget_exceeded_alias(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-budget-alias-guard")
+            try:
+                with session.lock:
+                    session._goal["status"] = "budget_exceeded"
+                    self.assertTrue(session._persist_goal_locked())
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertEqual(
+                    result["parent_projection_status"], "rejected")
+                self.assertEqual(
+                    self._parent_goal_projection_snapshot(
+                        session, parent_task_id),
+                    before,
+                )
+            finally:
+                session.close()
+
+    def test_failed_batch_projection_defers_on_running_monitor_cleanup(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-running-monitor", busy=False,
+                parent_status="running", parent_phase="run",
+                parent_next_action="await_model")
+            try:
+                before = self._parent_goal_projection_snapshot(
+                    session, parent_task_id)
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "TRANSPORT_ERROR",
+                    "error_code": "connection",
+                }]
+                self.assertTrue(session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })["ok"])
+                finishes = []
+                bridge.finish_run = lambda: finishes.append(1)
+                with patch(
+                        "harness.tools.web_chat.server.time.sleep",
+                        return_value=None):
+                    session._finish_engineer_batch_parent_if_idle(
+                        "parent-run", bridge)
+                self.assertEqual(len(finishes), 1)
+                self.assertEqual(
+                    self._parent_goal_projection_snapshot(
+                        session, parent_task_id),
+                    before,
+                )
+                self.assertEqual(
+                    session.store.get_engineer_batch(batch_id)["outcome"][
+                        "parent_projection"],
+                    "pending",
+                )
+                self._persist_parent_goal_projection(
+                    session, _bundle,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_reconcile")
+                with patch(
+                        "harness.tools.web_chat.server.time.sleep",
+                        return_value=None):
+                    session._finish_engineer_batch_parent_if_idle(
+                        "parent-run", bridge)
+                self.assertEqual(len(finishes), 2)
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="failed", phase="error",
+                    next_action="recover",
+                    classification="TRANSPORT_ERROR",
+                    task_status="failed",
+                )
+            finally:
+                session.close()
+
+    def test_duplicate_failure_reconcile_keeps_first_classification(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-duplicate-projection")
+            try:
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+                first = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertEqual(
+                    first["parent_projection_status"], "applied")
+                snapshot = session.store.get_goal_snapshot(parent_task_id)
+                goal_events = sum(
+                    1 for event in session.hub.snapshot()
+                    if event.get("kind") == "goal_state")
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "FORMAT_ERROR",
+                    "error_code": "protocol",
+                }]
+                second = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertEqual(second["classification"], "MODEL_REFUSAL")
+                self.assertEqual(
+                    second["parent_projection_status"], "applied")
+                stored = session.store.get_engineer_batch(batch_id)
+                self.assertEqual(
+                    stored["outcome"]["classification"], "MODEL_REFUSAL")
+                self.assertEqual(
+                    stored["outcome"]["parent_projection"], "applied")
+                after = session.store.get_goal_snapshot(parent_task_id)
+                self.assertEqual(
+                    after["revision"], snapshot["revision"])
+                self.assertEqual(
+                    sum(
+                        1 for event in session.hub.snapshot()
+                        if event.get("kind") == "goal_state"),
+                    goal_events,
+                )
+            finally:
+                session.close()
+
+    def test_failed_batch_projection_uses_highest_child_priority(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            first = self._bundle(
+                "task-priority-a", profile, intent_id="intent-priority-a",
+                step_id="step-priority-a", path="workspace/a.txt")
+            second = self._bundle(
+                "task-priority-b", profile, intent_id="intent-priority-b",
+                step_id="step-priority-b", path="workspace/b.txt")
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, (first, second))
+                bridge = _ReconcileBridge()
+                bridge.finish_run = lambda: None
+                with patch.object(session, "_start_engineer_batch_monitor"):
+                    with session.lock:
+                        session.subagent_bridge = bridge
+                        session.busy = True
+                        session.active_run_id = "parent-run"
+                    started = session.goal_action({
+                        "action": "start_engineer_batch",
+                        "proposal_id": proposal["proposal_id"],
+                        "bundle_set_hash": proposal["bundle_set_hash"],
+                        "task_ids": [
+                            first.engineer_envelope.task_id,
+                            second.engineer_envelope.task_id,
+                        ],
+                    })
+                    self.assertTrue(started["ok"])
+                child_ids = [
+                    child["child_id"] for child in started["children"]]
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, first,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_engineer_batch")
+                with session.lock:
+                    session.busy = False
+                    session.active_run_id = ""
+                bridge.snapshot_records = [
+                    {
+                        "child_id": child_ids[0],
+                        "status": "failed",
+                        "classification": "TRANSPORT_ERROR",
+                        "error_code": "connection",
+                    },
+                    {
+                        "child_id": child_ids[1],
+                        "status": "budget_exceeded",
+                    },
+                ]
+                result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": started["batch_id"],
+                })
+                self.assertEqual(result["classification"], "BUDGET_EXCEEDED")
+                self.assertEqual(
+                    result["classifications"],
+                    ["BUDGET_EXCEEDED", "TRANSPORT_ERROR"],
+                )
+                stored = session.store.get_engineer_batch(
+                    started["batch_id"])
+                self.assertEqual(
+                    stored["outcome"]["classifications"],
+                    ["BUDGET_EXCEEDED", "TRANSPORT_ERROR"],
+                )
+                self._assert_parent_goal_failure_projection(
+                    session, parent_task_id,
+                    status="budget_exhausted", phase="budget",
+                    next_action="revise_budget",
+                    classification="BUDGET_EXCEEDED",
+                    task_status="failed",
+                )
+            finally:
+                session.close()
+
+    def test_failed_batch_merge_is_order_independent(self):
+        observations = []
+        for first_classification, second_classification in (
+                ("TRANSPORT_ERROR", "MODEL_REFUSAL"),
+                ("MODEL_REFUSAL", "TRANSPORT_ERROR")):
+            with self.subTest(
+                    first=first_classification,
+                    second=second_classification):
+                with TemporaryDirectory() as tmp:
+                    (session, _bundle, bridge, _proposal,
+                     first_batch, second_batch,
+                     parent_task_id) = (
+                        self._two_batch_goal_projection_fixture(
+                            tmp, task_id=(
+                                f"task-order-{first_classification.lower()}")))
+                    try:
+                        error_codes = {
+                            "TRANSPORT_ERROR": "connection",
+                            "MODEL_REFUSAL": "unknown",
+                        }
+                        bridge.snapshot_records = [
+                            {
+                                "child_id": first_batch[1],
+                                "status": "failed",
+                                "classification": first_classification,
+                                "error_code": error_codes[
+                                    first_classification],
+                            },
+                            {
+                                "child_id": second_batch[1],
+                                "status": "failed",
+                                "classification": second_classification,
+                                "error_code": error_codes[
+                                    second_classification],
+                            },
+                        ]
+                        first_result = session.goal_action({
+                            "action": "reconcile_engineer_batch",
+                            "batch_id": first_batch[0],
+                        })
+                        self.assertEqual(
+                            first_result["parent_projection_status"],
+                            "deferred",
+                        )
+                        second_result = session.goal_action({
+                            "action": "reconcile_engineer_batch",
+                            "batch_id": second_batch[0],
+                        })
+                        self.assertTrue(second_result["ok"])
+                        self.assertEqual(
+                            session._flush_engineer_batch_failure_projections(
+                                "parent-run"),
+                            1,
+                        )
+                        snapshot = session.store.get_goal_snapshot(
+                            parent_task_id)
+                        state = GoalState.from_dict(snapshot["state"])
+                        task = session.store.get_task(parent_task_id)
+                        observations.append((
+                            state.status,
+                            state.phase,
+                            state.next_action,
+                            state.failure_classification,
+                            task["status"],
+                        ))
+                    finally:
+                        session.close()
+        self.assertEqual(observations[0], observations[1])
+        self.assertEqual(
+            observations[0],
+            ("paused", "safety", "report_refusal",
+             "MODEL_REFUSAL", "running"),
+        )
+
+    def test_cross_session_failure_projection_is_strictly_idempotent(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundle, bridge, _proposal, batch_id,
+             parent_task_id, child_id) = self._parent_goal_projection_fixture(
+                tmp, task_id="task-cross-session", busy=True,
+                parent_status="running", parent_phase="run",
+                parent_next_action="await_model")
+            second = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                bridge.snapshot_records = [{
+                    "child_id": child_id,
+                    "status": "failed",
+                    "classification": "MODEL_REFUSAL",
+                    "error_code": "unknown",
+                }]
+                first_result = session.goal_action({
+                    "action": "reconcile_engineer_batch",
+                    "batch_id": batch_id,
+                })
+                self.assertEqual(
+                    first_result["parent_projection_status"], "deferred")
+                with session.lock:
+                    session.busy = False
+                    session.active_run_id = ""
+                self._persist_parent_goal_projection(
+                    session, _bundle,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_reconcile")
+                stale_batch = session.store.get_engineer_batch(batch_id)
+                before = session.store.get_goal_snapshot(parent_task_id)
+                barrier = threading.Barrier(2)
+                results = []
+
+                def project(target: ChatSession) -> None:
+                    barrier.wait(timeout=5)
+                    results.append(
+                        target._project_engineer_batch_failure(stale_batch))
+
+                threads = [
+                    threading.Thread(target=project, args=(target,))
+                    for target in (session, second)
+                ]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(timeout=5)
+                self.assertEqual(len(results), 2)
+                self.assertEqual(
+                    [item["parent_projection_status"] for item in results],
+                    ["applied", "applied"],
+                )
+                after = session.store.get_goal_snapshot(parent_task_id)
+                self.assertEqual(
+                    after["revision"], before["revision"] + 1)
+                self.assertEqual(
+                    after["state"]["failure_classification"],
+                    "MODEL_REFUSAL",
+                )
+                goal_events = sum(
+                    sum(
+                        1 for event in target.hub.snapshot()
+                        if event.get("kind") == "goal_state"
+                    )
+                    for target in (session, second)
+                )
+                self.assertEqual(goal_events, 1)
+            finally:
+                second.close()
+                session.close()
+
     def test_reconcile_engineer_batch_keeps_grade_when_one_child_budget_exhausts(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
@@ -11284,7 +12472,7 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
-    def test_reconcile_failed_snapshot_projects_first_safe_failure_without_leaks(self):
+    def test_reconcile_failed_snapshot_projects_highest_safe_failure_without_leaks(self):
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
             first = self._bundle(
@@ -11353,12 +12541,12 @@ class GoalWebContractTests(unittest.TestCase):
                 })
 
                 self.assertTrue(result["ok"])
-                self.assertEqual(result["classification"], "TRANSPORT_ERROR")
-                self.assertEqual(result["error_code"], "connection")
+                self.assertEqual(result["classification"], "MODEL_REFUSAL")
+                self.assertEqual(result["error_code"], "unknown")
                 event = next(item for item in reversed(session.hub.snapshot())
                              if item["kind"] == "engineer_batch_reconciled")
-                self.assertEqual(event["classification"], "TRANSPORT_ERROR")
-                self.assertEqual(event["error_code"], "connection")
+                self.assertEqual(event["classification"], "MODEL_REFUSAL")
+                self.assertEqual(event["error_code"], "unknown")
                 stored = session.store.get_engineer_batch(started["batch_id"])
                 self.assertEqual(stored["status"], "failed")
                 self.assertNotIn("classification", stored["children"][0])

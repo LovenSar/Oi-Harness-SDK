@@ -1137,6 +1137,126 @@ class EngineerBatchStorageTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_reconcile_persists_failure_projection_and_marks_once(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                store.update_engineer_batch(
+                    "web-chat", "batch-1", "running",
+                    children=self._children("running"),
+                    expected_status="starting")
+                pending_outcome = {
+                    "classification": "MODEL_REFUSAL",
+                    "classifications": [
+                        "TRANSPORT_ERROR", "MODEL_REFUSAL",
+                    ],
+                    "error_code": "unknown",
+                    "parent_projection": "pending",
+                }
+                failed = store.reconcile_engineer_batch(
+                    "web-chat", "batch-1",
+                    self._reconcile_children("failed"),
+                    expected_status="running",
+                    outcome=pending_outcome,
+                )
+                self.assertEqual(failed["status"], "failed")
+                self.assertEqual(failed["outcome"], {
+                    **pending_outcome,
+                    "classifications": [
+                        "MODEL_REFUSAL", "TRANSPORT_ERROR",
+                    ],
+                })
+
+                repeated = store.reconcile_engineer_batch(
+                    "web-chat", "batch-1",
+                    self._reconcile_children("failed"),
+                    expected_status="failed",
+                    outcome={
+                        "classification": "FORMAT_ERROR",
+                        "parent_projection": "pending",
+                    },
+                )
+                self.assertEqual(repeated["outcome"], failed["outcome"])
+
+                applied = store.mark_engineer_batch_parent_projection(
+                    "web-chat", "batch-1", failed["outcome"], "applied")
+                self.assertEqual(
+                    applied["outcome"]["parent_projection"], "applied")
+                self.assertEqual(
+                    store.mark_engineer_batch_parent_projection(
+                        "web-chat", "batch-1", failed["outcome"], "applied"
+                    )["outcome"]["parent_projection"],
+                    "applied",
+                )
+                with self.assertRaises(RuntimeStoreError):
+                    store.mark_engineer_batch_parent_projection(
+                        "web-chat", "batch-1", applied["outcome"], "rejected")
+            finally:
+                store.close()
+
+    def test_strict_goal_snapshot_cas_rejects_same_revision_and_hash_mismatch(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                state = {"revision": 3, "status": "running", "marker": "a"}
+                store.create_task_with_goal_snapshot(
+                    "web-chat", "task-1", "request-1",
+                    {"max_tokens": 8}, state, status="running")
+                snapshot = store.get_goal_snapshot("task-1")
+                self.assertIsNotNone(snapshot)
+                self.assertFalse(store.commit_task_turn_with_goal_snapshot(
+                    "task-1", 1, "failed", "",
+                    {"revision": 3, "status": "failed", "marker": "b"},
+                    expected_snapshot_revision=snapshot["revision"],
+                    expected_snapshot_sha256=snapshot["state_sha256"],
+                    expected_task_status="running",
+                ))
+                self.assertFalse(store.commit_task_turn_with_goal_snapshot(
+                    "task-1", 1, "failed", "",
+                    {"revision": 4, "status": "failed", "marker": "b"},
+                    expected_snapshot_revision=snapshot["revision"],
+                    expected_snapshot_sha256="0" * 64,
+                    expected_task_status="running",
+                ))
+                self.assertTrue(store.commit_task_turn_with_goal_snapshot(
+                    "task-1", 1, "failed", "",
+                    {"revision": 4, "status": "failed", "marker": "b"},
+                    expected_snapshot_revision=snapshot["revision"],
+                    expected_snapshot_sha256=snapshot["state_sha256"],
+                    expected_task_status="running",
+                ))
+                committed = store.get_goal_snapshot("task-1")
+                self.assertEqual(committed["revision"], 4)
+                self.assertEqual(committed["state"]["marker"], "b")
+                self.assertEqual(store.get_task("task-1")["status"], "failed")
+            finally:
+                store.close()
+
+    def test_corrupt_outcome_is_revalidated_before_projection(self):
+        with TemporaryDirectory() as root:
+            store = SQLiteRuntimeStore(Path(root) / "runtime.sqlite3")
+            try:
+                self._create_session(store)
+                self._create(store)
+                with store._transaction() as db:
+                    db.execute(
+                        "UPDATE engineer_batches SET outcome_json=? "
+                        "WHERE batch_id=?",
+                        (json.dumps({
+                            "classification": "MODEL_REFUSAL",
+                            "parent_projection": "executed",
+                        }), "batch-1"),
+                    )
+                with self.assertRaisesRegex(
+                        RuntimeStoreError,
+                        "^engineer batch parent_projection is not supported$"):
+                    store.get_engineer_batch("batch-1")
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

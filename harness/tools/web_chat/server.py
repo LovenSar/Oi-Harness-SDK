@@ -258,6 +258,14 @@ GOAL_ACTIVE_STATUSES = frozenset({
     "taken_over", "recovering", "recovery_required", "paused",
 })
 _GOAL_TERMINAL_STATUSES = frozenset({"completed", "cancelled", "failed"})
+_GOAL_SEALED_PROJECTION_STATUSES = frozenset({
+    "completed", "cancelled", "failed", "deadline", "budget_exhausted",
+    "budget_exceeded",
+})
+_GOAL_RUNNING_PROJECTION_STATUSES = frozenset({
+    "starting", "running", "resuming", "taken_over", "cancelling",
+    "recovering",
+})
 _GOAL_TASK_STATUS_BY_STATUS = {
     "completed": "completed",
     "cancelled": "cancelled",
@@ -364,6 +372,52 @@ def _safe_goal_failure_classification(value: Any) -> str:
     classification = value.strip()
     return (classification
             if classification in _SAFE_GOAL_FAILURE_CLASSIFICATIONS else "")
+
+
+def _goal_failure_route(
+        classification: Any) -> tuple[str, str, str, bool]:
+    """Map one safe failure classification to its durable parent route."""
+    safe = _safe_goal_failure_classification(classification)
+    if safe in _SAFE_ERROR_ROUTES:
+        phase, route_action = _SAFE_ERROR_ROUTES[safe]
+        return "paused", phase, route_action, True
+    if safe == "BUDGET_EXCEEDED":
+        return "budget_exhausted", "budget", "revise_budget", True
+    return "failed", "error", "recover", True
+
+
+_GOAL_FAILURE_PRIORITY = {
+    "PROVIDER_CONTENT_FILTER": 110,
+    "MODEL_REFUSAL": 100,
+    "MISSING_AUTHORIZATION": 90,
+    "AMBIGUOUS_REQUEST": 80,
+    "CAPABILITY_GAP": 70,
+    "BUDGET_EXCEEDED": 60,
+    "INCOMPLETE_REASONING": 50,
+    "TOOL_FAILURE": 40,
+    "UNKNOWN_ERROR": 30,
+    "FORMAT_ERROR": 20,
+    "TRANSPORT_ERROR": 10,
+}
+
+
+def _goal_failure_priority(classification: Any) -> int:
+    safe = _safe_goal_failure_classification(classification)
+    return _GOAL_FAILURE_PRIORITY.get(safe, 0)
+
+
+def _goal_failure_state_matches(
+        state: GoalState, classification: str) -> bool:
+    safe = _safe_goal_failure_classification(classification)
+    if not safe:
+        return False
+    status, phase, next_action, _ = _goal_failure_route(safe)
+    return (
+        state.failure_classification == safe
+        and state.status == status
+        and state.phase == phase
+        and state.next_action == next_action
+    )
 
 
 class _GoalAdvisorBudgetError(ValueError):
@@ -2044,10 +2098,18 @@ class ChatSession:
                     )
                 elif durable_status in mapping:
                     status, phase, next_action, can_resume = mapping[durable_status]
+                    classification = _safe_goal_failure_classification(
+                        payload.get("failure_classification"))
+                    if classification:
+                        status, phase, next_action, can_resume = (
+                            _goal_failure_route(classification))
+                        if status == "budget_exhausted":
+                            status = "budget_exceeded"
                     self._goal.update(
                         status=status, phase=phase, next_action=next_action,
                         reason=str(payload.get("reason") or "")[:200],
                         can_resume=can_resume,
+                        failure_classification=classification,
                     )
             self._goal["beat_count"] = durable_beat
             if durable_checkpoint_valid:
@@ -2135,7 +2197,7 @@ class ChatSession:
         }
 
     def _mark_restarted_engineer_batches(self) -> None:
-        """Discover unfinished engineer batches after a Goal restart."""
+        """Recover unfinished batches and replay durable failure projections."""
         if self.store is None or not isinstance(self._goal, dict):
             return
         goal_id = self._goal.get("goal_id")
@@ -2149,6 +2211,13 @@ class ChatSession:
             self.hub.publish(
                 "log", level="warning",
                 message="engineer batch recovery discovery was unavailable",
+            )
+        try:
+            self._flush_engineer_batch_failure_projections(goal_id=goal_id)
+        except Exception:
+            self.hub.publish(
+                "log", level="warning",
+                message="engineer batch failure projection replay was unavailable",
             )
 
     def _engineer_batches_projection(
@@ -4900,6 +4969,10 @@ class ChatSession:
                 break
             time.sleep(0.1)
         try:
+            self._flush_engineer_batch_failure_projections(parent_run_id)
+        except Exception:
+            pass
+        try:
             bridge.finish_run()
         except Exception:
             pass
@@ -5059,6 +5132,554 @@ class ChatSession:
                 self._persist_goal_locked()
         self._publish_goal_state()
         return True
+
+    def _write_parent_failure_projection_locked(
+            self, state: GoalState, current_bundle: GoalContractBundle,
+            task_status: str) -> bool:
+        """Refresh both file projections from one committed SQLite state."""
+        state_path = self.journal_dir / "goal-state.json"
+        expected = state.to_dict()
+        try:
+            current = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            current = None
+        if current != expected:
+            adapter = getattr(self, "_goal_adapter", None)
+            if adapter is None:
+                adapter = WebGoalTaskAdapter(
+                    self,
+                    goal_id=state.goal_id,
+                    prompt=state.objective,
+                    contract_bundle=current_bundle,
+                )
+            controller = GoalController(
+                state_path,
+                GoalSpec(
+                    goal_id=state.goal_id,
+                    objective=state.objective,
+                    acceptance=state.acceptance,
+                    contract_bundle=current_bundle,
+                ),
+                adapter,
+                cancel_event=self.cancel_event,
+            )
+            controller._state = state
+            try:
+                controller._replace_state_projection()
+            except Exception:
+                return False
+        if not isinstance(self._goal, Mapping):
+            return False
+        web_status = ("budget_exceeded"
+                      if state.status == "budget_exhausted"
+                      else state.status)
+        _, _, _, can_resume = _goal_failure_route(
+            state.failure_classification)
+        self._goal.update(
+            status=web_status,
+            phase=state.phase,
+            next_action=state.next_action,
+            reason=state.reason,
+            failure_classification=state.failure_classification,
+            can_resume=can_resume,
+            checkpoint_ref=state.checkpoint_ref,
+            evidence_refs=list(state.evidence_refs),
+            task_status=task_status,
+            task_generation=state.task_generation,
+        )
+        return bool(self._persist_goal_locked())
+
+    def _has_other_live_engineer_batch(
+            self, goal_id: str, batch_id: str) -> bool:
+        if self.store is None:
+            return False
+        try:
+            batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            return True
+        return any(
+            isinstance(batch, Mapping)
+            and str(batch.get("goal_id") or "") == goal_id
+            and str(batch.get("batch_id") or "") != batch_id
+            and str(batch.get("status") or "") in {"starting", "running"}
+            for batch in batches
+        )
+
+    def _resolve_failure_projection_race_locked(
+            self, entry: Mapping[str, str], current_bundle: GoalContractBundle,
+            durable_status: str, phase: str, next_action: str,
+    ) -> tuple[str, bool]:
+        """Resolve a lost SQLite CAS without ever rewriting a newer state."""
+        try:
+            task = self.store.get_task(entry["task_id"])
+            snapshot = self.store.get_goal_snapshot(entry["task_id"])
+        except Exception:
+            return "deferred", False
+        if (not isinstance(task, Mapping)
+                or task.get("session_id") != self.session_id
+                or not isinstance(snapshot, Mapping)):
+            return "failed", False
+        try:
+            state = GoalState.from_dict(snapshot.get("state"))
+        except (TypeError, ValueError, RuntimeError):
+            return "rejected", False
+        if (state.goal_id != entry["goal_id"]
+                or state.intent_hash != current_bundle.intent_hash
+                or state.envelope_hash != current_bundle.envelope_hash
+                or state.handoff_id != current_bundle.handoff_id
+                or state.task_generation != task.get("generation")):
+            return "rejected", False
+        if _goal_failure_state_matches(state, entry["classification"]):
+            if task.get("status") != _GOAL_TASK_STATUS_BY_STATUS.get(
+                    durable_status, "failed"):
+                return "rejected", False
+            if not self._write_parent_failure_projection_locked(
+                    state, current_bundle, str(task.get("status") or "")):
+                return "failed", False
+            return "applied", False
+        if state.failure_classification:
+            if (_goal_failure_priority(entry["classification"])
+                    > _goal_failure_priority(state.failure_classification)):
+                return "retry", False
+            return "superseded", False
+        if state.status in _GOAL_RUNNING_PROJECTION_STATUSES:
+            return "deferred", False
+        if (state.status in _GOAL_SEALED_PROJECTION_STATUSES
+                or task.get("status") in _GOAL_SEALED_PROJECTION_STATUSES):
+            return "rejected", False
+        return "failed", False
+
+    def _pending_engineer_failure_batches(
+            self, goal_id: str, proposal_id: str,
+            bundle_set_hash: str) -> list[dict[str, Any]] | None:
+        """Return same-contract failed batches waiting for parent projection."""
+        if self.store is None:
+            return None
+        try:
+            batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            return None
+        pending: list[dict[str, Any]] = []
+        for batch in batches:
+            if (not isinstance(batch, Mapping)
+                    or str(batch.get("status") or "") != "failed"
+                    or str(batch.get("goal_id") or "") != goal_id
+                    or str(batch.get("proposal_id") or "") != proposal_id
+                    or str(batch.get("bundle_set_hash") or "")
+                    != bundle_set_hash):
+                continue
+            outcome = batch.get("outcome")
+            if (not isinstance(outcome, Mapping)
+                    or str(outcome.get("parent_projection") or "pending")
+                    != "pending"
+                    or not _safe_goal_failure_classification(
+                        outcome.get("classification"))):
+                continue
+            pending.append(dict(batch))
+        return pending
+
+    @staticmethod
+    def _select_engineer_failure_winner(
+            batches: list[dict[str, Any]]) -> dict[str, Any]:
+        """Choose one deterministic failure route from pending batches."""
+        return sorted(
+            batches,
+            key=lambda batch: (
+                -_goal_failure_priority(
+                    batch["outcome"].get("classification")),
+                _safe_goal_failure_classification(
+                    batch["outcome"].get("classification")),
+                str(batch.get("batch_id") or ""),
+            ),
+        )[0]
+
+    def _engineer_failure_projection_entry(
+            self, batch: Mapping[str, Any]) -> dict[str, Any] | None:
+        outcome = batch.get("outcome")
+        if not isinstance(outcome, Mapping):
+            return None
+        classification = _safe_goal_failure_classification(
+            outcome.get("classification"))
+        task_generation = (
+            self._goal.get("task_generation")
+            if isinstance(self._goal, Mapping) else None
+        )
+        entry = {
+            "batch_id": str(batch.get("batch_id") or ""),
+            "goal_id": str(batch.get("goal_id") or ""),
+            "parent_run_id": str(batch.get("parent_run_id") or ""),
+            "proposal_id": str(batch.get("proposal_id") or ""),
+            "bundle_set_hash": str(batch.get("bundle_set_hash") or ""),
+            "task_id": str(self._goal.get("task_id") or "")
+            if isinstance(self._goal, Mapping) else "",
+            "task_generation": task_generation,
+            "classification": classification,
+        }
+        if (not classification
+                or any(not value for key, value in entry.items()
+                       if key not in {"classification", "task_generation"})
+                or type(task_generation) is not int):
+            return None
+        return entry
+
+    def _apply_engineer_batch_failure_projection_locked(
+            self, entry: Mapping[str, str], *,
+            aggregate_peers: bool = False) -> tuple[str, bool]:
+        """Apply one durable failed-batch route while holding ``self.lock``."""
+        if self.store is None or not isinstance(self._goal, Mapping):
+            return "rejected", False
+        batch_id = entry["batch_id"]
+        try:
+            batch = self.store.get_engineer_batch(batch_id)
+        except Exception:
+            return "deferred", False
+        if (not isinstance(batch, Mapping)
+                or batch.get("session_id") != self.session_id):
+            return "rejected", False
+        for key in ("goal_id", "parent_run_id", "proposal_id",
+                    "bundle_set_hash"):
+            if str(batch.get(key) or "") != entry[key]:
+                return "rejected", False
+        if str(batch.get("status") or "") != "failed":
+            return "rejected", False
+        outcome = batch.get("outcome")
+        if (not isinstance(outcome, Mapping)
+                or outcome.get("classification") != entry["classification"]):
+            return "rejected", False
+        marker = str(outcome.get("parent_projection") or "pending")
+        if marker != "pending":
+            return marker, False
+        pending = self._pending_engineer_failure_batches(
+            entry["goal_id"], entry["proposal_id"],
+            entry["bundle_set_hash"])
+        if pending is None:
+            return "deferred", False
+        pending_ids = {
+            str(item.get("batch_id") or "") for item in pending
+        }
+        if batch_id not in pending_ids:
+            return "deferred", False
+        if aggregate_peers:
+            winner = self._select_engineer_failure_winner(pending)
+            if (str(winner.get("batch_id") or "") != batch_id
+                    or _safe_goal_failure_classification(
+                        winner["outcome"].get("classification"))
+                    != entry["classification"]):
+                return "deferred", False
+        elif any(item != batch_id for item in pending_ids):
+            # Multiple failed batches must be merged before touching the
+            # parent so their arrival order cannot choose the durable route.
+            return "deferred", False
+        if self._has_other_live_engineer_batch(
+                entry["goal_id"], batch_id):
+            return "deferred", False
+
+        proposal = self._goal_proposal
+        if (not isinstance(proposal, Mapping)
+                or proposal.get("status") != "approved"):
+            proposal = self._load_goal_proposal()
+        if (not isinstance(proposal, Mapping)
+                or proposal.get("status") != "approved"
+                or proposal.get("proposal_id") != entry["proposal_id"]
+                or proposal.get("goal_id") != entry["goal_id"]
+                or proposal.get("bundle_set_hash")
+                != entry["bundle_set_hash"]):
+            return "rejected", False
+        try:
+            bundle_set = self._proposal_bundle_set(proposal)
+        except (KeyError, TypeError, ValueError):
+            return "rejected", False
+        if bundle_set.bundle_set_hash != entry["bundle_set_hash"]:
+            return "rejected", False
+        current_set = getattr(self, "goal_contract_bundle_set", None)
+        current_bundle = getattr(self, "goal_contract_bundle", None)
+        if (not isinstance(current_set, GoalContractBundleSet)
+                or current_set.bundle_set_hash != bundle_set.bundle_set_hash
+                or not isinstance(current_bundle, GoalContractBundle)
+                or not any(
+                    self._same_contract_binding(item, current_bundle)
+                    for item in bundle_set.bundles
+                )):
+            return "rejected", False
+
+        goal = self._goal
+        if (str(goal.get("goal_id") or "") != entry["goal_id"]
+                or goal.get("contract_bound") is not True
+                or goal.get("task_id") != entry["task_id"]
+                or goal.get("task_generation") != entry["task_generation"]):
+            return "rejected", False
+        for key, expected in (
+                ("intent_hash", current_bundle.intent_hash),
+                ("envelope_hash", current_bundle.envelope_hash),
+                ("handoff_id", current_bundle.handoff_id)):
+            if goal.get(key) != expected:
+                return "rejected", False
+        if goal.get("generation") != current_bundle.intent_slice.generation:
+            return "rejected", False
+
+        try:
+            task = self.store.get_task(entry["task_id"])
+            snapshot = self.store.get_goal_snapshot(entry["task_id"])
+        except Exception:
+            return "deferred", False
+        if (not isinstance(task, Mapping)
+                or task.get("session_id") != self.session_id
+                or task.get("task_id") != entry["task_id"]
+                or task.get("generation") != entry["task_generation"]
+                or not isinstance(snapshot, Mapping)
+                or snapshot.get("generation") != entry["task_generation"]):
+            return "rejected", False
+        try:
+            snapshot_state = GoalState.from_dict(snapshot.get("state"))
+        except (TypeError, ValueError, RuntimeError):
+            return "rejected", False
+        if (snapshot.get("revision") != snapshot_state.revision
+                or snapshot_state.goal_id != entry["goal_id"]
+                or snapshot_state.task_id != entry["task_id"]
+                or snapshot_state.intent_hash != current_bundle.intent_hash
+                or snapshot_state.envelope_hash != current_bundle.envelope_hash
+                or snapshot_state.handoff_id != current_bundle.handoff_id):
+            return "rejected", False
+
+        classification = entry["classification"]
+        durable_status, phase, next_action, _ = _goal_failure_route(
+            classification)
+        expected_task_status = _GOAL_TASK_STATUS_BY_STATUS.get(
+            durable_status, "failed")
+        existing_classification = snapshot_state.failure_classification
+        task_status = str(task.get("status") or "")
+
+        if existing_classification:
+            if not _goal_failure_state_matches(
+                    snapshot_state, existing_classification):
+                return "rejected", False
+            existing_priority = _goal_failure_priority(
+                existing_classification)
+            incoming_priority = _goal_failure_priority(classification)
+            if (existing_classification == classification
+                    and existing_priority == incoming_priority):
+                if task_status != expected_task_status:
+                    return "rejected", False
+                if not self._write_parent_failure_projection_locked(
+                        snapshot_state, current_bundle, task_status):
+                    return "failed", False
+                return "applied", False
+            if existing_priority >= incoming_priority:
+                return "superseded", False
+            existing_task_status = _GOAL_TASK_STATUS_BY_STATUS.get(
+                snapshot_state.status, "failed")
+            if task_status == "failed" and expected_task_status != "failed":
+                # A terminal failed task is not reopened merely to represent
+                # a later, differently routed failure.
+                return "rejected", False
+            if task_status not in {existing_task_status, expected_task_status,
+                                   "queued", "running"}:
+                return "rejected", False
+        else:
+            if (snapshot_state.status in _GOAL_SEALED_PROJECTION_STATUSES
+                    or task_status in {"completed", "cancelled", "failed"}
+                    or str(goal.get("status") or "")
+                    in _GOAL_SEALED_PROJECTION_STATUSES):
+                return "rejected", False
+
+        try:
+            target = GoalState.from_dict(snapshot_state.to_dict())
+        except (TypeError, ValueError, RuntimeError):
+            return "rejected", False
+        target.status = durable_status
+        target.phase = phase
+        target.next_action = next_action
+        target.failure_classification = classification
+        target.reason = classification
+        target.pending_task_start = None
+        target.pending_task_commit = None
+        target.revision = snapshot_state.revision + 1
+        try:
+            committed = self.store.commit_task_turn_with_goal_snapshot(
+                target.task_id,
+                target.task_generation,
+                expected_task_status,
+                target.checkpoint_ref,
+                target.to_dict(),
+                expected_snapshot_revision=snapshot["revision"],
+                expected_snapshot_sha256=snapshot["state_sha256"],
+                expected_task_status=task_status,
+            )
+        except Exception:
+            return "deferred", False
+        if not committed:
+            outcome, changed = self._resolve_failure_projection_race_locked(
+                entry, current_bundle, durable_status, phase, next_action)
+            if outcome == "retry":
+                return self._apply_engineer_batch_failure_projection_locked(
+                    entry)
+            return outcome, changed
+        if not self._write_parent_failure_projection_locked(
+                target, current_bundle, expected_task_status):
+            return "failed", False
+        return "applied", True
+
+    def _record_engineer_batch_projection_state(
+            self, batch: Mapping[str, Any], state: str) -> None:
+        if self.store is None:
+            return
+        outcome = batch.get("outcome")
+        if (not isinstance(outcome, Mapping)
+                or outcome.get("parent_projection") != "pending"):
+            return
+        try:
+            self.store.mark_engineer_batch_parent_projection(
+                self.session_id, str(batch.get("batch_id") or ""),
+                outcome, state)
+        except Exception:
+            # The parent snapshot is authoritative.  A failed marker update
+            # leaves this batch pending for an idempotent replay.
+            pass
+
+    def _record_engineer_failure_projection_group(
+            self, batches: list[dict[str, Any]],
+            selected_classification: str, state: str) -> None:
+        for batch in batches:
+            target = state
+            if state == "applied":
+                classification = _safe_goal_failure_classification(
+                    (batch.get("outcome") or {}).get("classification"))
+                if classification != selected_classification:
+                    target = "superseded"
+            self._record_engineer_batch_projection_state(batch, target)
+
+    def _project_engineer_batch_failure(
+            self, batch: Mapping[str, Any]) -> dict[str, Any]:
+        """Project one persisted failed-batch route to its parent Goal."""
+        outcome = batch.get("outcome")
+        if not isinstance(outcome, Mapping):
+            return {
+                "parent_projection_status": "rejected",
+                "event_publish_failed": False,
+            }
+        marker = str(outcome.get("parent_projection") or "pending")
+        if marker in {"applied", "rejected", "superseded"}:
+            return {
+                "parent_projection_status": marker,
+                "event_publish_failed": False,
+            }
+        entry = self._engineer_failure_projection_entry(batch)
+        if entry is None:
+            self._record_engineer_batch_projection_state(batch, "rejected")
+            return {
+                "parent_projection_status": "rejected",
+                "event_publish_failed": False,
+            }
+        with self.lock:
+            current_status = (
+                str(self._goal.get("status") or "")
+                if isinstance(self._goal, Mapping) else ""
+            )
+            if (self.busy
+                    or current_status in _GOAL_RUNNING_PROJECTION_STATUSES):
+                outcome_status, changed = "deferred", False
+            else:
+                outcome_status, changed = (
+                    self._apply_engineer_batch_failure_projection_locked(
+                        entry))
+        if outcome_status in {"applied", "rejected", "superseded"}:
+            self._record_engineer_batch_projection_state(
+                batch, outcome_status)
+        event_publish_failed = False
+        if outcome_status == "applied" and changed:
+            try:
+                self._publish_goal_state()
+            except Exception:
+                # Delivery is observational; the SQLite snapshot and both
+                # files are already committed and replay stays idempotent.
+                event_publish_failed = True
+        return {
+            "parent_projection_status": outcome_status,
+            "event_publish_failed": event_publish_failed,
+        }
+
+    def _flush_engineer_batch_failure_projections(
+            self, parent_run_id: str = "", *,
+            goal_id: str = "") -> int:
+        """Merge and replay pending failures per parent contract."""
+        if self.store is None:
+            return 0
+        expected_parent = str(parent_run_id or "").strip()
+        expected_goal = str(goal_id or "").strip()
+        try:
+            batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            return 0
+        selected: list[dict[str, Any]] = []
+        for stored in batches:
+            if (not isinstance(stored, Mapping)
+                    or str(stored.get("status") or "") != "failed"):
+                continue
+            if expected_parent and (
+                    str(stored.get("parent_run_id") or "")
+                    != expected_parent):
+                continue
+            if expected_goal and (
+                    str(stored.get("goal_id") or "") != expected_goal):
+                continue
+            outcome = stored.get("outcome")
+            if (not isinstance(outcome, Mapping)
+                    or str(outcome.get("parent_projection") or "pending")
+                    != "pending"):
+                continue
+            classification = _safe_goal_failure_classification(
+                outcome.get("classification"))
+            if not classification:
+                self._record_engineer_batch_projection_state(
+                    stored, "rejected")
+                continue
+            selected.append(dict(stored))
+
+        groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for batch in selected:
+            key = (
+                str(batch.get("goal_id") or ""),
+                str(batch.get("proposal_id") or ""),
+                str(batch.get("bundle_set_hash") or ""),
+            )
+            groups.setdefault(key, []).append(batch)
+
+        applied = 0
+        for key in sorted(groups):
+            group = groups[key]
+            winner = self._select_engineer_failure_winner(group)
+            entry = self._engineer_failure_projection_entry(winner)
+            if entry is None:
+                self._record_engineer_failure_projection_group(
+                    group, "", "rejected")
+                continue
+            with self.lock:
+                current_status = (
+                    str(self._goal.get("status") or "")
+                    if isinstance(self._goal, Mapping) else ""
+                )
+                if (self.busy
+                        or current_status in _GOAL_RUNNING_PROJECTION_STATUSES):
+                    outcome_status, changed = "deferred", False
+                else:
+                    outcome_status, changed = (
+                        self._apply_engineer_batch_failure_projection_locked(
+                            entry, aggregate_peers=True))
+            if outcome_status in {"applied", "rejected", "superseded"}:
+                self._record_engineer_failure_projection_group(
+                    group,
+                    entry["classification"] if outcome_status == "applied"
+                    else "",
+                    outcome_status,
+                )
+            if outcome_status == "applied":
+                applied += 1
+                if changed:
+                    try:
+                        self._publish_goal_state()
+                    except Exception:
+                        pass
+        return applied
 
     def _poll_engineer_batch(self, batch_id: str, parent_run_id: str,
                              futures: tuple[Any, ...],
@@ -5439,6 +6060,42 @@ class ChatSession:
                 projected["receipt_authority"] = receipt["authority"]
             if child["child_id"] in selected_child_ids:
                 projected_children.append(projected)
+        failures: list[tuple[str, str]] = []
+        for child in sorted(
+                stored_children, key=lambda item: str(item.get("child_id") or "")):
+            child_id = child["child_id"]
+            if snapshot_statuses.get(child_id) != "failed":
+                continue
+            if child_id in budget_exhausted_children:
+                failures.append((
+                    "BUDGET_EXCEEDED",
+                    ModelErrorKind.BUDGET_EXCEEDED.value,
+                ))
+                continue
+            record = snapshot_records.get(child_id)
+            failure = (
+                _safe_engineer_failure_projection(record)
+                if record is not None
+                else ("UNKNOWN_ERROR", ModelErrorKind.UNKNOWN.value)
+            )
+            failures.append(failure)
+        failure_projection: dict[str, Any] = {}
+        if failures:
+            selected = sorted(
+                failures,
+                key=lambda item: (
+                    -_goal_failure_priority(item[0]), item[0], item[1]),
+            )[0]
+            failure_projection = {
+                "classification": selected[0],
+                "error_code": selected[1],
+                "classifications": sorted({
+                    classification for classification, _ in failures}),
+            }
+        durable_outcome = (
+            {**failure_projection, "parent_projection": "pending"}
+            if failure_projection else None
+        )
         try:
             reconciled = self.store.reconcile_engineer_batch(
                 self.session_id,
@@ -5448,32 +6105,32 @@ class ChatSession:
                 evidence_allowlist=evidence_allowlists,
                 rubric_hashes=rubric_hashes,
                 expected_generations=expected_generations,
+                outcome=durable_outcome,
             )
         except Exception:
             return self._goal_error(
                 "engineer batch could not be reconciled", "batch_reconcile_failed")
-        failure_projection: dict[str, str] = {}
-        for child in stored_children:
-            child_id = child["child_id"]
-            if snapshot_statuses.get(child_id) != "failed":
-                continue
-            if child_id in budget_exhausted_children:
+        parent_projection: dict[str, Any] = {}
+        if str(reconciled.get("status") or "") == "failed":
+            stored_outcome = reconciled.get("outcome")
+            if not isinstance(stored_outcome, Mapping):
+                stored_outcome = {}
+            stored_classification = _safe_goal_failure_classification(
+                stored_outcome.get("classification"))
+            if stored_classification:
+                stored_classes = stored_outcome.get("classifications")
                 failure_projection = {
-                    "classification": "BUDGET_EXCEEDED",
-                    "error_code": ModelErrorKind.BUDGET_EXCEEDED.value,
+                    "classification": stored_classification,
+                    "error_code": str(
+                        stored_outcome.get("error_code") or "unknown"),
+                    "classifications": [
+                        item for item in stored_classes
+                        if _safe_goal_failure_classification(item)
+                    ] if isinstance(stored_classes, (list, tuple))
+                    else [stored_classification],
                 }
-                break
-            classification = "UNKNOWN_ERROR"
-            error_code = ModelErrorKind.UNKNOWN.value
-            record = snapshot_records.get(child_id)
-            if record is not None:
-                classification, error_code = _safe_engineer_failure_projection(
-                    record)
-            failure_projection = {
-                "classification": classification,
-                "error_code": error_code,
-            }
-            break
+                parent_projection = self._project_engineer_batch_failure(
+                    reconciled)
         recovery_scope = "metadata_discovery_only"
         event_publish_failed = False
         try:
@@ -5485,6 +6142,9 @@ class ChatSession:
                 children=reconciled["children"],
                 recovery_scope=recovery_scope,
                 **failure_projection,
+                **({"parent_projection_status":
+                    parent_projection["parent_projection_status"]}
+                   if "parent_projection_status" in parent_projection else {}),
                 session_id=self.session_id,
             )
         except Exception:
@@ -5500,6 +6160,11 @@ class ChatSession:
         )
         if event_publish_failed:
             result["event_publish_failed"] = True
+        if parent_projection:
+            result["parent_projection_status"] = parent_projection.get(
+                "parent_projection_status", "failed")
+            if parent_projection.get("event_publish_failed"):
+                result["parent_projection_event_publish_failed"] = True
         return result
 
     def _auto_reconcile_engineer_batches(self, parent_run_id: str) -> None:
@@ -5828,6 +6493,13 @@ class ChatSession:
                     self._auto_reconcile_engineer_batches(effective_parent_run_id)
                 except Exception:
                     pass
+                try:
+                    if not self._has_live_engineer_batch(
+                            effective_parent_run_id):
+                        self._flush_engineer_batch_failure_projections(
+                            effective_parent_run_id)
+                except Exception:
+                    pass
                 self._finish_engineer_batch_parent_if_idle(
                     effective_parent_run_id, self.subagent_bridge)
                 with self.lock:
@@ -5848,6 +6520,12 @@ class ChatSession:
                         self._persist_goal_locked()
                         self.busy = False
                         self._publish_goal_state()
+                if not auto_handoff:
+                    try:
+                        self._flush_engineer_batch_failure_projections(
+                            effective_parent_run_id)
+                    except Exception:
+                        pass
                 if auto_handoff:
                     self._resume_context_handoff(
                         "继续当前Goal接管闭环。只执行已授权的下一步并返回证据。"

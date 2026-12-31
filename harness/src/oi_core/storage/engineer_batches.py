@@ -39,6 +39,10 @@ _ENGINEER_CHILD_RECOVERY_STATUSES = frozenset({
 _SAFE_OUTCOME_KEYS = frozenset({
     "status", "code", "error_code", "classification", "route_action",
     "reason_code", "result_code", "kind", "retryable",
+    "parent_projection", "classifications",
+})
+_SAFE_PARENT_PROJECTION_STATES = frozenset({
+    "pending", "applied", "rejected", "superseded",
 })
 _SAFE_CHILD_KEYS = frozenset({
     "child_id", "task_id", "generation", "envelope_hash", "prompt_profile_id",
@@ -488,6 +492,28 @@ def _safe_outcome(outcome: Any) -> dict[str, Any] | None:
             if type(value) is not bool:
                 raise RuntimeStoreError("engineer batch retryable must be boolean")
             result[key] = value
+        elif key == "classifications":
+            if (not isinstance(value, (list, tuple))
+                    or len(value) > 32):
+                raise RuntimeStoreError(
+                    "engineer batch classifications must be a bounded list")
+            classifications = []
+            for item in value:
+                text = _required_text(
+                    "engineer batch outcome classifications", item, limit=64)
+                if (text != text.upper()
+                        or any(not (char.isalnum() or char == "_")
+                               for char in text)):
+                    raise RuntimeStoreError(
+                        "engineer batch classification is not canonical")
+                classifications.append(text)
+            result[key] = sorted(set(classifications))
+        elif key == "parent_projection":
+            if (not isinstance(value, str)
+                    or value not in _SAFE_PARENT_PROJECTION_STATES):
+                raise RuntimeStoreError(
+                    "engineer batch parent_projection is not supported")
+            result[key] = value
         else:
             result[key] = _required_text(
                 f"engineer batch outcome {key}", value, limit=128)
@@ -763,6 +789,7 @@ class EngineerBatchStorageMixin:
         evidence_allowlist: Mapping[str, Any] | None = None,
         rubric_hashes: Mapping[str, Any] | None = None,
         expected_generations: Mapping[str, Any] | None = None,
+        outcome: Any = None,
     ) -> dict[str, Any]:
         """Reconcile statuses and controlled grade projections only.
 
@@ -780,6 +807,7 @@ class EngineerBatchStorageMixin:
             rubric_hashes=rubric_hashes,
             expected_generations=expected_generations,
         )
+        safe_outcome = _safe_outcome(outcome)
         with self._transaction() as db:
             row = db.execute(
                 "SELECT * FROM engineer_batches WHERE batch_id=?", (batch_id,)
@@ -863,6 +891,24 @@ class EngineerBatchStorageMixin:
                 if merged_children != stored_children:
                     raise RuntimeStoreError(
                         "a terminal engineer batch cannot be reconciled with changed children")
+                # Older journals can contain a failed batch without an
+                # outcome.  Enrich it once, without reopening the terminal
+                # state or allowing a second fence to replace the first.
+                if (current_status == "failed"
+                        and safe_outcome is not None
+                        and row["outcome_json"] is None):
+                    db.execute(
+                        """UPDATE engineer_batches
+                           SET outcome_json=?,updated_at=?
+                           WHERE batch_id=? AND session_id=?
+                             AND status='failed' AND outcome_json IS NULL""",
+                        (encode_json(safe_outcome), time.time(),
+                         batch_id, session_id),
+                    )
+                    row = db.execute(
+                        "SELECT * FROM engineer_batches WHERE batch_id=?",
+                        (batch_id,),
+                    ).fetchone()
                 return self._engineer_batch_row(row)
             target_status = desired_status
             if (current_status == "recovery_required"
@@ -879,20 +925,96 @@ class EngineerBatchStorageMixin:
             elif merged_children == stored_children:
                 return self._engineer_batch_row(row)
             now = time.time()
+            stored_outcome_json = row["outcome_json"]
+            outcome_json = (
+                encode_json(safe_outcome)
+                if target_status == "failed" and safe_outcome is not None
+                else stored_outcome_json
+            )
             cursor = db.execute(
                 """UPDATE engineer_batches
-                   SET status=?,children_json=?,updated_at=?
+                   SET status=?,children_json=?,outcome_json=?,updated_at=?
                    WHERE batch_id=? AND session_id=? AND status=?
-                     AND children_json=?""",
+                     AND children_json=? AND outcome_json IS ?""",
                 (
-                    target_status, encode_json(merged_children), now,
+                    target_status, encode_json(merged_children), outcome_json,
+                    now,
                     batch_id, session_id, current_status, stored_children_json,
+                    stored_outcome_json,
                 ),
             )
             if cursor.rowcount != 1:
                 raise RuntimeStoreError("engineer batch expected status mismatch")
             updated = db.execute(
                 "SELECT * FROM engineer_batches WHERE batch_id=?", (batch_id,)
+            ).fetchone()
+        return self._engineer_batch_row(updated)
+
+    def mark_engineer_batch_parent_projection(
+        self,
+        session_id: str,
+        batch_id: str,
+        expected_outcome: Any,
+        parent_projection: str,
+    ) -> dict[str, Any]:
+        """Conditionally record the durable parent-projection outcome."""
+        session_id = _required_text("session_id", session_id)
+        batch_id = _required_text("batch_id", batch_id)
+        expected = _safe_outcome(expected_outcome)
+        if expected is None or "parent_projection" not in expected:
+            raise RuntimeStoreError(
+                "engineer batch parent projection requires an outcome")
+        if (not isinstance(parent_projection, str)
+                or parent_projection not in _SAFE_PARENT_PROJECTION_STATES
+                or parent_projection == "pending"):
+            raise RuntimeStoreError(
+                "engineer batch parent projection state is not supported")
+        target = dict(expected)
+        target["parent_projection"] = parent_projection
+        expected_json = encode_json(expected)
+        target_json = encode_json(target)
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT * FROM engineer_batches WHERE batch_id=?",
+                (batch_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeStoreError("unknown engineer batch")
+            if row["session_id"] != session_id:
+                raise RuntimeStoreError("engineer batch session binding mismatch")
+            if row["status"] != "failed":
+                raise RuntimeStoreError(
+                    "engineer batch parent projection requires a failed batch")
+            if row["outcome_json"] is None:
+                raise RuntimeStoreError(
+                    "engineer batch failure outcome is unavailable")
+            current = _safe_outcome(
+                _decode_json(row["outcome_json"], "outcome", dict))
+            if current is None:
+                raise RuntimeStoreError(
+                    "engineer batch failure outcome is unavailable")
+            if current.get("parent_projection") == parent_projection:
+                return self._engineer_batch_row(row)
+            if current.get("parent_projection") != "pending":
+                raise RuntimeStoreError(
+                    "engineer batch parent projection is already terminal")
+            if encode_json(current) != expected_json:
+                raise RuntimeStoreError(
+                    "engineer batch parent projection changed concurrently")
+            cursor = db.execute(
+                """UPDATE engineer_batches
+                   SET outcome_json=?,updated_at=?
+                   WHERE batch_id=? AND session_id=? AND status='failed'
+                     AND outcome_json=?""",
+                (target_json, time.time(), batch_id, session_id,
+                 expected_json),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeStoreError(
+                    "engineer batch parent projection changed concurrently")
+            updated = db.execute(
+                "SELECT * FROM engineer_batches WHERE batch_id=?",
+                (batch_id,),
             ).fetchone()
         return self._engineer_batch_row(updated)
 
@@ -1115,7 +1237,8 @@ class EngineerBatchStorageMixin:
             )
         outcome = None
         if row["outcome_json"]:
-            outcome = _decode_json(row["outcome_json"], "outcome", dict)
+            outcome = _safe_outcome(
+                _decode_json(row["outcome_json"], "outcome", dict))
         with self._lock:
             marker_rows = self._db.execute(
                 """SELECT * FROM engineer_terminal_markers
