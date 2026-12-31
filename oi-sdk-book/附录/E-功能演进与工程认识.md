@@ -5218,3 +5218,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **原始证据**　`_temp/real-svip-deepseek-engineer-profile-5x-20261231.json`。第一轮5次均在父级预算预留阶段返回`budget_exceeded`，没有模型或工具事件。提高实验预算后5次均在子进程运行时返回`WorkerNotStartedError: worker process could not start: RuntimeError`，同样没有Provider请求、Token或工具事件。
 - **结论**　这组样本不能给出工程师Prompt或DeepSeek能力结论。现有离线Profile合同和控制面闭锁仍有效，真实阶段工程师接入还缺少可启动的子进程夹具。预算闭锁与Worker启动失败必须单独归类，不能写成`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`或OI执行失败率。
 - **下一步**　先定位Worker启动错误的直接异常和可复现环境条件，再用同一Profile、同一授权夹具重跑5次。未得到Provider请求前，不调整Prompt或放宽权限合同。
+
+### 2026-12-31　修正夹具主入口后的真实SVIP工程师Prompt profile五次闭环
+
+- **对前条记录的修正**　前一轮`WorkerNotStartedError`来自临时Windows夹具缺少`if __name__ == '__main__'`保护，子进程重新导入脚本后递归启动。该错误不属于OI生产代码、Prompt profile或Provider能力，保留前条记录作为审计痕迹，不再把它当作系统缺陷。
+- **实验条件**　修正夹具后固定同一个DeepSeek SVIP模型、同一个`model_prompt.deepseek.engineer_authorization_first` Profile、同一个模板哈希、单个`read_file`工具和单个授权文件。父级预算为8次尝试和50000 Token，工程师上限为2次请求和12000 Token。阶段工程师只收到IntentSlice、授权路径、禁止事项和Binary Rubric。
+- **真实证据**　`_temp/real-svip-deepseek-engineer-profile-5x-20261231.json`及每次运行目录中的摘要。5/5状态为`completed`，5/5每次使用1次工具，Token为2143、2178、2149、2190、2152，耗时7.192、8.127、5.639、7.137、6.434秒。Profile的`prompt_id`、版本、模型和模板SHA在5次中一致，Provider容量失败、内容过滤和传输错误均为0。
+- **结论**　真实SVIP阶段工程师已经可以在OI控制链中接收已绑定的Prompt profile和IntentSlice，并完成单文件只读闭环。该结果只证明当前DeepSeek工程师兼容性和Profile注入、权限投影、工具调用链，不把DeepSeek结果外推为Astra/Fable能力，也不证明多工程师并行或长程接管成功率。
+- **消融边界**　本次只修正夹具主入口保护，没有修改生产代码。此前失败样本与修正后样本的差异来自夹具启动条件，不能作为模型性能A/B。下一步仍需在真实可用的Astra/Fable端点上分别验证其Profile，当前SVIP环境只有DeepSeek证据。
