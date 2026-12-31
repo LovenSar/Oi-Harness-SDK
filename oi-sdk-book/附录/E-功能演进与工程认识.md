@@ -5251,3 +5251,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **A/B结果**　只提高输出上限后，固定任务完成率从4/5提高到5/5，唯一失败类别从`INCOMPLETE_REASONING`消失。该结果支持“接管后输出预算不足”是本夹具失败的一个具体因素，但不证明所有长任务都应统一使用512，也不证明模型能力整体提升。
 - **结论**　当前Goal接管链应保留按上下文余量和任务合同分配输出预算的策略，不能把过低的固定输出上限当成模型拒答或接管失败。Provider缓存仍不可用，生产代码没有因本次实验改变。
 - **适用边界**　只覆盖单文件只读任务、同一DeepSeek模型和一次ContextHandoff，不覆盖多工具写任务、Astra/Fable真实端点、长链多次接管或Token成本最优解。
+
+### 2026-12-31　SVIP恢复后同模型ContextHandoff五次复测
+
+- **原始问题**　上一轮512输出上限A/B已经达到5/5，但当时需要确认Provider恢复后同一夹具是否仍然稳定，避免把短时容量状态误当成OI能力结论。
+- **实验条件**　完全复用上一轮B夹具，固定`deepseek-v4.1-flash-1214`源模型和目标模型、Context窗口4000、压缩预算3200、Goal预算50000、单个`read_file`工具、`allowed.txt`授权路径和`max_output_tokens=512`。SVIP恢复后连续运行5次，每次使用独立工作区。
+- **原始证据**　`_temp/real-svip-same-model-handoff-ab512-rerun-20261231.json`，以及`real-svip-same-model-handoff-ab512-rerun-20261231-01`至`-05`目录中的`summary.json`、`journal/events.jsonl`、`runtime.db`和Goal快照。运行前另有真实HTTP冒烟返回200、模型`deepseek-v4.1-flash-1214`并包含完整usage字段。
+- **结果**　5/5最终状态为`completed`且原因为`verified`，5/5确认`sparse_projection`接管，5/5各完成1次授权`read_file`调用。输入Token分别为2492、2417、2449、2407、2405，输出Token分别为405、193、162、171、171，合计输入12170、输出1102，平均墙钟耗时9.733秒。5次均无`INCOMPLETE_REASONING`、`PROVIDER_CONTENT_FILTER`、传输错误或Provider容量失败。
+- **结论**　SVIP恢复后的同一夹具仍保持5/5闭环，之前512上限A/B结果得到独立复测支持。该证据只支持当前DeepSeek、单文件只读和一次接管夹具的稳定性，不把Provider容量状态计入OI能力分母，也不外推多次接管、复杂写任务或其他模型。
+- **适用边界**　SVIP当前端点未声明可复用的Provider缓存句柄，接管仍按`sparse_projection`并由OI回放可序列化上下文。缓存Token字段不等于Provider缓存接管能力，不能据此宣称跨模型KV迁移。
