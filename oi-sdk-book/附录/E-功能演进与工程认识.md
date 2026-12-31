@@ -5045,6 +5045,15 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结论**　该A/B无效，不能判断提高Goal预算是否改善Fable接管。修正模型切换后必须重新运行并保留真实模型指标。
 - **适用边界**　该批次只证明当前预算夹具缺少真实目标模型证据，不覆盖Fable预算、输出长度或其他任务类型。
 
+### 2026-12-31　Fable接管模型标识修正后的再次审计
+
+- **原始问题**　将接管夹具目标模型从不存在于当前profile的`claude-fable-5-2`修正为`claude-fable-5-1`后，需要确认是否真正进入Fable工程师会话。
+- **实验条件**　固定同一稀疏接管只读夹具，仅修正`ContextHandoff.target_model_id`为仓库Fable profile使用的`claude-fable-5-1`，连续5次运行，并检查每个Journal的`model_completed.metrics.model`。
+- **原始证据**　`_temp/real-svip-fable-handoff-model51-20261231-081132-summary.json`及5个工作区Journal文件。
+- **结果**　5次实际模型字段仍全部为`deepseek-v4.1-flash-1214`，均在首轮或顾问预算路径返回`budget_exceeded`，没有任何Fable请求证据。
+- **结论**　仅修正模型标识不能使该夹具进入工程师会话。此前三组Fable接管窗口和预算A/B均只能作为夹具无效审计，不能计入Fable能力统计。下一步必须复用已确认会产生`claude-fable-5-1`请求的Goal运行器，并显式验证顾问到工程师的会话切换事件。
+- **适用边界**　该批次只验证模型身份缺口，不代表Fable模型拒答、预算或接管能力。
+
 ### 2026-12-31　真实SVIP不完整推理分类与安全路由五次复测
 
 - **原始问题**　离线测试已经覆盖`INCOMPLETE_REASONING`的预算内重试，但此前缺少真实Provider在该分类下的五次一致性证据。
