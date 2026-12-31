@@ -5437,3 +5437,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实结果**　5/5出现`compaction`事件，5/5`handoff_confirmed=true`，5/5 Goal为`completed/verified`，三个授权文件均保留并通过SHA-256校验。5次均无Provider过滤、传输错误或`INCOMPLETE_REASONING`。
 - **原始证据**　`_temp/real-svip-fable52-multi3-long5-compaction-5x-summary.json`，以及`_temp/real-durable-handoff-profile-fable52-multi-3-long5`、`-1`至`-4`目录中的Journal和Goal快照。
 - **新增认识与边界**　该批支持Fable 5.2在三文件长输出和一次压缩交接下保持完成能力。它只覆盖一次压缩、单工程师、只读工具和单次SVIP请求，不证明连续多次压缩、并行工程师、强杀恢复、Provider缓存句柄复用或写冲突场景。
+
+### 2026-12-31　Fable 5.2连续压缩边界与失败样本
+
+- **实验动机**　单次压缩五次通过后，需要检验更长任务是否能连续压缩，而不是把一次压缩稳定性外推到长会话。
+- **消融条件**　保持Fable 5.2、Prompt profile、授权文件和Rubric不变，分别增加到六个长输出文件、降低上下文窗口，以及提高模型输出上限。Provider端点和凭据均未改变。
+- **结果**　六文件压力组出现`INCOMPLETE_REASONING`并暂停，三文件窄窗口组出现`length`失败。提高输出上限后，三文件夹具恢复为一次压缩并完成，但没有触发第二次压缩。所有失败均未出现Provider容量、内容过滤或传输错误。
+- **新增认识**　当前证据只支持“单次压缩后可恢复”，不支持“连续多次压缩长任务稳定完成”。失败更接近模型输出预算与压缩后剩余任务之间的交互，不应被归因于Provider容量，也不能简单通过继续增大窗口掩盖。
+- **下一步**　需要在OI控制内核中记录压缩代次和剩余Rubric，针对`INCOMPLETE_REASONING`设计可审计的分段恢复或顾问重规划消融，再用同一Fable 5.2任务验证，不能直接放宽安全边界或无条件重试。
