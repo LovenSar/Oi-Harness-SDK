@@ -51,7 +51,7 @@ from harness.tools.web_chat.server import (
     GOAL_EVENT_KINDS, ChatSession, EventHub, WEB_TOOL_SPECS, serve,
 )
 from harness.tools.web_chat.verifier_registry import (
-    VerifierDescriptor, VerifierRegistry,
+    VerifierDescriptor, VerifierFactoryRegistry, VerifierRegistry,
 )
 
 
@@ -1067,6 +1067,34 @@ class GoalWebContractTests(unittest.TestCase):
     @staticmethod
     def _engineer_profile() -> PromptProfile:
         return get_builtin_prompt_profile("model_prompt.astra.authorization_first")
+
+    @staticmethod
+    def _verifier_factory_registry(
+            builds: list[int], calls: list[object], *,
+            verifier_id: str = "tests.goal_factory_marker",
+            evidence_ref: str = "verifier:content-marker-check",
+    ) -> VerifierFactoryRegistry:
+        factories = VerifierFactoryRegistry()
+
+        def build():
+            builds.append(1)
+
+            def verify(result):
+                calls.append(result)
+                return {
+                    "verified": True,
+                    "evidence_refs": [evidence_ref],
+                }
+
+            return verify
+
+        factories.register(
+            verifier_id=verifier_id,
+            version="1",
+            evidence_refs=(evidence_ref,),
+            factory=build,
+        )
+        return factories
 
     def _persist_approved_batch_proposal(self, session: ChatSession,
                                          bundles: tuple[GoalContractBundle, ...]) -> dict:
@@ -5937,6 +5965,347 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
             finally:
                 adopted.close()
+
+    def test_goal_plan_binds_model_rubric_through_registered_verifier_factory(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _AdvisorFakeModel(
+                required_evidence=("verifier:content-marker-check",))
+            builds: list[int] = []
+            calls: list[object] = []
+            factories = self._verifier_factory_registry(builds, calls)
+            session = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(),
+                engineer_prompt_profile=self._engineer_profile(),
+                defer_catalog=True,
+                goal_verifier_factories=factories,
+            )
+            try:
+                proposed = session.goal_action({
+                    "action": "plan",
+                    "goal_id": "goal-plan",
+                    "parent_intent_hash": "a" * 64,
+                    "generation": 1,
+                    "objective": "读取授权文件",
+                    "acceptance": "返回文件内容",
+                    "authorized_tools": ["read_file"],
+                    "authorized_paths": ["workspace/a.txt"],
+                    "prohibitions": ["不得读取其他路径"],
+                    "report_schema": "oi.engineer.report.v1",
+                })
+                self.assertTrue(proposed["ok"])
+                bundle = GoalContractBundle.from_dict(
+                    session._goal_proposal["bundles"][0])
+                descriptor = VerifierDescriptor(
+                    "tests.goal_factory_marker", "1",
+                    _rubric_hash(bundle.engineer_envelope))
+                self.assertEqual(
+                    session._goal_proposal["goal_verifier_descriptor"],
+                    descriptor.to_dict())
+                self.assertIsNone(session._goal)
+                self.assertIsNone(session.goal_verifier)
+                verifier, resolved = (
+                    session._goal_verifier_binding_for_bundle(bundle))
+                self.assertEqual(resolved, descriptor)
+                self.assertTrue(callable(verifier))
+                self.assertEqual(
+                    verifier(None)["evidence_refs"],
+                    ["verifier:content-marker-check"])
+                self.assertEqual(builds, [1])
+                self.assertEqual(calls, [None])
+                proposal = proposed["proposal"]
+                session_id = session.session_id
+            finally:
+                session.close()
+
+            fresh_builds: list[int] = []
+            fresh_calls: list[object] = []
+            reopened_factories = self._verifier_factory_registry(
+                fresh_builds, fresh_calls)
+            reopened = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(),
+                engineer_prompt_profile=self._engineer_profile(),
+                defer_catalog=True, session_id=session_id,
+                goal_verifier_factories=reopened_factories,
+            )
+            try:
+                self.assertTrue(callable(reopened.goal_verifier))
+                self.assertEqual(
+                    reopened.goal_verifier_descriptor, descriptor)
+                self.assertEqual(fresh_builds, [1])
+                self.assertEqual(
+                    reopened.goal_verifier(None)["evidence_refs"],
+                    ["verifier:content-marker-check"])
+                self.assertEqual(fresh_calls, [None])
+                approved = reopened.goal_action({
+                    "action": "approve_plan", **proposal,
+                })
+                self.assertTrue(approved["ok"])
+                self.assertEqual(
+                    reopened._goal_proposal["goal_verifier_descriptor"],
+                    descriptor.to_dict())
+            finally:
+                reopened.close()
+
+    def test_goal_replan_binds_factory_only_for_generated_bundle(self):
+        adapter = _ReplanAdvisorFakeModel(
+            required_evidence=("verifier:content-marker-check",))
+        with TemporaryDirectory() as tmp:
+            builds: list[int] = []
+            calls: list[object] = []
+            factories = self._verifier_factory_registry(
+                builds, calls, verifier_id="tests.replan_factory_marker")
+            session, _bundle, _parent = self._bound_failed_goal_session(
+                tmp, adapter,
+                session_options={"goal_verifier_factories": factories})
+            try:
+                proposed = session.goal_action({"action": "replan"})
+                self.assertTrue(proposed["ok"])
+                bundle = GoalContractBundle.from_dict(
+                    session._goal_proposal["bundles"][0])
+                descriptor = VerifierDescriptor(
+                    "tests.replan_factory_marker", "1",
+                    _rubric_hash(bundle.engineer_envelope))
+                self.assertEqual(
+                    session._goal_proposal["goal_verifier_descriptor"],
+                    descriptor.to_dict())
+                self.assertIsNone(session._goal.get(
+                    "goal_verifier_descriptor"))
+                self.assertEqual(builds, [1])
+                proposal = proposed["proposal"]
+                session_id = session.session_id
+            finally:
+                session.close()
+
+            fresh_builds: list[int] = []
+            fresh_calls: list[object] = []
+            reopened_factories = self._verifier_factory_registry(
+                fresh_builds, fresh_calls,
+                verifier_id="tests.replan_factory_marker")
+            reopened = ChatSession(
+                Path(tmp), adapter=adapter, executor=_FakeExecutor(),
+                prompt_profile=self._advisor_profile(),
+                engineer_prompt_profile=self._engineer_profile(),
+                context_window=2048, defer_catalog=True,
+                session_id=session_id,
+                goal_verifier_factories=reopened_factories,
+            )
+            try:
+                self.assertTrue(callable(reopened.goal_verifier))
+                self.assertEqual(
+                    reopened.goal_verifier_descriptor, descriptor)
+                self.assertEqual(fresh_builds, [1])
+                approved = reopened.goal_action({
+                    "action": "approve_plan", **proposal,
+                })
+                self.assertTrue(approved["ok"])
+                self.assertIsNone(
+                    reopened._goal.get("goal_verifier_descriptor"))
+                self.assertEqual(
+                    reopened._goal_proposal["goal_verifier_descriptor"],
+                    descriptor.to_dict())
+            finally:
+                reopened.close()
+
+    def test_verifier_factory_registry_fails_closed_on_ambiguous_or_broken_input(self):
+        first = VerifierFactoryRegistry()
+        first.register(
+            verifier_id="tests.factory", version="1",
+            evidence_refs=("verifier:content-marker-check",),
+            factory=lambda: (lambda _result: {
+                "verified": True,
+                "evidence_refs": ["verifier:content-marker-check"],
+            }),
+        )
+        with self.assertRaises(ValueError):
+            first.register(
+                verifier_id="tests.other", version="1",
+                evidence_refs=("verifier:content-marker-check",),
+                factory=lambda: (lambda _result: {"verified": False}),
+            )
+        with self.assertRaises(ValueError):
+            first.register(
+                verifier_id="tests.invalid", version="1",
+                evidence_refs=("read_file_result",),
+                factory=lambda: (lambda _result: {"verified": False}),
+            )
+        rubric_hash = "b" * 64
+        descriptor, verifier = first.build(
+            required_refs=("verifier:content-marker-check",),
+            rubric_hash=rubric_hash,
+        )
+        self.assertEqual(
+            descriptor,
+            VerifierDescriptor(
+                "tests.factory", "1", rubric_hash))
+        self.assertTrue(callable(verifier))
+        wrong = VerifierDescriptor("tests.wrong", "1", rubric_hash)
+        self.assertIsNone(first.build(
+            required_refs=("verifier:content-marker-check",),
+            rubric_hash=rubric_hash,
+            expected_descriptor=wrong,
+        ))
+        self.assertIsNone(first.build(
+            required_refs=("verifier:unknown",),
+            rubric_hash=rubric_hash,
+        ))
+        self.assertIsNone(first.build(
+            required_refs=("verifier:content-marker-check",),
+            rubric_hash="not-a-sha256",
+        ))
+
+        broken = VerifierFactoryRegistry()
+
+        def explode():
+            raise RuntimeError("factory unavailable")
+
+        broken.register(
+            verifier_id="tests.broken", version="1",
+            evidence_refs=("verifier:content-marker-check",),
+            factory=explode,
+        )
+        self.assertIsNone(broken.build(
+            required_refs=("verifier:content-marker-check",),
+            rubric_hash=rubric_hash,
+        ))
+
+    def test_goal_verifier_factory_preserves_preexisting_registry_callable(self):
+        bundle = self._bundle(
+            required_evidence=("verifier:content-marker-check",))
+        descriptor = VerifierDescriptor(
+            "tests.goal_factory_marker", "1",
+            _rubric_hash(bundle.engineer_envelope))
+        existing_calls: list[object] = []
+
+        def existing(result):
+            existing_calls.append(result)
+            return {
+                "verified": True,
+                "evidence_refs": ["verifier:content-marker-check"],
+            }
+
+        registry = VerifierRegistry()
+        registry.register(descriptor, existing)
+        builds: list[int] = []
+        calls: list[object] = []
+        factories = self._verifier_factory_registry(builds, calls)
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_verifier_registry=registry,
+                goal_verifier_factories=factories)
+            try:
+                verifier, resolved = (
+                    session._goal_verifier_binding_for_bundle(bundle))
+                self.assertIs(verifier, existing)
+                self.assertEqual(resolved, descriptor)
+                self.assertIs(registry.resolve(descriptor), existing)
+                self.assertEqual(builds, [1])
+                self.assertEqual(existing_calls, [])
+                self.assertEqual(calls, [])
+            finally:
+                session.close()
+
+    def test_goal_verifier_factory_cannot_replace_persisted_descriptor(self):
+        bundle = self._bundle(
+            required_evidence=("verifier:content-marker-check",))
+        persisted = VerifierDescriptor(
+            "tests.persisted_other", "1",
+            _rubric_hash(bundle.engineer_envelope))
+        with TemporaryDirectory() as tmp:
+            first = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                first.goal_contract_bundle = bundle
+                first.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                first._goal = {
+                    "goal_id": bundle.intent_slice.parent_goal_id,
+                    "objective": bundle.intent_slice.objective,
+                    "acceptance": bundle.intent_slice.acceptance,
+                    "status": "paused", "phase": "verification",
+                    "next_action": "verify", "beat_count": 0, "generation": 1,
+                    "checkpoint_ref": "", "evidence_refs": [],
+                    "owner": "user", "run_id": "", "reason": "",
+                    "failure_classification": "", "can_resume": True,
+                    "execution": None, "task_id": "", "task_status": "",
+                    "task_generation": None, "contract_bound": True,
+                    "intent_hash": bundle.intent_hash,
+                    "envelope_hash": bundle.envelope_hash,
+                    "handoff_id": bundle.handoff_id, "last_grade": None,
+                    "verifier_descriptor": None,
+                    "goal_verifier_descriptor": persisted.to_dict(),
+                }
+                with first.lock:
+                    self.assertTrue(first._persist_goal_locked())
+            finally:
+                first.close()
+            builds: list[int] = []
+            calls: list[object] = []
+            reopened = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_contract_bundle=bundle,
+                goal_verifier_factories=(
+                    self._verifier_factory_registry(builds, calls)))
+            try:
+                self.assertIsNone(reopened.goal_verifier)
+                verifier, resolved = (
+                    reopened._goal_verifier_binding_for_bundle(bundle))
+                self.assertIsNone(verifier)
+                self.assertEqual(resolved, persisted)
+                self.assertEqual(
+                    reopened._goal["goal_verifier_descriptor"],
+                    persisted.to_dict())
+                self.assertIsNone(reopened.goal_verifier_registry.resolve(
+                    persisted))
+                blocked = reopened._goal_verifier_capability_error(
+                    (bundle,), mode="goal", selected_bundle=bundle)
+                self.assertIsNotNone(blocked)
+                self.assertEqual(
+                    blocked["error_code"], "goal_verifier_required")
+                self.assertEqual(calls, [])
+            finally:
+                reopened.close()
+
+    def test_goal_verifier_factory_rejects_descriptor_with_wrong_rubric_hash(self):
+        bundle = self._bundle(
+            required_evidence=("verifier:content-marker-check",))
+
+        class _WrongHashFactories:
+            def __init__(self) -> None:
+                self.builds = 0
+
+            def build(self, *, required_refs, rubric_hash,
+                      expected_descriptor=None):
+                self.builds += 1
+                return (
+                    VerifierDescriptor("tests.wrong", "1", "c" * 64),
+                    lambda _result: {
+                        "verified": True,
+                        "evidence_refs": ["verifier:content-marker-check"],
+                    },
+                )
+
+        factories = _WrongHashFactories()
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                goal_verifier_factories=factories)
+            try:
+                verifier, resolved = (
+                    session._goal_verifier_binding_for_bundle(bundle))
+                self.assertIsNone(verifier)
+                self.assertIsNone(resolved)
+                self.assertEqual(factories.builds, 1)
+                self.assertIsNone(session.goal_verifier_registry.resolve(
+                    VerifierDescriptor("tests.wrong", "1", "c" * 64)))
+                blocked = session._goal_verifier_capability_error(
+                    (bundle,), mode="goal", selected_bundle=bundle)
+                self.assertIsNotNone(blocked)
+                self.assertEqual(
+                    blocked["error_code"], "goal_verifier_required")
+            finally:
+                session.close()
 
     def test_goal_verifier_descriptor_mismatch_fails_closed_before_call(self):
         bundle = self._bundle(required_evidence=("verifier:original",))

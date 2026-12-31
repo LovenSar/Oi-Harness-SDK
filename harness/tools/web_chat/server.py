@@ -88,7 +88,11 @@ from .prompt_profiles import (
     PromptProfileResolver,
     get_builtin_prompt_profile_registry,
 )
-from .verifier_registry import VerifierDescriptor, VerifierRegistry
+from .verifier_registry import (
+    VerifierDescriptor,
+    VerifierFactoryRegistry,
+    VerifierRegistry,
+)
 from ..subagent_tools import child_tool_specs
 from .sessions import SingleSessionManager
 from .skill_loader import SkillSelectionError, resolve_skills
@@ -670,6 +674,7 @@ class ChatSession:
                  goal_verifier: Any | None = None,
                  goal_verifier_descriptor: VerifierDescriptor | Mapping[str, Any] | None = None,
                  goal_verifier_registry: VerifierRegistry | Any | None = None,
+                 goal_verifier_factories: VerifierFactoryRegistry | Any | None = None,
                  engineer_batch_verifier: Any | None = None,
                  engineer_batch_verifier_descriptor: VerifierDescriptor | Mapping[str, Any] | None = None,
                  engineer_batch_verifier_registry: VerifierRegistry | Any | None = None,
@@ -713,6 +718,15 @@ class ChatSession:
                          else VerifierRegistry())
         if not callable(getattr(goal_registry, "resolve", None)):
             raise TypeError("goal_verifier_registry must expose resolve(descriptor)")
+        if (goal_verifier_factories is not None
+                and not callable(getattr(goal_verifier_factories, "build", None))):
+            raise TypeError(
+                "goal_verifier_factories must expose build(...)")
+        if (goal_verifier_factories is not None
+                and not callable(getattr(goal_registry, "register", None))):
+            raise TypeError(
+                "goal_verifier_registry must expose register(descriptor, verifier) "
+                "when goal_verifier_factories is used")
         if goal_descriptor is not None:
             # A descriptor is a strict registry key.  Never pair it with an
             # unregistered callable supplied alongside it.
@@ -771,6 +785,10 @@ class ChatSession:
         self.goal_verifier = goal_verifier
         self.goal_verifier_descriptor = goal_descriptor
         self.goal_verifier_registry = goal_registry
+        self.goal_verifier_factories = goal_verifier_factories
+        self._goal_verifier_factory_descriptors: dict[
+            tuple[str, str, str, str], VerifierDescriptor
+        ] = {}
         self._goal_verifier_explicit_descriptor = goal_descriptor
         self.engineer_batch_verifier = engineer_batch_verifier
         self.engineer_batch_verifier_descriptor = descriptor
@@ -1524,6 +1542,81 @@ class ChatSession:
                 candidates.append(parsed)
         return found, candidates
 
+    @staticmethod
+    def _goal_verifier_bundle_key(
+            bundle: GoalContractBundle) -> tuple[str, str, str, str] | None:
+        try:
+            rubric_hash = _rubric_hash(bundle.engineer_envelope)
+        except Exception:
+            return None
+        return (
+            bundle.intent_hash,
+            bundle.envelope_hash,
+            bundle.handoff_id,
+            rubric_hash,
+        )
+
+    def _materialize_goal_verifier_factory(
+            self, bundle: GoalContractBundle,
+            expected_descriptor: VerifierDescriptor | None = None,
+    ) -> tuple[Any | None, VerifierDescriptor | None]:
+        """Build and register a verifier for a model-produced Rubric.
+
+        The factory only supplies executable code for an explicitly registered
+        evidence reference.  Its descriptor remains bound to the exact Rubric
+        hash and is persisted like any other Goal verifier descriptor.
+        """
+        factories = getattr(self, "goal_verifier_factories", None)
+        registry = getattr(self, "goal_verifier_registry", None)
+        if (not callable(getattr(factories, "build", None))
+                or not callable(getattr(registry, "register", None))):
+            return None, None
+        key = self._goal_verifier_bundle_key(bundle)
+        if key is None:
+            return None, expected_descriptor
+        required = self._goal_required_verifier_refs((bundle,))
+        if not required:
+            return None, None
+        expected = expected_descriptor
+        if expected is None:
+            expected = self._goal_verifier_factory_descriptors.get(key)
+        try:
+            built = factories.build(
+                required_refs=required,
+                rubric_hash=key[3],
+                expected_descriptor=expected,
+            )
+        except Exception:
+            return None, expected
+        if not isinstance(built, tuple) or len(built) != 2:
+            return None, expected
+        descriptor, verifier = built
+        if (not isinstance(descriptor, VerifierDescriptor)
+                or descriptor.rubric_hash != key[3]
+                or not callable(verifier)):
+            return None, expected
+        if expected is not None and descriptor != expected:
+            return None, expected
+        if (expected_descriptor is None
+                and key in self._goal_verifier_factory_descriptors
+                and self._goal_verifier_factory_descriptors[key]
+                != descriptor):
+            return None, expected
+        try:
+            resolved = registry.resolve(descriptor)
+        except Exception:
+            return None, descriptor
+        if not callable(resolved):
+            try:
+                registry.register(descriptor, verifier)
+                resolved = registry.resolve(descriptor)
+            except Exception:
+                return None, descriptor
+        if not callable(resolved):
+            return None, descriptor
+        self._goal_verifier_factory_descriptors[key] = descriptor
+        return resolved, descriptor
+
     def _goal_verifier_binding_for_bundle(
             self, bundle: GoalContractBundle | None,
     ) -> tuple[Any | None, VerifierDescriptor | None]:
@@ -1551,6 +1644,13 @@ class ChatSession:
                 resolved = None
             if callable(resolved):
                 return resolved, explicit_descriptor
+            materialized, materialized_descriptor = (
+                self._materialize_goal_verifier_factory(
+                    bundle, expected_descriptor=explicit_descriptor)
+                if isinstance(bundle, GoalContractBundle) else (None, None)
+            )
+            if callable(materialized):
+                return materialized, materialized_descriptor
             return None, explicit_descriptor
 
         persisted, candidates = self._goal_verifier_persisted_metadata(bundle)
@@ -1568,7 +1668,35 @@ class ChatSession:
                     continue
                 if callable(resolved):
                     return resolved, candidate
+                materialized, materialized_descriptor = (
+                    self._materialize_goal_verifier_factory(
+                        bundle, expected_descriptor=candidate)
+                    if isinstance(bundle, GoalContractBundle) else (None, None)
+                )
+                if callable(materialized):
+                    return materialized, materialized_descriptor
             return None, matching
+
+        if isinstance(bundle, GoalContractBundle):
+            key = self._goal_verifier_bundle_key(bundle)
+            cached = (
+                self._goal_verifier_factory_descriptors.get(key)
+                if key is not None else None
+            )
+            if cached is not None:
+                try:
+                    resolved = (
+                        resolve(cached) if callable(resolve) else None
+                    )
+                except Exception:
+                    resolved = None
+                if callable(resolved):
+                    return resolved, cached
+            materialized, materialized_descriptor = (
+                self._materialize_goal_verifier_factory(bundle)
+            )
+            if callable(materialized):
+                return materialized, materialized_descriptor
 
         if not callable(resolve):
             return None, None
@@ -2968,6 +3096,8 @@ class ChatSession:
                         "advisor engineer handoff unavailable",
                         "handoff_unavailable")
             planned_bundles.append(enriched)
+        for bundle in planned_bundles:
+            self._materialize_goal_verifier_factory(bundle)
         return tuple(planned_bundles), None
 
     def _goal_commit_pending_proposal(
