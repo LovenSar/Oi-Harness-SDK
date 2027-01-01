@@ -6510,3 +6510,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始汇总位于`_temp/real-svip-handoff-replan-5x-20270101-202247/summary.json`，5/5请求均被AdvisorPlanService接受，均生成generation=3的新IntentSlice和EngineerTaskEnvelope。5/5继承`handoff_advance:<digest>`证据，5/5工具与路径白名单没有扩大，Provider、过滤和传输错误均为0。输入Token均为1225，输出Token为649～875，耗时为4.815～8.896秒。
 - **结论**　真实DeepSeek顾问可以在受控交接证据下生成下一代最小闭环，且权限继承与证据绑定保持有效。这验证了`handoff_replan`复用的顾问提案层，不把正常交接伪装成失败。
 - **适用边界**　本批次直接验证AdvisorPlanService，不是Web API完整提案持久化、人工审批、采用或Astra工程师执行。不能据此宣称端到端Goal已完成，后续仍需把同一批次接入Web `handoff_replan -> approve_plan -> start`真实闭环。
+
+### 2027-01-01：真实Web交接重规划与跨进程SSE复核
+
+- **原始问题**　此前只完成了AdvisorPlanService层的真实交接重规划，Web层的提案持久化、重启后恢复和显式审批尚未用真实SVIP同口径复核。跨进程SSE已有SQLite事件账本轮询实现，但需要确认浏览器入口能收到另一进程写入的连续事件。
+- **复用与位置取舍**　Web层继续复用`EventHub`、`SQLiteRuntimeStore`、`AdvisorPlanService`、`goal_action`提案与审批路径，不新增事件账本、Goal循环或第二套Prompt解析。工程师profile由`EngineerTaskEnvelope.prompt_profile`绑定，顾问profile和工程师profile分别记录版本、模型与模板哈希。
+- **消融证据**　`test_web_chat.py`的EventHub定向回归包含另一连接和真实子进程写入夹具，SSE收到3个事件，序号严格为1、2、3且事件ID唯一递增。`test_web_chat.py -k 'EventHub or prompt_profile'`结果为15 passed。
+- **真实SVIP证据**　`_temp/real-web-goal-handoff-debug-20270101-203144/summary.json`固定DeepSeek顾问、Astra工程师profile、同一授权只读夹具和同一验收标准，5/5 Web请求均返回200并被接受，5/5重启后提案仍可见且显式`approve_plan`成功。每次输入Token均为1263，输出Token为1015～1403，墙钟为7.664～11.820秒，未观察Provider容量、过滤或传输错误。
+- **新增认识**　Web层的真实闭环已经覆盖“顾问生成下一代提案→SQLite持久化→重启读取→显式审批”，但本批次没有启动Astra工程师工具执行。因此不能把提案审批证据写成工程师业务完成率。跨进程SSE的轮询间隔为100毫秒，事件账本是共享序列源，内存队列只负责有界投递缓存。
+- **适用边界**　本批次验证了Web提案和审批、Prompt profile绑定以及跨进程SSE可见性，未验证审批后真实Astra工具执行、跨模型Provider缓存句柄复用和多小时Goal稳定性。Provider容量失败不计入OI能力结论。
