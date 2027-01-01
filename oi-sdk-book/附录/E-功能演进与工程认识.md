@@ -6055,3 +6055,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　r13 至 r17 共 5 个批次、20 个工程师子任务全部 `completed`，批次均为 `completed`，工具事件 40 条，工具错误 0 条，`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING` 和 Provider 容量错误均为 0。原始摘要分别位于 `_temp/real-svip-multibundle-fable-r13-20270101-142635/summary.json` 至 `_temp/real-svip-multibundle-fable-r17-20270101-142835/summary.json`。
 - **成本与耗时**　20 个子任务的输入 Token 为 3032～4650，输出 Token 为 341～4787，墙钟耗时为 6.606～42.970 秒。出现 1 个高 Token、长耗时但仍完成的样本，不能据此宣称性能稳定性已经解决。
 - **结论边界**　这组证据支持“Fable profile 的低推理档位能避免本夹具下的空截断并完成工具闭环”，不代表所有模型、任务和 Provider 都应使用 `low`。后续应为 Astra 与其他工程师 profile 建立独立运行参数和五次真实消融。
+
+
+### 2027-01-01　Astra 工程师 profile 运行档位消融
+
+- **消融问题**　Astra 继承会话级 `max` 时，五批20个子任务中出现1次 `output_truncated`，并有多次110～152秒、5000～7000输出Token的长请求。
+- **A/B结果**　A为原有 Astra profile 继承 `max`，完成19/20。B只在工程师阶段把 Astra profile 设为 `low`，同一四文件夹具、模型、顾问、预算和验收规则下完成20/20，工具事件40条、错误0条，输出Token为107～318，耗时为6.437～11.187秒。
+- **设计决策**　复用现有 profile 到子进程 payload 的绑定逻辑，将 `model_prompt.astra.authorization_first` 与 Fable 一样绑定 `low`。顾问仍保持会话配置，其他未测 profile 不改变。
+- **边界**　A/B均为五批真实SVIP证据，结论只适用于当前模型、Provider和只读工具夹具。不能据此推断所有任务都应使用低推理档，也没有证明Provider缓存或长程压力收益。
