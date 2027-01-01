@@ -6774,3 +6774,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　同一夹具中，测试脚本临时把会话`busy`标记释放后，`ApprovalResumer`能够完成真实`write_file`并写入`A_BATCH_MARKER`，说明工具执行和审批账本本身可用，缺口集中在Goal线程等待审批时的会话占用与Goal任务收敛。
 - **新增认识**　“新代次能发起审批”与“Web公开入口能批准并让Goal继续”是两个独立闭环。当前前者已由5次真实SVIP证据支持，后者稳定阻塞，不能把内部探针结果当作产品能力。
 - **适用边界**　本次未修改生产代码，也未把Provider缓存迁移、自动Binary Grading或多工程师并行收敛写成已实现。下一步应在不允许并发副作用的前提下，设计Goal等待审批的专用恢复动作，使审批恢复器与Goal任务提交共享同一代次和检查点。
+
+### 2027-01-02：真实SVIP重规划后审批接管的正确时序复测
+
+- **修正前结论**　上一轮5次“`a run is active`”来自夹具在新审批卡出现后立即调用公开审批，未等待Goal线程把会话从短暂活动态收敛到`busy=false`。该结果保留为竞态证据，不作为能力失败结论。
+- **夹具与口径**　仍使用同一DeepSeek顾问、Astra工程师、重启后Goal工作区和`write_file`授权。只有同时满足新代次审批卡、任务为`waiting_approval`且会话`busy=false`时才调用公开`approve`，随后记录审批回执和目标文件内容。
+- **结果**　5/5次公开审批返回`ok=true,status=completed,tool=write_file`，5/5次目标文件写入`A_BATCH_MARKER`。审批卡均为新代次、`recovery_required=false`。这证明真实SVIP重规划后的工程师工具审批可以沿生产Web入口恢复执行。
+- **适用边界**　脚本立即读取时任务快照仍可能短暂显示`waiting_approval`，因为Goal控制线程异步收敛；本批次以审批回执、文件内容和SQLite审批状态为主证据。未把异步收敛时间、Binary Grading和多步Goal完成率扩展为已验证结论。
