@@ -6950,3 +6950,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　父工程师读取`input-1`成功。三个子工程师均真实启动并完成，两个读取任务的Binary Grade为`accepted`，写入任务进程完成但因证据不完整进入`needs_reconciliation/evidence_incomplete`。SQLite批次终态为`completed`，Goal整体保持`paused/awaiting_engineer_batch`，没有把部分证据误判为Goal完成。
 - **新增认识**　显式子预算解决了父任务与子任务的配额抢占，真实并行调度和独立profile运行已经可观察。当前缺口从“能否并行启动”转移到“批次聚合如何要求写入证据并推进Goal终态”。
 - **适用边界**　本批没有修改生产代码，也没有把写入证据不足算成模型或Provider失败。下一步应只改批次聚合验收或写入证据契约，并用同一夹具验证`completed/verified`，不能放宽证据门。
+
+### 2027-01-02：同口径真实SVIP多工程师五次复核
+
+- **夹具**　沿用四个互不依赖的授权读取任务、DeepSeek顾问、Astra工程师profile、同一工具集合、同一预算和同一Binary Rubric。没有把Provider容量或传输失败混入能力结论。
+- **原始证据**　`_temp/real-svip-multibundle-astra-r1-20270102-054845/summary.json` 至 `r5-20270102-055151/summary.json`。
+- **结果**　5/5计划通过，5/5批次返回202并进入`completed`，每次4/4工程师进程完成，4/4工程师均有`accepted` Binary Grade，事件流均包含`engineer_batch_started`、`subagent_receipt`和`engineer_batch_reconciled`。本组未出现`PROVIDER_CONTENT_FILTER`、传输错误或容量闭锁。
+- **新增认识**　当前HEAD下，多bundle装配、显式子预算、并行工程师启动、独立Prompt profile和确定性工具证据在该读取夹具上达到5/5稳定通过。写入任务证据仍未被这组读取夹具覆盖，不能据此宣称写入闭环已完成。
+- **适用边界**　这是四个读取子任务的固定夹具，不覆盖写入文件内容校验、连续多代接管、Provider缓存句柄迁移或长时间压力运行。所有原始日志仅存于`_temp`，未进入提交。
