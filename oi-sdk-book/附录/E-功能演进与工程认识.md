@@ -6943,3 +6943,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　父工程师成功完成第一个`read_file`并停在`awaiting_engineer_batch`，不再出现父任务立即`request_attempts`耗尽。随后批次入口返回`batch_start_failed`，没有启动剩余子任务。该结果把问题从预算抢占进一步缩小到真实SVIP下的子预算批次启动校验，不能算并行能力失败。
 - **新增认识**　显式`child_budgets`是批次预算契约的必要输入，默认按剩余父预算均分会让父任务没有额度。预算修正后父任务可完成，但批次启动仍需保存底层异常分类和失败证据，避免只暴露泛化的`batch_start_failed`。
 - **适用边界**　本批证明父预算抢占可通过显式子预算规避，未证明剩余三个工程师能全部启动和合并验收。Provider响应错误与批次装配错误仍须分开记录。
+
+### 2027-01-02：显式子预算下真实多工程师并行闭环
+
+- **夹具**　父Goal使用`max_tokens=50000,max_attempts=20`，先启动第一个读取工程师，再以三个剩余bundle分别传入`max_model_tokens=8000,max_request_attempts=4`。同一SVIP模型、同一授权路径和同一Binary Rubric。原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-054419/summary.json`。
+- **结果**　父工程师读取`input-1`成功。三个子工程师均真实启动并完成，两个读取任务的Binary Grade为`accepted`，写入任务进程完成但因证据不完整进入`needs_reconciliation/evidence_incomplete`。SQLite批次终态为`completed`，Goal整体保持`paused/awaiting_engineer_batch`，没有把部分证据误判为Goal完成。
+- **新增认识**　显式子预算解决了父任务与子任务的配额抢占，真实并行调度和独立profile运行已经可观察。当前缺口从“能否并行启动”转移到“批次聚合如何要求写入证据并推进Goal终态”。
+- **适用边界**　本批没有修改生产代码，也没有把写入证据不足算成模型或Provider失败。下一步应只改批次聚合验收或写入证据契约，并用同一夹具验证`completed/verified`，不能放宽证据门。
