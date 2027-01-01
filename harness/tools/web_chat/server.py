@@ -9961,14 +9961,17 @@ class ChatSession:
 
     # -- approvals ----------------------------------------------------
     def _pending_approval_records(self) -> list[dict[str, Any]]:
-        if self.store is None:
-            return []
         records: list[dict[str, Any]] = []
+        if self.store is not None:
+            try:
+                for run in self.store.list_runs(self.session_id):
+                    for item in self.store.list_approval_requests(run["run_id"]):
+                        if item["status"] == "pending":
+                            records.append(item)
+            except Exception:
+                pass
         try:
-            for run in self.store.list_runs(self.session_id):
-                for item in self.store.list_approval_requests(run["run_id"]):
-                    if item["status"] == "pending":
-                        records.append(item)
+            records.extend(self.subagent_bridge.pending_engineer_approvals())
         except Exception:
             pass
         return records
@@ -9977,6 +9980,23 @@ class ChatSession:
         blocked = self._contract_bundle_missing_error()
         if blocked is not None:
             return blocked
+        try:
+            engineer_pending = self.subagent_bridge.pending_engineer_approvals()
+        except Exception:
+            engineer_pending = []
+        if any(item.get("run_id") == run_id and item.get("call_id") == call_id
+               for item in engineer_pending):
+            if remember:
+                tool_name = next(
+                    str(item.get("tool_name") or "") for item in engineer_pending
+                    if item.get("run_id") == run_id and item.get("call_id") == call_id)
+                if tool_name:
+                    self.policy.allow_all_tools.add(tool_name)
+            resolved = self.subagent_bridge.resolve_engineer_approval(
+                run_id, call_id, approved=True, remember=remember)
+            if resolved is not None:
+                self.pending_approvals = self._pending_approval_records()
+                return resolved
         if self.store is None:
             return {"error": "approval requires the journal"}
         with self.lock:
@@ -10019,6 +10039,14 @@ class ChatSession:
         blocked = self._contract_bundle_missing_error()
         if blocked is not None:
             return blocked
+        try:
+            resolved = self.subagent_bridge.resolve_engineer_approval(
+                run_id, call_id, approved=False)
+        except Exception:
+            resolved = None
+        if resolved is not None:
+            self.pending_approvals = self._pending_approval_records()
+            return resolved
         if self.store is None:
             return {"error": "approval requires the journal"}
         with self.lock:

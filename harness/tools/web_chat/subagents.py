@@ -386,6 +386,7 @@ class WebSubagentBridge:
         self._engineer_batch_ids: dict[str, str] = {}
         self._engineer_tool_evidence_refs: dict[str, set[str]] = {}
         self._engineer_tool_seen: set[str] = set()
+        self._engineer_approvals: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     # -- lifecycle ----------------------------------------------------
     def bind(self, budget: Any, parent_run_id: str) -> None:
@@ -444,6 +445,86 @@ class WebSubagentBridge:
                        if not future.done()]
         return sum(int(self.cancel(child_id)) for child_id in pending)
 
+    def pending_engineer_approvals(self) -> list[dict[str, Any]]:
+        """Return safe approval cards for tool calls blocked in engineer workers."""
+        with self._lock:
+            return [
+                {
+                    "run_id": item["run_id"],
+                    "call_id": item["call_id"],
+                    "tool_name": item["tool_name"],
+                    "arguments_sha256": item["arguments_sha256"],
+                    "child_id": item["child_id"],
+                    "engineer": True,
+                }
+                for item in self._engineer_approvals.values()
+            ]
+
+    def resolve_engineer_approval(self, run_id: str, call_id: str, *,
+                                  approved: bool, remember: bool = False
+                                  ) -> dict[str, Any] | None:
+        """Resolve one live engineer approval without exposing raw arguments."""
+        with self._lock:
+            match = next(
+                (item for item in self._engineer_approvals.values()
+                 if item["run_id"] == run_id and item["call_id"] == call_id),
+                None,
+            )
+            if match is None:
+                return None
+            match["approved"] = bool(approved)
+            match["remember"] = bool(remember)
+            match["event"].set()
+            card = {
+                "run_id": match["run_id"], "call_id": match["call_id"],
+                "tool_name": match["tool_name"], "child_id": match["child_id"],
+            }
+        self.session.hub.publish(
+            "approval_resolved", run_id=run_id, call_id=call_id,
+            approved=bool(approved), remembered=bool(remember),
+            status="approved" if approved else "rejected",
+            tool=card["tool_name"], child_id=card["child_id"], engineer=True)
+        return {"ok": True, **card, "status": "approved" if approved else "rejected"}
+
+    def _request_engineer_approval(self, child_id: str, run_id: str,
+                                   call: ToolCall, decision: Any,
+                                   original_arguments: Mapping[str, Any]) -> bool:
+        key = (child_id, run_id, call.id)
+        waiter = {
+            "child_id": child_id, "run_id": run_id, "call_id": call.id,
+            "tool_name": call.name,
+            "arguments_sha256": str(getattr(decision, "arguments_sha256", "")),
+            "event": threading.Event(), "approved": False,
+        }
+        with self._lock:
+            self._engineer_approvals[key] = waiter
+        self.session.pending_approvals = self.pending_engineer_approvals()
+        self.session.hub.publish(
+            "state", busy=True, status="waiting_approval",
+            messages=len(getattr(self.session, "messages", ())),
+            pending_approvals=self.session.pending_approvals)
+        try:
+            while not waiter["event"].wait(0.1):
+                with self._lock:
+                    if key not in self._engineer_approvals:
+                        return False
+            return bool(waiter["approved"])
+        finally:
+            with self._lock:
+                self._engineer_approvals.pop(key, None)
+            self.session.pending_approvals = self.pending_engineer_approvals()
+
+    def _reject_engineer_approvals(self) -> None:
+        with self._lock:
+            waiters = tuple(self._engineer_approvals.values())
+            if not waiters:
+                return
+            self._engineer_approvals.clear()
+        for waiter in waiters:
+            waiter["approved"] = False
+            waiter["event"].set()
+        self.session.pending_approvals = self.pending_engineer_approvals()
+
     def _interrupt_child(self, child_id: str) -> bool:
         """Force-abort one child's in-flight provider read.
 
@@ -478,6 +559,7 @@ class WebSubagentBridge:
         ``finish_run`` 的契约是**一定返回**，不是**一定等到子线程退出**；被抛弃
         的孩子已被封住预算与日志，不会再写父会话或花父 run 的钱。
         """
+        self._reject_engineer_approvals()
         with self._lock:
             futures = list(self._futures.items())
             dispatcher = self._dispatcher
@@ -1250,6 +1332,11 @@ class WebSubagentBridge:
             journal=lambda: getattr(worker_ref.get("worker"), "journal", None),
             path_allowlist=_engineer_path_allowlist(request),
             on_tool_result=on_tool_result,
+            on_approval=(
+                (lambda run_id, call, decision, original_arguments:
+                 self._request_engineer_approval(
+                     child_id, run_id, call, decision, original_arguments))
+                if engineer_envelope is not None else None),
         )
 
         def relay_worker_event(payload: Mapping[str, Any]) -> None:

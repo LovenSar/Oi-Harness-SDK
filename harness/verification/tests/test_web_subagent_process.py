@@ -16,7 +16,10 @@ from oi_core.budget import RequestAttemptBudget
 from oi_core.contracts import ModelResponse, PromptProfile, ToolCall, ToolResult
 from oi_core.engineer_envelope import BinaryRubric, EngineerTaskEnvelope
 from oi_core.intent_contract import IntentSlice
-from oi_core.policy import AllowAllPolicy, arguments_digest
+from oi_core.policy import (
+    AllowAllPolicy, PolicyAction, PolicyDecision, PolicyRequest,
+    arguments_digest,
+)
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.model_capabilities import CapabilitySource, ModelCapabilities
 from oi_core.tools import ToolEffect, ToolInputContract, ToolSpec
@@ -186,6 +189,112 @@ class WebSubagentProcessTests(unittest.TestCase):
         self.assertEqual(len(policy.argument_digests), 1)
         self.assertEqual(
             policy.argument_digests[0], arguments_digest(executor.calls[0]))
+
+    def test_engineer_approval_callback_grants_policy_then_executes_once(self):
+        spec = ToolSpec(
+            "count_tool", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+        callbacks = []
+
+        class ApprovalPolicy:
+            version = "approval-test"
+
+            def authorize(self, request: PolicyRequest) -> PolicyDecision:
+                return PolicyDecision(
+                    PolicyAction.REQUIRE_APPROVAL, self.version, "test",
+                    arguments_sha256=arguments_digest(request.call),
+                    workspace=request.workspace, call_id=request.call.id,
+                    tool_name=request.call.name,
+                )
+
+        def approve(run_id, call, decision, original_arguments):
+            callbacks.append((run_id, call.id, dict(original_arguments)))
+            return True
+
+        broker = self._parent_broker(
+            spec, executor=executor, policy=ApprovalPolicy(),
+        )
+        broker.on_approval = approve
+        call = ToolCall("approval-once", spec.name, {"count": 3})
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        normalized = from_wire(preflight["normalized_call"])
+        payload = self._tool_payload(
+            normalized, preflight=preflight["preflight"])
+
+        decision = from_wire(broker("policy", payload))
+        result = from_wire(broker("tool", payload))
+
+        self.assertEqual(decision.action, PolicyAction.ALLOW)
+        self.assertEqual(result.status, "completed")
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(len(executor.calls), 1)
+
+    def test_engineer_approval_rejection_does_not_execute_tool(self):
+        spec = ToolSpec(
+            "count_tool", input_contract=ToolInputContract(_CountArguments),
+            read_only=True, effect=ToolEffect.READ)
+        executor = _CaptureExecutor()
+
+        class ApprovalPolicy:
+            version = "approval-test"
+
+            def authorize(self, request: PolicyRequest) -> PolicyDecision:
+                return PolicyDecision(
+                    PolicyAction.REQUIRE_APPROVAL, self.version, "test",
+                    arguments_sha256=arguments_digest(request.call),
+                    workspace=request.workspace, call_id=request.call.id,
+                    tool_name=request.call.name,
+                )
+
+        broker = self._parent_broker(
+            spec, executor=executor, policy=ApprovalPolicy(),
+        )
+        broker.on_approval = lambda *_args: False
+        call = ToolCall("approval-reject", spec.name, {"count": 3})
+        preflight = broker("tool_preflight", self._tool_payload(call))
+        normalized = from_wire(preflight["normalized_call"])
+        payload = self._tool_payload(
+            normalized, preflight=preflight["preflight"])
+
+        result = from_wire(broker("tool", payload))
+
+        self.assertEqual(result.status, "approval_required")
+        self.assertEqual(executor.calls, [])
+
+    def test_engineer_approval_waiter_is_woken_by_bridge_shutdown(self):
+        class Hub:
+            def publish(self, *_args, **_kwargs):
+                return None
+
+        class Session:
+            messages = []
+            pending_approvals = []
+            hub = Hub()
+
+        bridge = object.__new__(WebSubagentBridge)
+        bridge.session = Session()
+        bridge._lock = threading.RLock()
+        bridge._engineer_approvals = {}
+        call = ToolCall("approval-close", "write_file", {"path": "x"})
+        decision = PolicyDecision(
+            PolicyAction.REQUIRE_APPROVAL, "approval-test", "test",
+            arguments_sha256="d" * 64, workspace="work",
+            call_id=call.id, tool_name=call.name)
+        outcome = []
+        worker = threading.Thread(
+            target=lambda: outcome.append(bridge._request_engineer_approval(
+                "child", "run", call, decision, call.arguments)))
+        worker.start()
+        for _ in range(100):
+            if bridge.pending_engineer_approvals():
+                break
+            threading.Event().wait(0.01)
+        bridge._reject_engineer_approvals()
+        worker.join(timeout=1)
+
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcome, [False])
 
     def test_preflight_receipt_cannot_dispatch_the_same_call_twice(self):
         spec = ToolSpec(

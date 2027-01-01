@@ -44,6 +44,8 @@ class ParentSubagentBroker:
                  cancel_event: Any, journal: Callable[[], Any],
                  path_allowlist: tuple[str, ...] | None = None,
                  on_tool_result: Callable[[ToolCall, ToolResult], Any] | None = None,
+                 on_approval: Callable[[str, ToolCall, PolicyDecision,
+                                        Mapping[str, Any]], bool] | None = None,
                  ) -> None:
         self.child_id = child_id
         self.session_id = session_id
@@ -54,6 +56,8 @@ class ParentSubagentBroker:
         self.cancel_event = cancel_event
         self.path_allowlist = path_allowlist
         self.on_tool_result = on_tool_result
+        self.on_approval = on_approval
+        self._approved_calls: set[tuple[str, str]] = set()
         self._journal_getter = journal
         self._run_id = ""
         self._preflight_by_call_id: dict[tuple[str, str], _PreflightGrant] = {}
@@ -378,6 +382,11 @@ class ParentSubagentBroker:
                 or decision.arguments_sha256 != arguments_sha256
                 or decision.workspace != self.workspace):
             raise ValueError("parent policy decision did not match the child call")
+        with self._preflight_lock:
+            if (run_id, call.id) in self._approved_calls:
+                decision = replace(
+                    decision, action=PolicyAction.ALLOW,
+                    reason="approved by web user")
         return decision
 
     def _authorize(self, payload: Mapping[str, Any]) -> Any:
@@ -389,6 +398,19 @@ class ParentSubagentBroker:
         if (self._validated_arguments_sha256(
                 call, spec, run_id, payload) != arguments_sha256):
             raise ValueError("tool arguments changed after policy authorization")
+        if decision.action == PolicyAction.REQUIRE_APPROVAL \
+                and self.on_approval is not None:
+            try:
+                approved = bool(self.on_approval(
+                    run_id, call, decision, call.arguments))
+            except Exception:
+                approved = False
+            if approved:
+                with self._preflight_lock:
+                    self._approved_calls.add((run_id, call.id))
+                decision = replace(
+                    decision, action=PolicyAction.ALLOW,
+                    reason="approved by web user")
         return to_wire(decision)
 
     def _execute_tool(self, payload: Mapping[str, Any]) -> Any:
@@ -417,26 +439,44 @@ class ParentSubagentBroker:
                       if decision.action == PolicyAction.REQUIRE_APPROVAL else "rejected")
             if status == "approval_required":
                 journal = self._journal_getter()
-                if journal is not None:
-                    with self._preflight_lock:
-                        grant = self._preflight_by_call_id.get((run_id, call.id))
-                    if grant is None:
+                with self._preflight_lock:
+                    grant = self._preflight_by_call_id.get((run_id, call.id))
+                if grant is None:
+                    return to_wire(ToolResult(
+                        call.id, call.name, "", "rejected",
+                        "parent preflight grant is unavailable", False))
+                resolver = self.on_approval
+                if resolver is not None:
+                    try:
+                        approved = bool(resolver(
+                            run_id, call, decision, grant.original_arguments))
+                    except Exception:
+                        approved = False
+                    if approved:
+                        decision = replace(
+                            decision, action=PolicyAction.ALLOW,
+                            reason="approved by web user")
+                    else:
                         return to_wire(ToolResult(
-                            call.id, call.name, "", "rejected",
-                            "parent preflight grant is unavailable", False))
+                            call.id, call.name,
+                            "Approval required; tool was not executed",
+                            status, decision.reason))
+                elif journal is not None:
                     try:
                         journal.record_approval_request(
                             self.session_id, run_id, call, decision,
                             original_arguments=grant.original_arguments)
                     except Exception:
                         return to_wire(ToolResult(
-                            call.id, call.name, "Approval request could not be stored",
+                            call.id, call.name,
+                            "Approval request could not be stored",
                             "not_started", "approval request persistence failed", False))
-            return to_wire(ToolResult(
-                call.id, call.name,
-                "Approval required; tool was not executed"
-                if status == "approval_required" else "Tool not authorized",
-                status, decision.reason))
+            if decision.action != PolicyAction.ALLOW:
+                return to_wire(ToolResult(
+                    call.id, call.name,
+                    "Approval required; tool was not executed"
+                    if status == "approval_required" else "Tool not authorized",
+                    status, decision.reason))
 
         effect = getattr(spec.effect, "value", spec.effect)
         side_effecting = effect in {"write", "irreversible", "unknown"}
@@ -456,6 +496,8 @@ class ParentSubagentBroker:
                 raise ValueError("tool arguments changed before executor dispatch")
             self._consume_preflight(
                 call, spec, run_id, payload, arguments_sha256)
+            with self._preflight_lock:
+                self._approved_calls.discard((run_id, call.id))
         except Exception as exc:
             message = str(exc).strip() or type(exc).__name__
             return to_wire(ToolResult(
