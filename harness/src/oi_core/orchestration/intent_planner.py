@@ -50,6 +50,15 @@ _VERIFIER_PREFIX = "verifier:"
 _MAX_STEPS = 8
 
 
+def _explicit_required_paths(
+        objective: str, acceptance: str,
+        authorized_paths: frozenset[str],
+) -> frozenset[str]:
+    """Return authorized paths explicitly named by the host contract text."""
+    text = f"{objective}\n{acceptance}"
+    return frozenset(path for path in authorized_paths if path in text)
+
+
 def _validate_allow_verifier_evidence(value: Any) -> bool:
     if type(value) is not bool:
         raise AdvisorPlanError(
@@ -182,7 +191,8 @@ class AdvisorIntentPlanner:
                  authorized_tools: Sequence[str], authorized_paths: Sequence[str],
                  report_schema: str = "oi.engineer.report.v1",
                  engineer_prompt_profile: PromptProfile | None = None,
-                 allow_verifier_evidence: bool = True) -> None:
+                 allow_verifier_evidence: bool = True,
+                 objective: str = "", acceptance: str = "") -> None:
         self.goal_id = _text("goal_id", goal_id, category="host")
         self.parent_intent_hash = _text(
             "parent_intent_hash", parent_intent_hash, category="host")
@@ -199,6 +209,8 @@ class AdvisorIntentPlanner:
             "authorized_tools", authorized_tools, required=False, category="host"))
         self.authorized_paths = frozenset(_ordered_items(
             "authorized_paths", authorized_paths, required=True, category="host"))
+        self.explicit_required_paths = _explicit_required_paths(
+            objective, acceptance, self.authorized_paths)
         self.report_schema = _text("report_schema", report_schema, category="host")
         self.allow_verifier_evidence = _validate_allow_verifier_evidence(
             allow_verifier_evidence)
@@ -221,6 +233,7 @@ class AdvisorIntentPlanner:
             failure_evidence: Sequence[str],
             *, engineer_prompt_profile: PromptProfile | None = None,
             allow_verifier_evidence: bool = True,
+            objective: str = "", acceptance: str = "",
     ) -> "AdvisorIntentPlanner":
         """Create a next-generation planner from one failed engineer bundle.
 
@@ -244,6 +257,7 @@ class AdvisorIntentPlanner:
                 envelope.prompt_profile
                 if engineer_prompt_profile is None else engineer_prompt_profile),
             allow_verifier_evidence=allow_verifier_evidence,
+            objective=objective, acceptance=acceptance,
         )
         planner.inherited_evidence_refs = inherited
         return planner
@@ -356,6 +370,15 @@ class AdvisorIntentPlanner:
         if len(set(task_ids)) != len(task_ids) or len(set(step_ids)) != len(step_ids):
             raise AdvisorPlanError(
                 "task_id and step_id must be unique", category="schema")
+        if len(self.explicit_required_paths) >= 2:
+            covered_paths = frozenset(
+                path for bundle in bundles
+                for path in bundle.engineer_envelope.path_allowlist)
+            missing_paths = self.explicit_required_paths - covered_paths
+            if missing_paths:
+                raise AdvisorPlanError(
+                    "advisor steps do not cover all explicitly required paths: "
+                    + ", ".join(sorted(missing_paths)), category="schema")
         return bundles
 
 

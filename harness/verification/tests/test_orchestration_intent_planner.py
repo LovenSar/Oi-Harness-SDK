@@ -65,6 +65,29 @@ def test_advisor_plan_builds_immutable_contract_bundle_from_json():
     assert bundle.engineer_envelope.envelope_hash
 
 
+def test_explicit_multi_path_contract_rejects_partial_plan():
+    planner = AdvisorIntentPlanner(
+        goal_id="goal-1", parent_intent_hash="a" * 64, generation=2,
+        authorized_tools=("read_file",),
+        authorized_paths=("src/a.txt", "src/b.txt"),
+        objective="读取src/a.txt和src/b.txt",
+        acceptance="必须完成src/a.txt和src/b.txt",
+    )
+    with pytest.raises(AdvisorPlanError, match="cover all explicitly required paths"):
+        planner.parse(_plan(_step()))
+
+
+def test_path_coverage_guard_is_inactive_without_explicit_multi_path_contract():
+    planner = AdvisorIntentPlanner(
+        goal_id="goal-1", parent_intent_hash="a" * 64, generation=2,
+        authorized_tools=("read_file",),
+        authorized_paths=("src/a.txt", "src/b.txt"),
+        objective="读取一个授权文件",
+        acceptance="返回工具证据",
+    )
+    assert len(planner.parse(_plan(_step()))) == 1
+
+
 @pytest.mark.parametrize("omitted", [
     ("goal_id",),
     ("generation",),

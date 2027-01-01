@@ -306,6 +306,7 @@ class AdvisorPlanService:
                 authorized_paths=authorized_paths, report_schema=report_schema,
                 engineer_prompt_profile=engineer_profile,
                 allow_verifier_evidence=allow_verifier_evidence,
+                objective=objective, acceptance=acceptance,
             )
             user_content = self._request_payload(
                 goal_id=goal_id, generation=generation, objective=objective,
@@ -386,6 +387,7 @@ class AdvisorPlanService:
                 previous_bundle, failure_evidence,
                 engineer_prompt_profile=selected_engineer,
                 allow_verifier_evidence=allow_verifier_evidence,
+                objective=objective, acceptance=acceptance,
             )
             inherited_prohibitions = (
                 previous_intent.prohibitions
