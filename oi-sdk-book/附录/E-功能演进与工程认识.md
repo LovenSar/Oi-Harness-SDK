@@ -6454,3 +6454,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/real-durable-handoff-profile-astra-multi-3-long10/journal/events.jsonl`，真实SVIP与Astra工程师profile。
 - **结果**：更新后的profile触发了`allowed-1.txt`、`allowed-2.txt`、`allowed-3.txt`三次独立`read_file`调用，三次工具结果均完成，Goal状态为`completed`。运行摘要记录`tool_calls=3`、`model_calls=4`，无错误事件。
 - **结论**：多路径逐一执行规则在真实模型上改善了原先5次只读取首文件的失败模式。该单次复跑证明行为改善，尚不足以替代五次重复统计。
+
+### 2027-01-01：多路径Prompt修复五次真实SVIP复跑
+
+- **原始证据**：`_temp/real_svip_durable_handoff_profile_astra_multi_3_long10-14_summary.json`及五组Journal。
+- **结果**：5/5次Goal均为`completed`。每次都对`allowed-1.txt`、`allowed-2.txt`、`allowed-3.txt`分别执行一次`read_file`，每次3次工具调用、4次模型调用。输入Token为4860～4986，输出Token为122～228，耗时9.768～12.448秒。Provider、传输和过滤错误均为0。
+- **结论**：多路径执行Prompt在固定夹具、固定Astra模型和固定验收标准下完成5/5真实复跑，明显修复了旧版本只读取首文件的0/5业务验收问题。该结果只覆盖三文件只读任务，不外推到写入任务或其他模型。
