@@ -6649,3 +6649,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始运行目录为 `_temp/real-astra-parallel-write-manual-20270101/`。两个工程师均返回`completed`，两个文件均真实存在且内容分别为指定标记，工具摘要分别记录`tool_success:a-result.txt`和`tool_success:b-result.txt`。
 - **新增认识**　当前并行调度可以在互不重叠的授权文件上同时完成真实写入，文件内容和Envelope路径隔离成立。实验使用`approval=False`只验证执行与隔离，不证明生产审批卡片下的并行写入体验。
 - **边界**　本批次没有同一路径冲突、没有强杀和没有父Goal自动合并BinaryGrade。工程师回执对象的`evidence_refs`为空而摘要包含证据，说明直接调用底层并行桥接不能替代完整Goal批次收尾，后续必须通过Web `start_engineer_batch`和确定性对账验证最终grade。
+
+### 2027-01-01：跨进程SSE轮询与工程师Prompt profile定向复核
+
+- **原始问题**　已有EventHub轮询和工程师Prompt profile绑定实现，但此前跨进程证据主要来自两个SQLite连接，缺少独立操作系统进程写入后的实时读取夹具。
+- **设计决策**　复用`EventHub._hydrate_external_locked`的SQLite轮询、持久序号和现有Prompt profile解析与哈希绑定，不增加第二套SSE账本或模型提示词路径。
+- **消融证据**　在`test_web_chat.py`新增独立Python子进程写入SQLite UI事件的夹具。读进程在2秒上限内收到序号1且标记正确，相关EventHub筛选测试3项通过。`test_web_chat_goal_svip.py -k engineer_prompt_profile`的4项契约测试通过，覆盖模板首消息、哈希绑定、模型不匹配和上下文交接目标不匹配。
+- **新增认识**　当前代码可证明独立进程提交事件后，存活的SSE读取端通过轮询取得事件并保持序号单调。工程师Prompt profile在运行创建前完成模板、模型和Envelope哈希校验。
+- **适用边界**　本次没有真实浏览器断线重连、Provider缓存句柄迁移或跨文件原子事务验证。轮询间隔仍为100毫秒，事件账本不可用时只保留已有内存降级语义。

@@ -2276,6 +2276,47 @@ class EventHubTests(unittest.TestCase):
                 reader_store.close()
                 writer_store.close()
 
+    def test_event_hub_wait_hydrates_event_from_another_process(self):
+        """A live hub observes a durable event committed by another process."""
+        with _temp_dir() as tmp:
+            db_path = Path(tmp) / "runtime.db"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session("session-1", {"kind": "web-chat"})
+            reader = EventHub(store=store, session_id="session-1")
+            script = (
+                "from oi_core.storage import SQLiteRuntimeStore\n"
+                "import sys\n"
+                "store = SQLiteRuntimeStore(sys.argv[1])\n"
+                "store.append_ui_event('session-1', "
+                "{'kind': 'cross_process_ui', 'marker': 'writer-process'})\n"
+                "store.close()\n"
+            )
+            env = dict(os.environ)
+            env["PYTHONPATH"] = os.pathsep.join(
+                [str(Path(__file__).parents[1] / "src"),
+                 env.get("PYTHONPATH", "")]
+            ).rstrip(os.pathsep)
+            writer = None
+            try:
+                writer = subprocess.Popen(
+                    [sys.executable, "-c", script, str(db_path)],
+                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True,
+                )
+                events = reader.wait(0, timeout=2.0)
+                stdout, stderr = writer.communicate(timeout=5.0)
+                self.assertEqual(writer.returncode, 0, stderr or stdout)
+                self.assertEqual(
+                    [(item["seq"], item["marker"]) for item in events],
+                    [(1, "writer-process")],
+                )
+                self.assertEqual(reader.current_sequence(), 1)
+            finally:
+                if writer.poll() is None:
+                    writer.kill()
+                    writer.wait(timeout=5.0)
+                store.close()
+
     def test_event_hub_external_poll_paginates_beyond_two_thousand_events(self):
         """External polling drains durable events in ordered pages."""
         with _temp_dir() as tmp:
