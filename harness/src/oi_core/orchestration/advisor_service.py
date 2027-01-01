@@ -73,6 +73,8 @@ _DEFAULT_SYSTEM_PROMPT = (
     "不要创建没有工具或路径的summary-only step；汇总要求必须附着在最后一个"
     "有授权路径的step中。"
     "每个step的task_id和step_id必须唯一，并按执行顺序区分，不能重复。"
+    "重规划时每个step的task_id还必须不同于replan_context.parent_task_id，"
+    "不得复用父代任务身份；宿主会拒绝复用父代task_id的提案。"
     "无法形成完整计划时直接返回空响应。"
 )
 
@@ -396,6 +398,7 @@ class AdvisorPlanService:
                 allow_verifier_evidence=allow_verifier_evidence,
                 replan_context={
                     "parent_intent_hash": planner.parent_intent_hash,
+                    "parent_task_id": previous_envelope.task_id,
                     "failure_evidence": list(failure_evidence),
                     "inherited_evidence_refs": list(planner.inherited_evidence_refs),
                 },

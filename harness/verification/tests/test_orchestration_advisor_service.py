@@ -548,6 +548,7 @@ def test_advisor_service_replan_uses_bounded_next_generation_and_shared_gates():
     assert request["prohibitions"] == ["不得读取其他路径"]
     assert request["replan_context"] == {
         "parent_intent_hash": previous.intent_hash,
+        "parent_task_id": previous.engineer_envelope.task_id,
         "failure_evidence": ["verifier:prior-read-failure"],
         "inherited_evidence_refs": ["verifier:prior-read-failure"],
     }

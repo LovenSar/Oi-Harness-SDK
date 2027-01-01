@@ -6868,3 +6868,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　`replan=200 accepted`、审批=200、`resume=200`，SSE出现第二代`model_resume`与第二代`goal_runner_result`。第二代最终仍为`failed/error/tool_failure`。
 - **结论**　Goal代际接管、审批和恢复启动已经真实打通。当前剩余差距在工程师第二代的工具选择或工具回执处理，不能再归因于`failed`状态门。
 - **适用边界**　本批没有证明任务完成率提升，也没有修改工程师Prompt或工具策略。后续需要保存第二代原始工具调用明细，定位为何文件已补齐仍返回工具失败。
+
+
+### 2027-01-02：重规划任务身份契约补强
+
+- **原始问题**　真实诊断日志显示，第二代有时复用父代`task_id`，服务端按`replan_task_identity_reused`拒绝接管；另一次运行中第二代`read_file`已成功，但任务身份错误仍会覆盖恢复结果。
+- **最小修复**　顾问系统Prompt新增跨代任务身份约束，`replan_context`显式携带`parent_task_id`，要求每个新step的`task_id`与父代不同且同批唯一。服务端原有拒绝复用机制保留，未自动伪造任务身份。
+- **验证**　编排测试84 passed，完整Web Goal测试358 passed、164个子测试，`arch_guard` 7/7。真实诊断批次`_temp/real-web-goal-svip-advisor-budget-20270102-040618/summary.json`保留了两代run和工具回执，确认第一代失败、第二代身份错误或成功工具结果分别可观测。
+- **适用边界**　Prompt约束不能替代服务端校验。尚未证明SVIP模型在5次批量重规划中始终生成新任务ID，仍需后续真实批次统计。
