@@ -6405,3 +6405,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/real-browser-sse-20270101-1940/record.json`，真实启动Web控制台并使用Playwright Chromium页面。
 - **结果**：浏览器原生`EventSource`连接`/api/events`后，服务端发布的`browser_sse_probe`事件被页面收到，事件ID为`aade9d0c1af244ebb1f746cd51ff0d15:1`，数据包含`BROWSER-SSE-CROSS-BOUNDARY`。页面标题为`Oi Kernel Console`。
 - **结论**：SQLite、EventHub、HTTP SSE和浏览器EventSource四层已完成一次真实贯通验证。该夹具尚未覆盖断网重连、浏览器多标签竞争和长会话压力。
+
+### 2027-01-01：真实浏览器SSE断线重连与游标恢复
+
+- **验证夹具**：`_temp/real-browser-sse-reconnect-20270101-1950/record.json`。
+- **结果**：浏览器先收到序号1的`RECONNECT-FIRST`事件并关闭连接。服务端随后写入序号2事件，浏览器以序号1的生成代次游标重新连接，仅收到序号2的`RECONNECT-SECOND`，没有重复第一个事件。
+- **结论**：真实HTTP SSE链路支持带生成代次游标的断线恢复，事件序号单调且不重复。多标签竞争、网络长时间抖动和超长事件积压仍需压力验证。
