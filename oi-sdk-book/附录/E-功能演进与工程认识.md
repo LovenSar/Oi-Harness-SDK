@@ -6665,6 +6665,14 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　新增超长session ID回归。当前Web Goal定向测试5项通过，`arch_guard.py`和`git diff --check`通过。之前的五次失败夹具被归类为输入构造错误，修正为短唯一ID后真实SVIP写入闭环5/5完成并接受。
 - **适用边界**　本修复只覆盖Web Goal request ID构造，不替代其他存储字段长度校验，也不证明多工程师批次、跨进程恢复或长程稳定性。
 
+### 2027-01-01：真实多工程师Web批次启动边界复核
+
+- **夹具与口径**　使用两个互不重叠的Astra `EngineerTaskEnvelope`，分别只允许写入`a-result.txt`和`b-result.txt`，通过真实Web `start_engineer_batch`入口启动，固定SVIP模型和同一Prompt profile。
+- **结果**　批次账本和两个child均成功创建，Prompt profile版本3、模型标识和Envelope哈希均落盘。但两个worker都在runtime启动前退出，事件只有`subagent_started`、`subagent_dispatched`、`subagent_granted`和失败回执，没有模型请求、工具事件或文件写入，最终批次为`failed/UNKNOWN_ERROR`。
+- **消融证据**　A为`ChatSession`模型参数装配，B为显式`OpenAIChatAdapter`装配，两组都复现worker启动前退出。独立底层`start_engineers`四工程师夹具仍可真实完成4/4，因此当前证据把问题收窄到Web批次入口与worker启动链的组合，不能归因于Provider容量或Astra业务能力。
+- **设计决策**　暂不放宽失败门、不把批次失败改写为完成，也不把底层并行成功替代Web批次证据。下一步应取得worker启动异常的安全错误类型，定位`build_engineer_worker`之前的失败点，再做单因素修复。
+- **适用边界**　本条是失败边界记录，不构成多工程师Web批次成功结论。真实SVIP单工程师5/5和底层并行4/4不能外推为Web批次可用。
+
 ### 2027-01-01：当前HEAD真实SVIP Astra文件编辑五次复跑
 
 - **夹具与口径**　重新使用同一DeepSeek顾问、`model_prompt.astra.authorization_first`工程师profile、`write_file`唯一工具、`result.txt`授权路径、固定内容标记和自动BinaryGrade。每次使用短且唯一的session ID，避免超过运行时128字符请求ID上限。
