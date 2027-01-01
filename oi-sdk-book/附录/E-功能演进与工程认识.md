@@ -7000,7 +7000,7 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 
 - **原始问题**　EventHub已经通过SQLite UI事件账本支持外部进程回灌，但此前缺少一个明确证明“进程B保持运行时能收到进程A新提交事件”的回归夹具。
 - **复用与最小实现**　复用现有`SQLiteRuntimeStore.append_ui_event`、`EventHub.bind_store`和`EventHub.wait`，不新增事件账本或SSE循环。夹具用spawn启动独立进程B，B在同一SQLite会话上阻塞等待，进程A提交一个UI事件。
-- **离线证据**　`test_web_chat_files.py::test_event_hub_sse_poll_imports_event_committed_by_other_process`通过。B无需重建EventHub，在100ms外部轮询窗口内收到`cross_process_probe`，事件序号为1，游标推进到当前代次的`1`。同文件原有跨进程文件写入回归也通过。
+- **离线证据**　`test_web_chat_files.py::test_event_hub_sse_poll_imports_event_committed_by_other_process`与`test_http_sse_stream_receives_event_from_other_process`均通过。前者证明B无需重建EventHub即可在100ms外部轮询窗口内收到`cross_process_probe`，后者进一步通过真实`/api/events` SSE端点收到进程A写入的`cross_process_sse_probe`，事件序号为1，游标推进到当前代次的`1`。同文件原有跨进程文件写入回归也通过。
 - **设计决策**　保留当前“SQLite是序号源、内存deque是投递缓存、读取失败继续保留store并重试”的语义。轮询只负责跨进程可见性，不宣称跨文件原子事务，也不改变同进程通知路径。
 - **未验证范围**　本条是双进程离线回归，不是远程SVIP能力结论，尚未覆盖进程强杀后SSE重连、事件窗口溢出和高并发压力。
 

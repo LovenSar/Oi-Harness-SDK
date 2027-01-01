@@ -41,6 +41,17 @@ def _event_hub_wait_worker(db_path: str, session_id: str, queue) -> None:
         store.close()
 
 
+def _event_hub_append_worker(db_path: str, session_id: str) -> None:
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        store.append_ui_event(session_id, {
+            "kind": "cross_process_sse_probe",
+            "text": "from-process-a",
+        })
+    finally:
+        store.close()
+
+
 class _OfflineSession:
     def __init__(self, workspace: Path, *, allow_write: bool = True) -> None:
         self.workspace = workspace
@@ -197,6 +208,63 @@ class WebChatFileContractTests(unittest.TestCase):
                     process.terminate()
                     process.join(2)
                 writer.close()
+
+    def test_http_sse_stream_receives_event_from_other_process(self):
+        """The HTTP SSE endpoint observes a durable event written elsewhere."""
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = str(root / "runtime.sqlite3")
+            session_id = "session-cross-process-sse"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session(session_id, {"kind": "cross-process-sse-test"})
+            session = _OfflineSession(root)
+            session.session_id = session_id
+            session.store = store
+            session.hub = EventHub(store=store, session_id=session_id)
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            response = None
+            writer = None
+            try:
+                cursor = session.hub.cursor()
+                url = (f"http://127.0.0.1:{server.server_address[1]}"
+                       f"/api/events?cursor={urllib.parse.quote(cursor, safe='')}")
+                response = urllib.request.urlopen(url, timeout=8)
+                writer = context.Process(
+                    target=_event_hub_append_worker,
+                    args=(db_path, session_id),
+                )
+                writer.start()
+                event_id = None
+                event = None
+                deadline = time.monotonic() + 8.0
+                while time.monotonic() < deadline:
+                    line = response.readline().decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        continue
+                    if line.startswith("id: "):
+                        event_id = line[4:].strip()
+                    elif line.startswith("data: "):
+                        candidate = json.loads(line[6:])
+                        if candidate.get("kind") == "cross_process_sse_probe":
+                            event = candidate
+                            break
+                writer.join(8)
+                self.assertEqual(writer.exitcode, 0)
+                self.assertIsNotNone(event)
+                self.assertEqual(event["text"], "from-process-a")
+                self.assertTrue(event_id and event_id.endswith(":1"))
+            finally:
+                if response is not None:
+                    response.close()
+                if writer is not None and writer.is_alive():
+                    writer.terminate()
+                    writer.join(2)
+                server.shutdown()
+                server.server_close()
+                store.close()
 
     def test_http_files_reads_writes_conflicts_session_and_event(self):
         with tempfile.TemporaryDirectory() as tmp:
