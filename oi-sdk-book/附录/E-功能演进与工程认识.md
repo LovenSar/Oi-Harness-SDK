@@ -6766,3 +6766,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5次恢复返回`engineer_batch_recovery_required`并持久化`ENGINEER_BATCH_RECOVERY_REQUIRED`。5/5次真实顾问请求都生成`needs_review`提案，`review_required=true`、`execution_started=false`、proposal为`pending`；请求证据同时包含`engineer_batch_recovery_required`和`failure_classification:ENGINEER_BATCH_RECOVERY_REQUIRED`。旧批次5/5保持`recovery_required`，两个目标文件均未写入。
 - **新增认识**　OI现在能把旧执行器不可恢复状态交给顾问做受控下一代规划，但顾问提案仍必须经过显式审批，审批前不会触碰工程师工具或旧批次。
 - **适用边界**　本批次没有批准新提案或执行新代次，因此没有证明新代次工具成功率；Provider内部缓存迁移、跨设备审批和长任务连续执行仍需单独验证。
+
+### 2027-01-02：真实SVIP重规划后工程师审批接管复测
+
+- **夹具与口径**　复用上一批父进程重启后的工作区，以DeepSeek顾问生成并批准同一份Astra工程师重规划提案，再由真实SVIP Astra提出同一条`write_file`授权调用。每次只等待新代次的`waiting_approval`任务和非恢复审批卡，再调用公开Web `approve`，重复5次。
+- **结果**　5/5次都产生了新的持久审批请求，审批卡的`run_id`与旧恢复卡不同，说明新代次已经进入工具授权边界；5/5次公开`approve`均返回`a run is active`，目标文件均未写入，任务保持`waiting_approval`。这不是Provider容量错误，也不是模型拒答。
+- **消融证据**　同一夹具中，测试脚本临时把会话`busy`标记释放后，`ApprovalResumer`能够完成真实`write_file`并写入`A_BATCH_MARKER`，说明工具执行和审批账本本身可用，缺口集中在Goal线程等待审批时的会话占用与Goal任务收敛。
+- **新增认识**　“新代次能发起审批”与“Web公开入口能批准并让Goal继续”是两个独立闭环。当前前者已由5次真实SVIP证据支持，后者稳定阻塞，不能把内部探针结果当作产品能力。
+- **适用边界**　本次未修改生产代码，也未把Provider缓存迁移、自动Binary Grading或多工程师并行收敛写成已实现。下一步应在不允许并发副作用的前提下，设计Goal等待审批的专用恢复动作，使审批恢复器与Goal任务提交共享同一代次和检查点。
