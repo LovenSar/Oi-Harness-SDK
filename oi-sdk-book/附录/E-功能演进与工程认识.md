@@ -6411,3 +6411,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/real-browser-sse-reconnect-20270101-1950/record.json`。
 - **结果**：浏览器先收到序号1的`RECONNECT-FIRST`事件并关闭连接。服务端随后写入序号2事件，浏览器以序号1的生成代次游标重新连接，仅收到序号2的`RECONNECT-SECOND`，没有重复第一个事件。
 - **结论**：真实HTTP SSE链路支持带生成代次游标的断线恢复，事件序号单调且不重复。多标签竞争、网络长时间抖动和超长事件积压仍需压力验证。
+
+### 2027-01-01：真实浏览器多标签SSE订阅验证
+
+- **验证夹具**：`_temp/real-browser-sse-multitab-20270101-1955/record.json`。
+- **结果**：两个独立Chromium页面同时订阅同一`/api/events`，服务端发布一个事件后两边各收到一次，事件ID完全一致，均为序号1。
+- **结论**：SSE事件是共享账本广播语义，不会被一个浏览器标签消费后令另一个标签丢失。该夹具未覆盖多标签同时重连的竞态。
