@@ -6901,3 +6901,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **原始证据**　`_temp/real-web-goal-svip-advisor-budget-20270102-041618/summary.json`。5次计划、审批、resume均成功，最终Goal快照5/5为`completed/verified`、generation=2，首代失败和第二代成功工具回执均存在。
 - **新增认识**　当前HEAD的Goal恢复成功不是单次偶然样本，至少在该固定夹具下连续两批共10次真实运行都保持同样闭环。
 - **边界**　仍是单文件读取恢复场景，没有覆盖多工具写入冲突、连续三代以上接管、Provider缓存句柄迁移或多小时运行。
+
+### 2027-01-02：复杂多工具Goal真实SVIP夹具未通过
+
+- **原始问题**　单文件失败→补文件→第二代恢复已经连续10次通过，但这不能代表顾问能把一个复杂闭环拆成多个工具步骤，也不能代表工程师会按授权范围完成多工具写入。
+- **夹具与口径**　固定同一任务、`deepseek-v4.1-flash-1214`、DeepSeek顾问与Astra工程师profile、授权路径为三个输入文件和一个汇总文件，允许`read_file`与`write_file`，要求读取三个输入后写入`summary.txt`。五次运行原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-043459/summary.json`。
+- **结果**　5次均建立SSE连接且序号单调。2/5顾问计划返回200并进入工程师阶段，3/5在顾问计划阶段返回`FORMAT_ERROR`或`INCOMPLETE_REASONING`，这些属于模型响应质量/Provider路径结果，不能算OI控制逻辑失败。两次已接受计划都只生成了单个`read_file`任务，工具账本各有1次调用，最终停在`awaiting_engineer_batch`，没有形成三个读取加一次写入的闭环。
+- **消融判断**　本次没有修改生产代码，避免用额外拆题或硬编码任务顺序掩盖真实缺口。现有单文件恢复与并行工程师证据仍有效，但复杂多工具任务的顾问分解、批次装配和完成判定尚无通过证据。
+- **后续边界**　下一步应先固定更短且可验证的多工具任务合同，分别测“顾问一次生成多步Envelope”和“单Envelope内工程师连续工具调用”，每次只改变一个因素。Provider容量、格式错误和思考不完整必须单独统计，不能写成OI能力分数。
