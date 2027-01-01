@@ -6893,3 +6893,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **预算**　每次顾问预算投影都显示`attempts_used=2`，没有通过重规划重置累计预算。
 - **结论**　当前工具失败分类、预算累计、任务身份约束、审批、代际接管、工程师执行和Binary Grade验收在该真实夹具下达到5/5稳定成功。
 - **适用边界**　该批只覆盖一个读取恢复场景，不能代表复杂多工具长任务的稳定性。脚本顶层`completed`统计仍读取恢复前字段，最终统计以每次`final_goal_snapshot_before_close.goal`为权威。
+
+
+### 2027-01-02：当前HEAD五次真实SVIP恢复复核
+
+- **目的**　上一批5/5成功后，在当前HEAD再次按同一失败→补文件→replan→审批→resume夹具复核，确认没有依赖旧进程或旧代码。
+- **原始证据**　`_temp/real-web-goal-svip-advisor-budget-20270102-041618/summary.json`。5次计划、审批、resume均成功，最终Goal快照5/5为`completed/verified`、generation=2，首代失败和第二代成功工具回执均存在。
+- **新增认识**　当前HEAD的Goal恢复成功不是单次偶然样本，至少在该固定夹具下连续两批共10次真实运行都保持同样闭环。
+- **边界**　仍是单文件读取恢复场景，没有覆盖多工具写入冲突、连续三代以上接管、Provider缓存句柄迁移或多小时运行。
