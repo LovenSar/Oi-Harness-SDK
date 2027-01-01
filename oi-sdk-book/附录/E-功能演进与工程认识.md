@@ -6602,3 +6602,5 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 适用边界：真实SVIP长程结果仍受Provider容量、传输和模型输出行为影响。后续必须在相同夹具下比较默认2次与更高上限，Provider容量失败单独记录，不能作为OI能力结论。
 
 - 真实SVIP单因素A/B：相同模型 `deepseek-v4.1-flash-1214`、上下文窗口5000、输出上限8192、预灌12000字符、最小上下文输出512。基线默认续作2次的 `_temp/longhaul-threshold512-current-calib/termination.json` 在29.257秒、4轮后以 `runtime_incomplete/length` 结束，4次工具调用均成功。续作4次的 `_temp/longhaul-threshold512-cont4-calib/termination.json` 运行154.929秒、8轮，5次有效压缩、4次有效压缩，SQLite完整性和序号连续均通过，但有2次工具失败、1次无效调用，校准红线仍未通过。该差异只说明提高续作上限允许运行更久，不能推出正确率或稳定性提升，也不能把工具失败归因于Provider容量，本批没有Provider容量错误。
+
+- 续作4次的真实SVIP五次复测：同一夹具、同一模型、上下文窗口5000、输出上限8192、预灌12000字符、最小上下文输出512。五次耗时分别为26.566、90.424、155.185、49.343、76.280秒，工具调用分别为5、30、8、6、22，失败调用分别为0、0、1、1、1，无效调用分别为0、0、1、0、0，有效压缩分别为2、12、3、5、9。5次均未通过红线，结果状态为3次`runtime_incomplete`和2次`calib_complete`。本批没有Provider容量错误，失败样本属于运行时工具或模型输出行为，不能据此断言续作上限提升了整体稳定性。
