@@ -180,7 +180,8 @@ class TaskStorageMixin:
 
     def renew_task_generation(self, task_id: str, *,
                               status: str | None = None,
-                              allow_finished: bool = False) -> dict[str, Any]:
+                              allow_finished: bool = False,
+                              budget: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Advance to a new generation before re-dispatching a task.
 
         ``allow_finished`` distinguishes two callers. Recovery re-dispatches a
@@ -194,6 +195,8 @@ class TaskStorageMixin:
         self._require_identifier("task_id", task_id)
         if status is not None and status not in TASK_STATUSES:
             raise RuntimeStoreError("task status is not supported")
+        if budget is not None and not isinstance(budget, Mapping):
+            raise RuntimeStoreError("task budget must be an object")
         now = time.time()
         with self._transaction() as db:
             row = db.execute("SELECT status,generation FROM tasks WHERE id=?",
@@ -204,9 +207,15 @@ class TaskStorageMixin:
                 raise RuntimeStoreError(
                     "a finished task cannot start another generation")
             new_status = status if status is not None else row["status"]
-            db.execute(
-                "UPDATE tasks SET generation=generation+1,status=?,updated_at=? "
-                "WHERE id=?", (new_status, now, task_id))
+            if budget is None:
+                db.execute(
+                    "UPDATE tasks SET generation=generation+1,status=?,updated_at=? "
+                    "WHERE id=?", (new_status, now, task_id))
+            else:
+                db.execute(
+                    "UPDATE tasks SET generation=generation+1,status=?,budget_json=?,updated_at=? "
+                    "WHERE id=?",
+                    (new_status, encode_json(dict(budget)), now, task_id))
         result = self.get_task(task_id)
         assert result is not None
         return result

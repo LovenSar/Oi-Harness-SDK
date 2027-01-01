@@ -2035,7 +2035,8 @@ class GoalController:
                     task_deadline: int | float | None = None,
                     diagnostics: bool = True,
                     max_beats: int | None = None,
-                    resume: bool = True) -> dict[str, Any]:
+                    resume: bool = True,
+                    allow_finished: bool = False) -> dict[str, Any]:
         """通过现有 TaskDriver/SQLiteRuntimeStore 逐 beat 持久运行 Goal。"""
         from .goal_durable import DurableGoalRunner
 
@@ -2048,7 +2049,8 @@ class GoalController:
             task_budget=task_budget,
             task_deadline=task_deadline,
             diagnostics=diagnostics,
-        ).run(max_beats=max_beats, resume=resume)
+        ).run(max_beats=max_beats, resume=resume,
+              allow_finished=allow_finished)
 
 
 __all__ = [

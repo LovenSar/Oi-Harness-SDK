@@ -444,13 +444,17 @@ class _MemoryTaskStore:
         return dict(task)
 
     def renew_task_generation(self, task_id: str, *,
-                              status: str | None = None) -> dict[str, Any]:
+                              status: str | None = None,
+                              allow_finished: bool = False,
+                              budget: Mapping[str, Any] | None = None) -> dict[str, Any]:
         task = self._tasks.get(task_id)
         if task is None:
             raise KeyError(f"unknown task: {task_id}")
         task["generation"] += 1
         if status is not None:
             task["status"] = status
+        if budget is not None:
+            task["budget"] = dict(budget)
         return dict(task)
 
     def commit_task_turn(self, task_id: str, expected_generation: int,

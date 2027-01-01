@@ -6469,3 +6469,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **新增认识**　多路径Prompt规则能够驱动工程师逐一执行授权写入，但预算门会在工具副作用已经完成后阻止最终收口。文件状态、工具证据和Goal终态必须分开记录，不能只凭文件内容判定完成，也不能把预算失败归因于Provider容量或工具失败。
 - **设计决策**　保留严格的`budget_exceeded`终态和证据门。提高预算只用于本次消融验证，不把生产默认预算放宽；后续应单独研究“工具已完成但最终报告预算不足”的可恢复收口策略，并继续保持旧代次和未确认副作用的闭锁。
 - **适用边界**　这是同一Astra模型、同一双文件写入任务的五次真实SVIP复跑，不代表复杂编辑、并行写入、其他模型或长会话任务的普遍完成率。Provider缓存句柄迁移和跨模型KV复用仍未验证。
+
+### 2027-01-01：Goal显式预算修订恢复失败任务
+
+- **原始问题**　低预算 Goal 在工具或模型收口前进入`budget_exceeded`并把SQLite任务标为`failed`。此前 Web 层只能记录新的预算，不能真正推进失败任务的新代次，且恢复时还会从旧检查点恢复旧预算。
+- **复用与位置取舍**　复用现有`GoalController`、`DurableGoalRunner`、`TaskDriver`和SQLite任务账本，仅增加`allow_finished`的显式贯穿、预算修订专用终态放行以及续代时的`budget_json`更新。正常恢复仍保持原有终态闭锁，其他终态不会被重新执行。
+- **消融证据**　离线夹具固定同一FakeModel、同一目标和验收标准。旧路径在`max_tokens=1`下失败。加入显式预算修订后，任务代次从1推进到2，账本预算由1更新为100，第二次运行不再因旧预算失败。真实SVIP同口径五次使用`max_tokens=1`作为首轮预算、`max_tokens=4096`作为修订预算，五次均出现`budget_exceeded -> revise_budget -> generation 2`，第二次运行状态均为`completed`，Provider容量、过滤和传输错误均为0。原始证据为`_temp/real-svip-budget-revision-4096-20270101-5x.json`。
+- **新增认识**　预算修订不是 Web 状态字段的变更，而是一次受限的任务账本续代事务。续代必须同时更新任务预算、保留旧运行记录并阻止旧检查点预算覆盖新预算。`completed`、`cancelled`、`needs_reconciliation`和`waiting_approval`仍不可通过该动作重启。
+- **设计决策**　保留`allow_finished=False`默认值，只有通过`revise_budget`且同时满足 Goal 为预算耗尽、账本任务为`failed`时才允许续代。真实测试中低预算阶段没有把文件或工具副作用误判为完成，第二代完成证据仍由正常Goal结果和运行账本提供。
+- **适用边界**　五次真实验证使用DeepSeek SVIP短任务，证明预算续代和新预算生效，不代表复杂工具副作用、长会话或Provider缓存迁移已经解决。Provider容量错误没有计入能力结论。

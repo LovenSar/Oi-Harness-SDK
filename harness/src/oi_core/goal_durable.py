@@ -337,7 +337,8 @@ class _GoalTaskBridge(TaskAdapter):
             self.request_budget = request_budget
             self.runner.request_budget = request_budget
         else:
-            self._restore_request_budget(resume_plan)
+            if not getattr(self.runner, "_budget_revision_resume", False):
+                self._restore_request_budget(resume_plan)
             if self.runner.request_budget is not None:
                 request_budget = self.runner.request_budget
         self.controller._handoff_failed = False
@@ -640,6 +641,7 @@ class DurableGoalRunner:
         self._pending_intent_for_write: dict[str, Any] | None = None
         self._resume_gate_task_status: str | None = None
         self._goal_lease_active = False
+        self._budget_revision_resume = False
 
     @staticmethod
     def _blocked_status(status: Any) -> str | None:
@@ -1857,7 +1859,8 @@ class DurableGoalRunner:
             self.controller._replace_state_projection()
 
     def run(self, max_beats: int | None = None, *,
-            resume: bool = True) -> dict[str, Any]:
+            resume: bool = True,
+            allow_finished: bool = False) -> dict[str, Any]:
         """运行若干个单 beat TaskDriver 调用，直到 Goal 达到边界或停止。"""
         if not self._goal_lease_active:
             acquire = getattr(self.store, "try_acquire_run_lease", None)
@@ -1871,7 +1874,8 @@ class DurableGoalRunner:
                     return self._goal_lease_busy_result()
                 self._goal_lease_active = True
                 try:
-                    return self.run(max_beats, resume=resume)
+                    return self.run(max_beats, resume=resume,
+                                    allow_finished=allow_finished)
                 finally:
                     self._goal_lease_active = False
                     try:
@@ -1898,6 +1902,7 @@ class DurableGoalRunner:
             self.controller._require_state()
         state = self.controller._require_state()
         existing = self._task()
+        budget_revision_resume = False
         if resume:
             pending_start_status = self._resume_pending_task_start(state, existing)
             existing = self._task()
@@ -1917,7 +1922,17 @@ class DurableGoalRunner:
                 return self._state_write_failure
             if pending_status is not None:
                 return self._result(task_status=pending_status)
-            blocked_status = self._resume_gate(state, existing)
+            budget_revision_resume = (
+                allow_finished and resume
+                and _goal_status_value(state.status) == "budget_exhausted"
+                and isinstance(existing, Mapping)
+                and existing.get("status") == "failed"
+            )
+            self._budget_revision_resume = budget_revision_resume
+            blocked_status = (
+                None if budget_revision_resume
+                else self._resume_gate(state, existing)
+            )
             if self._state_write_failure is not None:
                 return self._state_write_failure
             if blocked_status is not None:
@@ -1935,7 +1950,7 @@ class DurableGoalRunner:
             if self._state_write_failure is not None:
                 return self._state_write_failure
             return self._result(task_status=pending_status)
-        if state.status in _TERMINAL_STATUSES:
+        if state.status in _TERMINAL_STATUSES and not budget_revision_resume:
             return self._result()
         driver_resume = bool(existing is not None and resume)
         confirmed_for_next_beat = False
@@ -1957,7 +1972,10 @@ class DurableGoalRunner:
                 diagnostics=self.diagnostics,
             )
             try:
-                outcome = driver.run(resume=driver_resume)
+                outcome = driver.run(
+                    resume=driver_resume,
+                    allow_finished=allow_finished and driver_resume,
+                )
             except Exception:
                 return self._handle_exception()
             finally:

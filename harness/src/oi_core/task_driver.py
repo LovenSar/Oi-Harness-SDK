@@ -203,7 +203,9 @@ class TaskDriver:
                 if resume:
                     stage = "generation_renew"
                     task = self.store.renew_task_generation(
-                        task["task_id"], allow_finished=allow_finished)
+                        task["task_id"], allow_finished=allow_finished,
+                        budget=(adapter.task_budget()
+                                if allow_finished else None))
                     action = "resumed"
                 else:
                     action = "existing"

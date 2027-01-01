@@ -12,7 +12,7 @@ Routes:
   GET  /api/worktree  read-only Git metadata for the active session workspace
   GET  /api/events    SSE stream of kernel events, deltas, tool calls, logs
   POST /api/chat      {"message": "...", "mode": "send|queue|steer"}
-  POST /api/goal      {"action": "plan|replan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|recover|continue_after_reconciliation|rollback_handoff|stop", ...}
+  POST /api/goal      {"action": "plan|replan|approve_plan|start|start_engineer_batch|reconcile_engineer_batch|checkpoint|takeover|resume|revise_budget|recover|continue_after_reconciliation|rollback_handoff|stop", ...}
   POST /api/queue/take|remove|edit|promote|start  queue editing for the browser
   POST /api/session/recover|reconcile  restore an interrupted session or resolve calls
   POST /api/settings  {"reasoning_effort": "auto|low|medium|high|xhigh|max"}
@@ -36,6 +36,7 @@ import time
 import traceback
 from contextvars import ContextVar, copy_context
 from collections import deque
+from copy import deepcopy
 from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -131,6 +132,7 @@ WEB_TOOL_SPECS = {
 }
 
 GOAL_CLOSE_JOIN_TIMEOUT_SECONDS = 10.0
+GOAL_BUDGET_HISTORY_LIMIT = 16
 
 _ENGINEER_PATH_BYPASS_TOOLS = frozenset({
     "bash", "job", "subagent", "subagent_start", "subagent_result",
@@ -2766,9 +2768,235 @@ class ChatSession:
             ),
             "profile_status": "configured" if profile is not None else "missing",
             "budget": budget,
+            "budget_revision": 0,
+            "budget_revision_hash": "",
+            "budget_history": [],
             "budget_enforced": False,
             "usage": None,
         }
+
+    def _goal_budget_revision_task_block(
+            self, goal: Mapping[str, Any]) -> str | None:
+        """Return a fail-closed reason when the task ledger cannot resume."""
+        if self.store is None:
+            return "task ledger unavailable"
+        task_id = str(goal.get("task_id") or "").strip()
+        try:
+            task = self.store.get_task(task_id) if task_id else None
+            if task is None and not task_id:
+                task = self.store.task_by_request(
+                    self.session_id,
+                    f"web-goal-request:{self.session_id}:{goal.get('goal_id')}",
+                )
+        except Exception as exc:
+            return f"task ledger lookup failed: {type(exc).__name__}"
+        if not isinstance(task, Mapping):
+            return "task ledger task is missing"
+        task_status = str(task.get("status") or "").strip()
+        if task_status != "failed":
+            return "task ledger refuses another generation"
+        if str(goal.get("status") or "") not in {"budget_exceeded", "budget_exhausted"}:
+            return "Goal is not budget exhausted"
+        return None
+
+    def _goal_revise_budget(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Atomically revise a finished Goal budget and start one resume beat."""
+        allowed = {"action", "budget", "message", "owner"}
+        if set(payload) - allowed:
+            return self._goal_error(
+                "revise_budget accepts only action, budget, message, and owner",
+                "invalid_budget_revision_request",
+            )
+        if "budget" not in payload or not isinstance(payload.get("budget"), Mapping):
+            return self._goal_error(
+                "budget must be an object", "invalid_budget_revision_request")
+        raw_budget = payload["budget"]
+        unknown = set(raw_budget) - {"max_tokens", "max_attempts"}
+        if unknown:
+            return self._goal_error(
+                "budget contains unsupported fields",
+                "invalid_budget_revision_request",
+            )
+        if not raw_budget:
+            return self._goal_error(
+                "budget must include max_tokens or max_attempts",
+                "invalid_budget_revision_request",
+            )
+        requested: dict[str, int] = {}
+        for key in ("max_tokens", "max_attempts"):
+            if key not in raw_budget:
+                continue
+            value = raw_budget[key]
+            if type(value) is not int or value < 0:
+                return self._goal_error(
+                    f"budget.{key} must be a non-negative integer",
+                    "invalid_budget_revision_request",
+                )
+            requested[key] = value
+        if not requested:
+            return self._goal_error(
+                "budget must include max_tokens or max_attempts",
+                "invalid_budget_revision_request",
+            )
+        if payload.get("message") is not None and not isinstance(
+                payload.get("message"), str):
+            return self._goal_error(
+                "message must be text", "invalid_budget_revision_request")
+        if payload.get("owner") is not None and not isinstance(
+                payload.get("owner"), str):
+            return self._goal_error(
+                "owner must be text", "invalid_budget_revision_request")
+        message = str(payload.get("message") or "").strip()
+        owner = str(payload.get("owner") or "model").strip() or "model"
+
+        with self.lock:
+            if self.busy:
+                return self._goal_error("a run is active", "busy")
+            if not isinstance(self._goal, dict):
+                return self._goal_error("no active Goal", "no_goal")
+            status = str(self._goal.get("status") or "")
+            if status not in {"budget_exceeded", "budget_exhausted"}:
+                return self._goal_error(
+                    "revise_budget requires a budget-exceeded Goal",
+                    "budget_revision_not_allowed",
+                )
+            execution = self._goal.get("execution")
+            if not isinstance(execution, Mapping):
+                return self._goal_error(
+                    "Goal execution budget is unavailable",
+                    "invalid_budget_revision_request",
+                )
+            old_budget = execution.get("budget")
+            if not isinstance(old_budget, Mapping):
+                return self._goal_error(
+                    "Goal execution budget is unavailable",
+                    "invalid_budget_revision_request",
+                )
+            for key, value in requested.items():
+                current = old_budget.get(key)
+                if (type(current) is not int or current < 0
+                        or value <= current):
+                    return self._goal_error(
+                        f"budget.{key} must be greater than the current budget",
+                        "budget_revision_growth_required",
+                    )
+            task_block = self._goal_budget_revision_task_block(self._goal)
+            if task_block is not None:
+                return self._goal_result(
+                    False,
+                    error=task_block,
+                    error_code="budget_revision_start_refused",
+                )
+            old_goal = deepcopy(self._goal)
+            old_revision = execution.get("budget_revision", 0)
+            if type(old_revision) is not int or old_revision < 0:
+                return self._goal_error(
+                    "budget_revision must be a non-negative integer",
+                    "invalid_budget_revision_request",
+                )
+            old_hash = execution.get("budget_revision_hash", "")
+            if not isinstance(old_hash, str):
+                return self._goal_error(
+                    "budget_revision_hash must be text",
+                    "invalid_budget_revision_request",
+                )
+            raw_history = execution.get("budget_history", [])
+            if not isinstance(raw_history, list):
+                return self._goal_error(
+                    "budget_history must be an array",
+                    "invalid_budget_revision_request",
+                )
+            new_revision = old_revision + 1
+            new_budget = deepcopy(dict(old_budget))
+            new_budget.update(requested)
+            try:
+                canonical = json.dumps(
+                    {"budget": new_budget, "revision": new_revision},
+                    ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                )
+            except (TypeError, ValueError):
+                return self._goal_error(
+                    "budget cannot be serialized",
+                    "invalid_budget_revision_request",
+                )
+            revision_hash = hashlib.sha256(
+                canonical.encode("utf-8")).hexdigest()
+            history_entry = {
+                "budget": deepcopy(dict(old_budget)),
+                "run_id": str(self._goal.get("run_id") or ""),
+                "status": status,
+                "budget_revision_hash": old_hash,
+            }
+            history = (deepcopy(raw_history) + [history_entry])[
+                -GOAL_BUDGET_HISTORY_LIMIT:]
+            revised_execution = deepcopy(dict(execution))
+            revised_execution.update(
+                budget=new_budget,
+                budget_revision=new_revision,
+                budget_revision_hash=revision_hash,
+                budget_history=history,
+            )
+            prompt = message or str(self._goal.get("objective") or "").strip()
+            if not prompt:
+                return self._goal_error(
+                    "message or objective is required", "missing_fields")
+            self._goal["execution"] = revised_execution
+            self._goal["generation"] = int(self._goal.get("generation") or 0) + 1
+            self._goal["owner"] = owner
+            self._goal.update(
+                status="resuming", phase="budget", next_action="continue",
+                can_resume=False, reason="",
+            )
+            try:
+                persisted = self._persist_goal_locked()
+            except Exception:
+                persisted = False
+            if not persisted:
+                self._goal = old_goal
+                return self._goal_result(
+                    False,
+                    error="budget revision could not be persisted",
+                    error_code="budget_revision_persistence_failed",
+                )
+            revision = new_revision
+
+        try:
+            accepted, error = self._start_durable_goal(
+                prompt, resume=True, allow_finished=True)
+        except SkillSelectionError as exc:
+            accepted = False
+            error = str(exc)
+        except Exception as exc:
+            accepted = False
+            error = f"{type(exc).__name__}: {exc}"
+        if not accepted:
+            with self.lock:
+                self._goal = old_goal
+                # Restore the projection as well; a rejected resume must not
+                # leave the revised budget visible to a later caller.
+                try:
+                    self._persist_goal_locked()
+                except Exception:
+                    pass
+            return self._goal_result(
+                False,
+                error=str(error or "run could not start")[:200],
+                error_code="budget_revision_start_refused",
+            )
+        with self.lock:
+            if isinstance(self._goal, dict):
+                self._goal.update(
+                    status="running", phase="budget", next_action="model_run",
+                    can_resume=False, reason="",
+                )
+                try:
+                    self._persist_goal_locked()
+                except Exception:
+                    pass
+        return self._goal_result(
+            True, resumed=True, revised=True, prompt=prompt,
+            budget_revision=revision,
+        )
 
     @staticmethod
     def _goal_plan_list(payload: Mapping[str, Any], field: str) -> tuple[str, ...]:
@@ -6764,7 +6992,8 @@ class ChatSession:
 
     def _start_durable_goal(
             self, prompt: str, *, resume: bool = False,
-            adopted: bool = False) -> tuple[bool, str]:
+            adopted: bool = False,
+            allow_finished: bool = False) -> tuple[bool, str]:
         """Start one Goal through the shared durable runner on a worker thread."""
         if self.store is None:
             return False, "journal disabled"
@@ -6863,6 +7092,7 @@ class ChatSession:
                     task_budget=budget,
                     task_deadline=spec.deadline,
                     resume=resume and not adopted,
+                    allow_finished=allow_finished,
                 )
                 auto_handoff = (
                     result.get("status") == "paused"
@@ -8426,6 +8656,8 @@ class ChatSession:
             return self._goal_checkpoint(body)
         if action in {"takeover", "resume"}:
             return self._goal_control(action, body)
+        if action == "revise_budget":
+            return self._goal_revise_budget(body)
         if action == "recover":
             return self._goal_recover(body)
         if action in {"continue_after_reconciliation", "reconcile_goal"}:
@@ -8434,7 +8666,7 @@ class ChatSession:
             return self._goal_rollback_handoff()
         if action == "stop":
             return self._goal_stop()
-        return self._goal_error("action must be plan/replan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/recover/continue_after_reconciliation/rollback_handoff/stop",
+        return self._goal_error("action must be plan/replan/approve_plan/start/start_engineer_batch/reconcile_engineer_batch/checkpoint/takeover/resume/revise_budget/recover/continue_after_reconciliation/rollback_handoff/stop",
                                 "invalid_action")
 
     def _goal_run_finished(self, status: str, run_id: str, turns: Any = 0,

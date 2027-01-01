@@ -5838,6 +5838,282 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_revise_budget_validates_fields_state_and_growth(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "goal-budget-validation",
+                    "objective": "continue objective",
+                    "acceptance": "acceptance",
+                    "status": "budget_exceeded",
+                    "generation": 1,
+                    "run_id": "run-old",
+                    "task_id": "budget-history-task",
+                    "execution": {
+                        "budget": {"max_tokens": 10, "max_attempts": 2},
+                    },
+                }
+                cases = (
+                    ({"action": "revise_budget", "extra": True},
+                     "invalid_budget_revision_request"),
+                    ({"action": "revise_budget", "budget": {}},
+                     "invalid_budget_revision_request"),
+                    ({"action": "revise_budget",
+                      "budget": {"max_tokens": 10}},
+                     "budget_revision_growth_required"),
+                )
+                for payload, code in cases:
+                    with self.subTest(payload=payload):
+                        result = session.goal_action(payload)
+                        self.assertFalse(result["ok"])
+                        self.assertEqual(result["error_code"], code)
+
+                session.busy = True
+                result = session.goal_action({
+                    "action": "revise_budget",
+                    "budget": {"max_tokens": 20},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "busy")
+                session.busy = False
+                session._goal["status"] = "paused"
+                result = session.goal_action({
+                    "action": "revise_budget",
+                    "budget": {"max_tokens": 20},
+                })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "budget_revision_not_allowed")
+            finally:
+                session.close()
+
+    def test_goal_revise_budget_records_revision_hash_and_bounded_history(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session.store.create_task(
+                    session.session_id, "budget-history-task",
+                    f"web-goal-request:{session.session_id}:goal-budget-history",
+                    {}, status="failed")
+                session._goal = {
+                    "goal_id": "goal-budget-history",
+                    "objective": "continue objective",
+                    "acceptance": "acceptance",
+                    "status": "budget_exceeded",
+                    "generation": 1,
+                    "run_id": "run-old",
+                    "execution": {
+                        "budget": {"max_tokens": 10, "max_attempts": 2},
+                        "budget_revision": 0,
+                        "budget_revision_hash": "",
+                        "budget_history": [],
+                    },
+                }
+                with patch.object(session, "_start_durable_goal",
+                                  return_value=(True, "")) as starter:
+                    first = session.goal_action({
+                        "action": "revise_budget",
+                        "budget": {"max_tokens": 20},
+                        "message": "continue first",
+                        "owner": "tester",
+                    })
+                    self.assertTrue(first["ok"])
+                    first_execution = first["goal"]["execution"]
+                    expected_first = hashlib.sha256(json.dumps({
+                        "budget": {"max_tokens": 20, "max_attempts": 2},
+                        "revision": 1,
+                    }, ensure_ascii=False, sort_keys=True,
+                       separators=(",", ":")).encode("utf-8")).hexdigest()
+                    self.assertEqual(first_execution["budget_revision"], 1)
+                    self.assertEqual(
+                        first_execution["budget_revision_hash"], expected_first)
+                    self.assertEqual(first_execution["budget_history"], [{
+                        "budget": {"max_tokens": 10, "max_attempts": 2},
+                        "run_id": "run-old",
+                        "status": "budget_exceeded",
+                        "budget_revision_hash": "",
+                    }])
+
+                    session.busy = False
+                    session._goal["status"] = "budget_exceeded"
+                    session._goal["run_id"] = "run-second"
+                    second = session.goal_action({
+                        "action": "revise_budget",
+                        "budget": {"max_tokens": 30},
+                    })
+                    self.assertTrue(second["ok"])
+                    second_execution = second["goal"]["execution"]
+                    self.assertEqual(second_execution["budget_revision"], 2)
+                    self.assertEqual(second_execution["budget"], {
+                        "max_tokens": 30, "max_attempts": 2,
+                    })
+                    self.assertEqual(
+                        second_execution["budget_history"][1]["run_id"],
+                        "run-second")
+                    self.assertEqual(
+                        second_execution["budget_history"][1][
+                            "budget_revision_hash"], expected_first)
+                    self.assertEqual(starter.call_count, 2)
+                    self.assertEqual(starter.call_args_list[0].kwargs,
+                                     {"resume": True, "allow_finished": True})
+            finally:
+                session.close()
+
+    def test_goal_revise_budget_rolls_back_on_persistence_or_resume_failure(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session.store.create_task(
+                    session.session_id, "budget-resume-task",
+                    f"web-goal-request:{session.session_id}:goal-budget-resume-rollback",
+                    {}, status="failed")
+                session._goal = {
+                    "goal_id": "goal-budget-rollback",
+                    "objective": "continue objective",
+                    "acceptance": "acceptance",
+                    "status": "budget_exceeded",
+                    "generation": 1,
+                    "run_id": "run-old",
+                    "task_id": "budget-resume-task",
+                    "execution": {
+                        "budget": {"max_tokens": 10},
+                        "budget_revision": 0,
+                        "budget_revision_hash": "",
+                        "budget_history": [],
+                    },
+                }
+                before = deepcopy(session._goal)
+                with patch.object(
+                        session, "_persist_goal_locked", return_value=False) as persist, \
+                        patch.object(
+                            session, "_start_durable_goal",
+                            return_value=(False, "task ledger blocked")) as start:
+                    result = session.goal_action({
+                        "action": "revise_budget",
+                        "budget": {"max_tokens": 20},
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "budget_revision_persistence_failed")
+                start.assert_not_called()
+                persist.assert_called_once()
+                self.assertEqual(session._goal, before)
+            finally:
+                session.close()
+
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session.store.create_task(
+                    session.session_id, "budget-resume-task",
+                    f"web-goal-request:{session.session_id}:goal-budget-resume-rollback",
+                    {}, status="failed")
+                session._goal = {
+                    "goal_id": "goal-budget-resume-rollback",
+                    "objective": "continue objective",
+                    "acceptance": "acceptance",
+                    "status": "budget_exceeded",
+                    "generation": 1,
+                    "run_id": "run-old",
+                    "task_id": "budget-resume-task",
+                    "execution": {
+                        "budget": {"max_tokens": 10},
+                        "budget_revision": 0,
+                        "budget_revision_hash": "",
+                        "budget_history": [],
+                    },
+                }
+                before = deepcopy(session._goal)
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(False, "task ledger blocked")) as starter:
+                    result = session.goal_action({
+                        "action": "revise_budget",
+                        "budget": {"max_tokens": 20},
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "budget_revision_start_refused")
+                self.assertEqual(session._goal, before)
+                starter.assert_called_once_with(
+                    "continue objective", resume=True, allow_finished=True)
+            finally:
+                session.close()
+
+    def test_goal_resume_without_budget_override_keeps_existing_budget(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                session._goal = {
+                    "goal_id": "goal-budget-resume",
+                    "objective": "continue objective",
+                    "acceptance": "acceptance",
+                    "status": "budget_exceeded",
+                    "generation": 1,
+                    "run_id": "run-old",
+                    "execution": {
+                        "budget": {"max_tokens": 10, "max_attempts": 2},
+                    },
+                }
+                before_budget = deepcopy(session._goal["execution"]["budget"])
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(False, "resume blocked")) as starter:
+                    result = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+                self.assertFalse(result["ok"])
+                self.assertEqual(result["error_code"], "start_refused")
+                self.assertEqual(
+                    session._goal["execution"]["budget"], before_budget)
+                starter.assert_called_once_with("continue", resume=True)
+            finally:
+                session.close()
+
+    def test_goal_revise_budget_reopens_failed_task_with_new_budget(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(input_tokens=10, output_tokens=10),
+                executor=_FakeExecutor())
+            try:
+                started = session.goal_action({
+                    "action": "start", "goal_id": "goal-budget-reopen",
+                    "objective": "objective", "acceptance": "acceptance",
+                    "budget": {"max_tokens": 1},
+                })
+                self.assertTrue(started["ok"])
+                _wait_idle(session)
+                before = session.goal_snapshot()["goal"]
+                self.assertEqual(before["status"], "budget_exceeded")
+                self.assertEqual(before["task_status"], "failed")
+                before_generation = before["task_generation"]
+
+                revised = session.goal_action({
+                    "action": "revise_budget",
+                    "budget": {"max_tokens": 100},
+                })
+                self.assertTrue(revised["ok"])
+                self.assertTrue(revised["revised"])
+                self.assertEqual(revised["budget_revision"], 1)
+                _wait_idle(session)
+                after = session.goal_snapshot()["goal"]
+                self.assertEqual(after["task_generation"], before_generation + 1)
+                self.assertNotEqual(after["status"], "budget_exceeded")
+                self.assertEqual(
+                    session.store.get_task(after["task_id"])["budget"]["max_tokens"],
+                    100)
+                runs = session.store.list_runs(session.session_id)
+                self.assertGreaterEqual(len(runs), 2)
+                self.assertNotEqual(runs[-1]["status"], "budget_exceeded")
+            finally:
+                session.close()
+
     def test_goal_resume_rejects_changed_advisor_prompt_profile_without_runtime(self):
         profile = self._advisor_profile("deepseek-v4.1-flash-1214")
         with TemporaryDirectory() as tmp:
