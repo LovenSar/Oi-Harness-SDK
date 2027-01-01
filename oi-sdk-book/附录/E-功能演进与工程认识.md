@@ -6860,3 +6860,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　新增失败工具Goal通过已审批replan恢复的回归，取消终态恢复拒绝保持通过。Web Goal测试358 passed、164个子测试，Goal持久化等相邻测试199 passed、45个子测试，`arch_guard` 7/7。
 - **真实SVIP证据**　`_temp/real-web-goal-svip-advisor-budget-20270102-035750/summary.json`显示`replan=200 accepted`、审批=200、`resume=200`，SSE出现`model_resume`和第二代`goal_runner_result`。第二代仍因同一缺失文件工具失败而结束，说明接管已发生但任务尚未完成。
 - **适用边界**　本修复不允许拒答或Provider过滤自动恢复，不改变预算累计和权限投影。第二代工程师完成率仍需更丰富的成功工具夹具验证。
+
+
+### 2027-01-02：第二代接管后的真实执行结果
+
+- **夹具**　在首代缺失文件工具失败后，于同一授权路径补入文件，再执行已批准replan的`resume`。批次`_temp/real-web-goal-svip-advisor-budget-20270102-040041/summary.json`。
+- **结果**　`replan=200 accepted`、审批=200、`resume=200`，SSE出现第二代`model_resume`与第二代`goal_runner_result`。第二代最终仍为`failed/error/tool_failure`。
+- **结论**　Goal代际接管、审批和恢复启动已经真实打通。当前剩余差距在工程师第二代的工具选择或工具回执处理，不能再归因于`failed`状态门。
+- **适用边界**　本批没有证明任务完成率提升，也没有修改工程师Prompt或工具策略。后续需要保存第二代原始工具调用明细，定位为何文件已补齐仍返回工具失败。
