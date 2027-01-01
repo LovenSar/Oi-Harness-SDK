@@ -578,6 +578,13 @@ def checkpoint_document(runtime: Any, result: Any,
             "max_tokens": getattr(budget_source, "max_tokens", None),
             "tokens_used": getattr(budget_source, "tokens_used", None),
         }
+    raw_status = getattr(result, "status", None) if result is not None else None
+    status_value = getattr(raw_status, "value", raw_status)
+    run_status = str(status_value or "")
+    raw_error_kind = getattr(result, "error_kind", None) if result is not None else None
+    error_kind = str(getattr(raw_error_kind, "value", raw_error_kind) or "")[:128]
+    raw_error = getattr(result, "error", None) if result is not None else None
+    error = str(raw_error or "")[:1000]
     return {
         "schema_version": 1,
         # A3：message_position 不由驱动按内存长度自填，交给 store 在保存事务内
@@ -586,4 +593,7 @@ def checkpoint_document(runtime: Any, result: Any,
         "pending_approvals": pending,
         "budget": budget,
         "subtask_refs": list(subtask_refs),
+        "run_status": run_status,
+        "error_kind": error_kind,
+        "error": error,
     }

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 import tomllib
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:
@@ -135,6 +136,28 @@ def test_schema_versions_match_real_code_constants() -> None:
     assert "CREATE VIRTUAL TABLE IF NOT EXISTS chunks" in kb_index.SCHEMA
     assert SCHEMA_VERSIONS["trace_event"] == 1
     assert SCHEMA_VERSIONS["approval_receipt"] == 1
+
+
+def test_checkpoint_document_includes_bounded_outcome_metadata() -> None:
+    empty = checkpoint_document(None, None)
+    assert empty["run_status"] == ""
+    assert empty["error_kind"] == ""
+    assert empty["error"] == ""
+    assert empty["schema_version"] == 1
+    assert empty["unfinished_calls"] == []
+    assert empty["pending_approvals"] == []
+    assert empty["subtask_refs"] == []
+    assert empty["budget"] == {}
+
+    result = SimpleNamespace(
+        status="failed",
+        error_kind="k" * 129,
+        error="e" * 1001,
+    )
+    document = checkpoint_document(None, result)
+    assert document["run_status"] == "failed"
+    assert document["error_kind"] == "k" * 128
+    assert document["error"] == "e" * 1000
 
 
 def test_versions_module_is_pure_stdlib_and_arch_clean() -> None:
