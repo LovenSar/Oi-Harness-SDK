@@ -7,12 +7,14 @@ import json
 import multiprocessing
 import threading
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from oi_core.storage import SQLiteRuntimeStore
 from harness.tools.web_chat.server import EventHub, serve
 from harness.tools.web_chat.tools import FileConflictError, WebToolExecutor
 
@@ -24,6 +26,19 @@ def _write_view_race_worker(root: str, expected: str, index: int, queue) -> None
         queue.put({"status": "ok", "index": index, "sha256": result["sha256"]})
     except Exception as exc:
         queue.put({"status": type(exc).__name__, "index": index})
+
+
+def _event_hub_wait_worker(db_path: str, session_id: str, queue) -> None:
+    store = SQLiteRuntimeStore(db_path)
+    hub = EventHub(store=store, session_id=session_id)
+    try:
+        event = hub.wait(0, timeout=5.0)
+        queue.put({
+            "events": event,
+            "cursor": hub.cursor(),
+        })
+    finally:
+        store.close()
 
 
 class _OfflineSession:
@@ -147,6 +162,41 @@ class WebChatFileContractTests(unittest.TestCase):
                 self.assertEqual(len(conflicts), 7)
                 self.assertEqual(path.read_text(encoding="utf-8"),
                                  f"writer-{winners[0]['index']}")
+
+    def test_event_hub_sse_poll_imports_event_committed_by_other_process(self):
+        """A live hub sees a SQLite event without being recreated."""
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "runtime.sqlite3")
+            session_id = "session-cross-process-events"
+            writer = SQLiteRuntimeStore(db_path)
+            writer.create_session(session_id, {"kind": "cross-process-test"})
+            reader = context.Queue()
+            process = context.Process(
+                target=_event_hub_wait_worker,
+                args=(db_path, session_id, reader),
+            )
+            process.start()
+            try:
+                time.sleep(0.2)
+                writer.append_ui_event(session_id, {
+                    "kind": "cross_process_probe",
+                    "text": "from-process-a",
+                })
+                process.join(8)
+                self.assertEqual(process.exitcode, 0)
+                result = reader.get(timeout=2)
+                events = result["events"]
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0]["kind"], "cross_process_probe")
+                self.assertEqual(events[0]["text"], "from-process-a")
+                self.assertEqual(events[0]["seq"], 1)
+                self.assertTrue(result["cursor"].endswith(":1"))
+            finally:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(2)
+                writer.close()
 
     def test_http_files_reads_writes_conflicts_session_and_event(self):
         with tempfile.TemporaryDirectory() as tmp:
