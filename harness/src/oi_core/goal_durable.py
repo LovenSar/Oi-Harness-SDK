@@ -1164,6 +1164,112 @@ class DurableGoalRunner:
             "reason": str(reason)[:128],
         }
 
+    def _clear_consumed_approval_gate(
+            self, state: Any, task: Mapping[str, Any] | None,
+            resume_plan: Mapping[str, Any] | None) -> str | None:
+        """Advance one consumed approval gate before the next Goal beat.
+
+        ApprovalResumer owns the tool side effect.  It deliberately does not
+        mutate the Goal task.  When the durable approval ledger is clear, a
+        same-generation resume may therefore promote the stale waiting pair to
+        ``running`` through the Goal/task CAS.  Any remaining approval or
+        binding mismatch stays fail-closed.
+        """
+        if not isinstance(resume_plan, Mapping) or resume_plan.get("status") != "resumable":
+            return None
+        checkpoint = resume_plan.get("checkpoint")
+        checkpoint_state = (checkpoint.get("state")
+                           if isinstance(checkpoint, Mapping) else None)
+        pending_ids = (checkpoint_state.get("pending_approvals")
+                       if isinstance(checkpoint_state, Mapping) else None)
+        if not isinstance(pending_ids, list) or not pending_ids:
+            return None
+        source_run_id = resume_plan.get("run_id")
+        list_approvals = getattr(self.store, "list_approval_requests", None)
+        if not isinstance(source_run_id, str) or not callable(list_approvals):
+            return None
+        try:
+            source_approvals = list_approvals(source_run_id)
+        except Exception:
+            return None
+        pending_call_ids = {
+            item for item in pending_ids if isinstance(item, str) and item
+        }
+        consumed_call_ids = {
+            item.get("call_id") for item in source_approvals
+            if isinstance(item, Mapping) and item.get("status") == "consumed"
+        }
+        if not pending_call_ids.intersection(consumed_call_ids):
+            return None
+        if task is None or state.status != "waiting_approval" or task.get("status") != "waiting_approval":
+            return None
+        task_id = task.get("task_id")
+        generation = task.get("generation")
+        if (task_id != self.task_id or state.task_id != task_id
+                or state.task_generation != generation
+                or type(generation) is not int):
+            self._set_reconciliation_evidence(state, task, "approval_resume_binding_mismatch")
+            state.status = "needs_reconciliation"
+            state.reason = "approval_resume_binding_mismatch"
+            return "needs_reconciliation"
+        commit = getattr(self.store, "commit_task_turn_with_goal_snapshot", None)
+        get_snapshot = getattr(self.store, "get_goal_snapshot", None)
+        if not callable(commit) or not callable(get_snapshot):
+            self._set_reconciliation_evidence(state, task, "approval_resume_atomic_commit_unavailable")
+            state.status = "needs_reconciliation"
+            state.reason = "approval_resume_atomic_commit_unavailable"
+            return "needs_reconciliation"
+        try:
+            snapshot = get_snapshot(task_id)
+        except Exception:
+            snapshot = None
+        if not isinstance(snapshot, Mapping):
+            self._set_reconciliation_evidence(state, task, "approval_resume_snapshot_unavailable")
+            state.status = "needs_reconciliation"
+            state.reason = "approval_resume_snapshot_unavailable"
+            return "needs_reconciliation"
+        if (snapshot.get("task_id") != task_id
+                or snapshot.get("generation") != generation
+                or snapshot.get("revision") != state.revision
+                or snapshot.get("state_sha256") is None):
+            self._set_reconciliation_evidence(state, task, "approval_resume_snapshot_mismatch")
+            state.status = "needs_reconciliation"
+            state.reason = "approval_resume_snapshot_mismatch"
+            return "needs_reconciliation"
+        resumed = GoalState.from_dict(state.to_dict())
+        resumed.status = "running"
+        resumed.phase = "resume"
+        resumed.next_action = "model_run"
+        resumed.reason = ""
+        resumed.can_resume = False
+        resumed.revision += 1
+        try:
+            committed = bool(commit(
+                task_id, generation, "running",
+                str(resumed.checkpoint_ref or task.get("checkpoint_ref") or ""),
+                resumed.to_dict(),
+                expected_snapshot_revision=int(snapshot["revision"]),
+                expected_snapshot_sha256=str(snapshot["state_sha256"]),
+                expected_task_status="waiting_approval",
+            ))
+        except Exception:
+            committed = False
+        if not committed:
+            self._set_reconciliation_evidence(state, task, "approval_resume_commit_conflict")
+            state.status = "needs_reconciliation"
+            state.reason = "approval_resume_commit_conflict"
+            return "needs_reconciliation"
+        # Keep the caller's state reference coherent.  The resume gate runs
+        # immediately after this helper and must not observe the pre-CAS
+        # waiting state through its local variable.
+        state.__dict__.update(resumed.__dict__)
+        self.controller._state = state
+        write_failure = self._write_state_safely(sync_binding=False)
+        if write_failure is not None:
+            self._state_write_failure = write_failure
+            return "needs_reconciliation"
+        return None
+
     def _resume_gate(self, state: Any,
                      task: Mapping[str, Any] | None) -> str | None:
         if self._task_binding_mismatch(state, task):
@@ -1929,6 +2035,27 @@ class DurableGoalRunner:
                 and existing.get("status") == "failed"
             )
             self._budget_revision_resume = budget_revision_resume
+            resume_plan = None
+            if isinstance(existing, Mapping):
+                builder = getattr(self.store, "build_resume_plan", None)
+                if callable(builder):
+                    try:
+                        resume_plan = builder(
+                            self.session_id, task_id=existing["task_id"])
+                    except Exception:
+                        resume_plan = None
+            approval_gate_status = (
+                None if budget_revision_resume
+                else self._clear_consumed_approval_gate(
+                    state, existing, resume_plan)
+            )
+            if approval_gate_status is not None:
+                return self._result(task_status=approval_gate_status)
+            if not budget_revision_resume:
+                # The CAS above may have promoted the paired task.  Reload both
+                # projections before the normal resume gate sees the old row.
+                existing = self._task()
+                state = self.controller._require_state()
             blocked_status = (
                 None if budget_revision_resume
                 else self._resume_gate(state, existing)

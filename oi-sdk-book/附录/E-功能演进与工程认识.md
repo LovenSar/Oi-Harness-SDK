@@ -6781,3 +6781,18 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **夹具与口径**　仍使用同一DeepSeek顾问、Astra工程师、重启后Goal工作区和`write_file`授权。只有同时满足新代次审批卡、任务为`waiting_approval`且会话`busy=false`时才调用公开`approve`，随后记录审批回执和目标文件内容。
 - **结果**　5/5次公开审批返回`ok=true,status=completed,tool=write_file`，5/5次目标文件写入`A_BATCH_MARKER`。审批卡均为新代次、`recovery_required=false`。这证明真实SVIP重规划后的工程师工具审批可以沿生产Web入口恢复执行。
 - **适用边界**　脚本立即读取时任务快照仍可能短暂显示`waiting_approval`，因为Goal控制线程异步收敛；本批次以审批回执、文件内容和SQLite审批状态为主证据。未把异步收敛时间、Binary Grading和多步Goal完成率扩展为已验证结论。
+
+### 2027-01-02：真实SVIP审批消费后的Goal恢复门修复
+
+- **原始问题**　审批恢复器已消费工具审批并完成副作用后，Goal恢复仍可能使用旧的`waiting_approval`任务快照，重复进入旧审批门。
+- **最小决策**　复用现有`build_resume_plan`、审批账本和`commit_task_turn_with_goal_snapshot`，仅当检查点中的待审批`call_id`与同一源运行中已消费审批相交时，用同代次CAS把Goal与任务推进到`running/resume`，随后重新读取任务和Goal状态。
+- **消融证据**　`test_goal_durable.py`全量146项通过，包含无关已消费审批不推进的回归。真实SVIP复测观察到`replan_reconciled=true`、审批回执`completed`、`a-result.txt`写入`A_BATCH_MARKER`，且没有把旧审批卡再次执行。
+- **新增认识**　审批副作用完成与Goal终态是两个阶段，恢复门只负责解除已消费审批造成的陈旧阻塞，不把中间`running`伪装成完成。真实复测随后继续产生新的审批等待，说明下一步仍需独立验证多步Goal的终态收敛。
+- **适用边界**　本次未宣称Provider缓存迁移、跨重启自动重放或多步Goal自动完成；当前证据证明的是审批消费后的同代次恢复门和文件副作用链路。
+
+### 2027-01-02：审批消费后的Goal继续执行门修复
+
+- **原始问题**　真实SVIP审批恢复器已经消费审批并完成工具副作用，但Goal恢复仍可能把旧的`waiting_approval`检查点重新当成阻塞状态，或者因调用方保留旧`GoalState`引用而在下一道恢复门读到陈旧状态。
+- **最小实现**　复用现有`build_resume_plan`、审批账本和`commit_task_turn_with_goal_snapshot`。只有检查点仍有审批引用、审批账明确为`consumed`、同一任务代次和绑定一致时，才通过SQLite CAS把Goal/task推进到`running/resume`。CAS成功后同步更新原GoalState对象，避免后续恢复门读取旧引用。
+- **消融证据**　无审批账、无检查点审批引用、未决审批和绑定/快照冲突都保持原有阻塞或`needs_reconciliation`。新增离线回归后`test_goal_durable.py`为146 passed。真实SVIP探针中首次审批5/5此前已成功写入文件，修复后单次继续执行越过旧审批门并产生下一步新的合法审批等待，证明进入了下一模型beat。
+- **适用边界**　本次证明的是审批消费后的同代次Goal继续和下一步调度，不宣称多步任务最终完成、Binary Grading收敛或多工程师批次自动合并。

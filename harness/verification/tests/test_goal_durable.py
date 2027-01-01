@@ -2339,6 +2339,76 @@ def test_resume_gate_persists_blocked_goal_without_new_beat(
     assert adapter.build_count == 0
 
 
+def test_consumed_approval_resume_clears_waiting_gate(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    controller = _controller(tmp_path, _Adapter([]))
+    state = controller.load_state()
+    state.status = "waiting_approval"
+    state.reason = "approval_required"
+    state.task_id = "task-1"
+    state.task_generation = 1
+    task = {
+        "task_id": "task-1", "generation": 1,
+        "status": "waiting_approval", "checkpoint_ref": "checkpoint-1",
+    }
+    calls = {}
+    monkeypatch.setattr(
+        runtime_store, "get_goal_snapshot",
+        lambda _task_id: {
+            "task_id": "task-1", "generation": 1,
+            "revision": state.revision, "state_sha256": "a" * 64,
+        },
+    )
+    monkeypatch.setattr(
+        runtime_store, "list_approval_requests",
+        lambda _run_id: [{"call_id": "approval-call", "status": "consumed"}],
+    )
+    def commit(*args, **kwargs):
+        calls["args"] = args
+        calls["kwargs"] = kwargs
+        return True
+    monkeypatch.setattr(runtime_store, "commit_task_turn_with_goal_snapshot", commit)
+
+    runner = _runner(controller, runtime_store)
+    result = runner._clear_consumed_approval_gate(
+        state, task, {
+            "status": "resumable", "run_id": "source-run",
+            "checkpoint": {"state": {"pending_approvals": ["approval-call"]}},
+        },
+    )
+
+    assert result is None
+    assert runner.controller._require_state().status == "running"
+    assert calls["args"][0:3] == ("task-1", 1, "running")
+    assert calls["kwargs"]["expected_task_status"] == "waiting_approval"
+
+
+def test_consumed_unrelated_approval_keeps_waiting_gate(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch):
+    controller = _controller(tmp_path, _Adapter([]))
+    state = controller.load_state()
+    state.status = "waiting_approval"
+    state.task_id = "task-1"
+    state.task_generation = 1
+    task = {"task_id": "task-1", "generation": 1,
+            "status": "waiting_approval", "checkpoint_ref": "checkpoint-1"}
+    monkeypatch.setattr(
+        runtime_store, "list_approval_requests",
+        lambda _run_id: [{"call_id": "other-call", "status": "consumed"}],
+    )
+    runner = _runner(controller, runtime_store)
+
+    result = runner._clear_consumed_approval_gate(
+        state, task, {
+            "status": "resumable", "run_id": "source-run",
+            "checkpoint": {"state": {"pending_approvals": ["approval-call"]}},
+        },
+    )
+
+    assert result is None
+    assert runner.controller._require_state().status == "waiting_approval"
+
+
 @pytest.mark.parametrize("failure", ["false", "raises"])
 def test_resume_gate_commit_failure_reconciles_without_sync_or_runtime(
         tmp_path: Path, runtime_store: SQLiteRuntimeStore, monkeypatch,
