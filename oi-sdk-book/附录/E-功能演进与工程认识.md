@@ -239,6 +239,17 @@
 
 ## E.9 后续迭代
 
+### 2027-01-01　显式 Goal verifier 的证据等级是否能决定完成状态？
+
+定位　`harness/tools/web_chat/goal_bridge.py` 的 `WebGoalTaskAdapter.handle_result` · `harness/verification/tests/test_web_chat_goal_svip.py` 的离线回归
+
+- **原始问题**　显式 `goal_verifier` 返回证据引用时，带 `contract_bundle` 的 Web Goal 只看引用非空，可能把不完整证据错误提升为 `completed`。
+- **原有认识**　只要 verifier 声明 `verified=true` 并返回引用，就可以沿用引用完成；`BinaryGrade` 只用于记录。
+- **新增认识**　合同绑定路径必须同时拥有 `BinaryGrade` 且其 `status=accepted` 才能完成；缺证据产生的 `rejected` grade 必须保留在 `paused/verification/verify/awaiting_verification` 决策中，并保留证据引用。无合同旧路径继续按 verifier 引用完成。
+- **设计决策**　在 `handle_result` 的显式 verifier 分支增加合同绑定 Grade 门，完整证据完成，非 accepted 统一暂停；仅修改 Web bridge，未改内核契约。
+- **消融证据**　新增离线回归使用同一合同和确定性 verifier，完整 `tool_success + path_allowlist` 生成 `accepted/completed`，只给 `tool_success` 生成 `rejected/paused`，并检查 `evidence_refs` 与 `binary_grade` 均保留；定向命令 `python -m pytest harness/verification/tests/test_web_chat_goal_svip.py -k "bundle_verifier_requires_accepted_binary_grade_before_completion or bundle_verifier_evidence_becomes_binary_grade_for_completion or goal_verifier_is_required_for_completed_status" -q` 结果为 `3 passed`、`348 deselected`。
+- **适用边界**　本条只覆盖单合同显式 verifier 的离线决策，不代表真实模型、真实工具或多合同批次的完成率。
+
 ### 2026-12-29　工程师 Prompt profile 的启动前边界是否可直接证明？
 
 定位　`harness/verification/tests/test_subagent_async_bridge.py` · 上一提交的 `harness/tools/web_chat/subagents.py`

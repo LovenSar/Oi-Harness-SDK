@@ -4506,6 +4506,48 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_bundle_verifier_requires_accepted_binary_grade_before_completion(self):
+        session = _GoalRoutingSession()
+        evidence_refs = ["tool_success", "path_allowlist"]
+        session.goal_verifier = lambda _result: {
+            "verified": True, "evidence_refs": list(evidence_refs),
+        }
+        bundle = self._bundle(
+            required_evidence=("path_allowlist", "tool_success"),
+        )
+        adapter = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="prompt",
+            contract_bundle=bundle,
+        )
+        result = RunResult(
+            status=RunStatus.COMPLETED, messages=[], turns=1,
+            tool_calls=(), tool_results=(),
+        )
+
+        completed = adapter.handle_result(result)
+
+        self.assertEqual(completed.status, "completed")
+        self.assertTrue(completed.verified)
+        self.assertIsNotNone(completed.binary_grade)
+        self.assertEqual(completed.binary_grade.status, "accepted")
+        self.assertEqual(
+            completed.evidence_refs,
+            ("path_allowlist", "tool_success"),
+        )
+
+        evidence_refs[:] = ["tool_success"]
+        paused = adapter.handle_result(result)
+
+        self.assertEqual(paused.status, "paused")
+        self.assertEqual(paused.phase, "verification")
+        self.assertEqual(paused.next_action, "verify")
+        self.assertEqual(paused.reason, "awaiting_verification")
+        self.assertFalse(paused.verified)
+        self.assertIsNotNone(paused.binary_grade)
+        self.assertEqual(paused.binary_grade.status, "rejected")
+        self.assertEqual(paused.evidence_refs, ("tool_success",))
+        self.assertEqual(paused.binary_grade.evidence_refs, ("tool_success",))
+
     def test_bundle_without_verifier_auto_grades_one_read_only_tool_receipt(self):
         with TemporaryDirectory() as tmp:
             session = _GoalRoutingSession()

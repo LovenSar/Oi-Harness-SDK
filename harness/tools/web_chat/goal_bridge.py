@@ -1697,6 +1697,21 @@ class WebGoalTaskAdapter:
                 )
             binary_grade, evidence_refs = self._goal_verifier_evidence(
                 result, verifier)
+            if self.contract_bundle is not None:
+                if (binary_grade is not None
+                        and binary_grade.status == "accepted"):
+                    return GoalDecision(
+                        stop=True, status="completed", phase="done",
+                        next_action="", reason="verified", progress=turns > 0,
+                        verified=True,
+                        evidence_refs=binary_grade.evidence_refs,
+                        binary_grade=binary_grade)
+                return GoalDecision(
+                    stop=True, status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_verification",
+                    progress=turns > 0, verified=False,
+                    evidence_refs=evidence_refs,
+                    binary_grade=binary_grade)
             if evidence_refs:
                 return GoalDecision(
                     stop=True, status="completed", phase="done",
