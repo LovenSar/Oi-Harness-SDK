@@ -6537,3 +6537,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **新增认识**　verifier 证据不是顾问可以单方面声明的字符串能力，而是由宿主实际可调用绑定决定的能力合同。把这一布尔声明随顾问请求显式记录，能够在计划生成阶段阻止超出宿主能力的证据要求，同时保留已有证据门、权限边界和错误分类。
 - **设计决策**　Web 层按当前 Goal 的 callable 绑定、注册表 descriptor 或已注册 factory 计算能力；无可调用提供者时传入 `false`，有提供者时传入 `true`。服务与解析器继续拒绝类型错误和未授权的 `verifier:*` 引用，不通过修改 Rubric、伪造工具结果或放宽终态来绕过拒绝。
 - **适用边界**　本轮只完成离线 A/B 验证，未做真实 SVIP，也未验证真实模型下的顾问生成、审批、工程师执行和长会话稳定性。本条目不含任何密钥或凭据。
+
+### 2027-01-01：真实SVIP Web Goal重规划五次验收复核
+
+- **夹具与口径**　这是同一 `goal-web-svip-replan` 夹具上的真实 SVIP 结果，模型固定为 `deepseek-v4.1-flash-1214`，共运行 5 次。原始日志目录为 `_temp/real-web-goal-replan-svip-5x-20270101-211246/`，汇总路径为 `_temp/real-web-goal-replan-svip-5x-20270101-211246/summary.json`。
+- **结果**　5 次请求的 HTTP 状态均为 `200`；`classification` 五次全部为 `accepted`，因此按该分类字段计为 `5/5 accepted`。输入 Token 五次均为 `1342`，输出 Token 范围为 `752～1660`，墙钟范围为 `5.628～10.700` 秒。
+- **状态边界**　原始记录中的 `result_status` 五次均为 `needs_review`，它与 `classification=accepted` 是两个独立字段；本条保留两者原值，不把 `needs_review` 改写为完成，也不把 `classification` 当作运行终态。
+- **结论与未验证范围**　这是固定夹具下的真实 SVIP 分类验收结果，只能说明本次 5 次运行的分类字段均为 `accepted`。Provider 容量失败不计入本条能力结论，也不由本批次推断 Provider 容量稳定性。多小时或更长 Goal 运行、连续多次上下文交接、崩溃后的跨进程接管、跨模型 Provider 缓存句柄复用、复杂写入或并行副作用以及其他模型或夹具仍未验证。
