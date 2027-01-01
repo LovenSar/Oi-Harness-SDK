@@ -62,6 +62,19 @@ _PENDING_FAILURE_GOAL_STATUSES = frozenset({
     "budget_exhausted", "failed", "deadline",
 })
 
+_CHECKPOINT_FAILURE_CLASSIFICATIONS = {
+    "budget": "BUDGET_EXCEEDED",
+    "model_refusal": "MODEL_REFUSAL",
+    "provider_content_filter": "PROVIDER_CONTENT_FILTER",
+    "content_filter": "PROVIDER_CONTENT_FILTER",
+    "incomplete_reasoning": "INCOMPLETE_REASONING",
+    "transport_error": "TRANSPORT_ERROR",
+    "missing_authorization": "MISSING_AUTHORIZATION",
+    "ambiguous_request": "AMBIGUOUS_REQUEST",
+    "capability_gap": "CAPABILITY_GAP",
+    "format_error": "FORMAT_ERROR",
+}
+
 
 def _goal_status_value(status: Any) -> str | None:
     if isinstance(status, str):
@@ -1369,6 +1382,22 @@ class DurableGoalRunner:
                         task_status if isinstance(task_status, str) else None
                     ),
                 )
+        checkpoint_classification = (
+            self._preserve_checkpoint_failure_classification(resume_plan))
+        if self._state_write_failure is not None:
+            return self._state_write_failure
+        if checkpoint_classification in {
+                "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER"}:
+            state = self.controller._require_state()
+            state.status = "paused"
+            state.reason = checkpoint_classification
+            write_failure = self._write_state_safely(sync_binding=False)
+            if write_failure is not None:
+                self._state_write_failure = write_failure
+                return write_failure
+            return self._result(task_status=(
+                task.get("status") if isinstance(task.get("status"), str)
+                else "running"))
         snapshot_missing_usage = False
         if isinstance(resume_plan, Mapping):
             snapshot = None
@@ -1451,6 +1480,28 @@ class DurableGoalRunner:
             "generation": task["generation"],
             "status": "needs_reconciliation",
         }, task_status="needs_reconciliation")
+
+    def _preserve_checkpoint_failure_classification(
+            self, resume_plan: Mapping[str, Any] | None) -> str | None:
+        """恢复时保留已落盘的错误分类，不据此自动重试或切换模型。"""
+        if not isinstance(resume_plan, Mapping):
+            return None
+        error_kind = resume_plan.get("error_kind")
+        if not isinstance(error_kind, str):
+            return None
+        classification = _CHECKPOINT_FAILURE_CLASSIFICATIONS.get(
+            error_kind.strip().lower())
+        if not classification:
+            return None
+        state = self.controller._require_state()
+        if state.failure_classification == classification:
+            return classification
+        if not state.failure_classification:
+            state.failure_classification = classification
+            write_failure = self._write_state_safely(sync_binding=False)
+            if write_failure is not None:
+                self._state_write_failure = write_failure
+        return classification
 
     def _result(self, outcome: Mapping[str, Any] | None = None,
                 *, task_status: str | None = None) -> dict[str, Any]:

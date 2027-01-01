@@ -1645,6 +1645,31 @@ def test_resume_plan_forwards_checkpoint_outcome_and_legacy_defaults(
     assert legacy_plan["error"] == ""
 
 
+def test_resume_preserves_checkpoint_failure_classification_without_retry(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    adapter = _BudgetAdapter()
+    controller = _controller(tmp_path, adapter, max_tokens=10)
+    runner = _runner(controller, runtime_store)
+
+    classification = runner._preserve_checkpoint_failure_classification({
+        "run_status": "model_error",
+        "error_kind": "provider_content_filter",
+        "error": "provider blocked the request",
+    })
+
+    state = controller.load_state()
+    assert classification == "PROVIDER_CONTENT_FILTER"
+    assert state.failure_classification == "PROVIDER_CONTENT_FILTER"
+    assert adapter.build_count == 0
+
+    runner._preserve_checkpoint_failure_classification({
+        "run_status": "model_error",
+        "error_kind": "model_refusal",
+    })
+    assert controller.load_state().failure_classification == (
+        "PROVIDER_CONTENT_FILTER")
+
+
 def test_resume_plan_isolated_by_task_within_shared_session(
         runtime_store: SQLiteRuntimeStore):
     runtime_store.create_task(
