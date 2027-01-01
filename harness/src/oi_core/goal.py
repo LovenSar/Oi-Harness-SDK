@@ -927,6 +927,7 @@ class GoalController:
         self._handoff_triggered = False
         self._handoff_repeat_blocked = False
         self._active_runtime: Any | None = None
+        self._handoff_confirmed_during_runtime = False
 
     @property
     def contract_bundle(self) -> GoalContractBundle | None:
@@ -1438,6 +1439,12 @@ class GoalController:
         )
         if type(window) is not int or window <= 0 or type(trigger) is not int:
             return
+        if self._handoff_confirmed_during_runtime:
+            # The execution runtime immediately following a response-level
+            # confirmation already acknowledged this handoff contract. Its own
+            # compaction belongs to that confirmed beat; cancelling it here
+            # would force a redundant confirmation loop for the same target.
+            return
         # context_window_tokens 始终表示模型物理上限；只有合法且不超过物理
         # 上限的压缩预算才可作为 auto/to_fit 的比例尺，旧事件继续按物理窗口算。
         compact_budget = payload.get("compact_budget_tokens")
@@ -1887,12 +1894,14 @@ class GoalController:
 
     def run(self, max_beats: int | None = None, *, resume: bool = True) -> dict[str, Any]:
         """逐 beat 运行；默认从 state_path 恢复已有快照。"""
+        self._handoff_confirmed_during_runtime = False
         if max_beats is not None:
             _check_counter("max_beats", max_beats)
         limit = self.spec.max_beats if max_beats is None else max_beats
         state = self.load_state() if resume else self._require_state()
         if state.status in _TERMINAL_STATUSES:
             return self._result()
+        confirmed_for_next_beat = False
         while True:
             boundary = self._preflight(limit)
             if boundary is not None:
@@ -1902,6 +1911,8 @@ class GoalController:
             self._handoff_failed = False
             self._handoff_triggered = False
             self._handoff_repeat_blocked = False
+            self._handoff_confirmed_during_runtime = confirmed_for_next_beat
+            confirmed_for_next_beat = False
             try:
                 if self.contract_bundle is not None:
                     if not self._accepts_keyword(self.adapter, "engineer_context"):
@@ -1941,6 +1952,7 @@ class GoalController:
                     **runtime_kwargs,
                 )
                 if runtime is None:
+                    self._handoff_confirmed_during_runtime = False
                     decision = self.adapter.handle_skip()
                 else:
                     self._active_runtime = runtime
@@ -1954,6 +1966,7 @@ class GoalController:
                         if callable(remove_listener):
                             remove_listener(self._on_runtime_event)
                         self._active_runtime = None
+                        self._handoff_confirmed_during_runtime = False
                     if self._handoff_failed:
                         self._write_state()
                         return self._result()
@@ -2000,8 +2013,12 @@ class GoalController:
                 # not task progress. Continue with a fresh runtime whose
                 # tools are available under the now-confirmed handoff.
                 state = self._require_state()
+                confirmed_for_next_beat = True
                 continue
             should_stop = self._apply_decision(decision)
+            if (decision.handoff_confirmation is not None
+                    and state.handoff_confirmed):
+                confirmed_for_next_beat = True
             if (state.beat_count >= limit
                     and state.status not in _TERMINAL_STATUSES
                     and state.status not in _PAUSE_STATUSES):

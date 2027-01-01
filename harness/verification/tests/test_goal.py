@@ -105,6 +105,40 @@ class _CompactionAdapter(_ScriptedAdapter):
         return _CompactingRuntime(self.payload, self.model)
 
 
+class _ConfirmThenCompactAdapter(_CompactionAdapter):
+    def __init__(self, payload, bundle):
+        super().__init__(payload)
+        self.build_confirmation_flags = []
+        self.handle_result_calls = 0
+        self.decisions = [
+            GoalDecision(
+                False, "running",
+                phase="takeover_confirmed",
+                next_action="continue",
+                reason="handoff_confirmed",
+                handoff_confirmation=_handoff_confirmation(bundle),
+            ),
+            GoalDecision(
+                True, "paused",
+                phase="awaiting_next_step",
+                next_action="pause",
+                reason="execution paused after compaction",
+            ),
+        ]
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None,
+                      handoff_confirmation_required=False):
+        self.build_confirmation_flags.append(handoff_confirmation_required)
+        if handoff_confirmation_required:
+            return _Runtime()
+        return _CompactingRuntime(self.payload, self.model)
+
+    def handle_result(self, result):
+        self.handle_result_calls += 1
+        return self.decisions.pop(0)
+
+
 class _SeedCompactionAdapter(_CompactionAdapter):
     def __init__(self, payload, bundle):
         super().__init__(payload)
@@ -794,6 +828,30 @@ def test_two_sequential_context_handoffs_keep_one_intent_generation(
             ),
         )
     assert controller.load_state().status == "recovery_required"
+
+
+def test_response_confirmed_runtime_compaction_does_not_spawn_new_handoff(
+        tmp_path: Path):
+    bundle = _contract_bundle(handoff=True)
+    adapter = _ConfirmThenCompactAdapter(_compact_payload(), bundle)
+    controller = GoalController(
+        tmp_path / "confirmed-runtime-compaction.json",
+        _spec(contract_bundle=bundle), adapter,
+    )
+    initial_handoff_id = bundle.context_handoff.handoff_id
+
+    result = controller.run()
+
+    state = controller.load_state()
+    assert adapter.build_confirmation_flags == [True, False]
+    assert adapter.handle_result_calls == 2
+    assert result["status"] == "paused"
+    assert result["phase"] == "awaiting_next_step"
+    assert state.handoff_confirmed is True
+    assert state.handoff_id == initial_handoff_id
+    assert controller.spec.contract_bundle.context_handoff.handoff_id == initial_handoff_id
+    assert state.phase == "awaiting_next_step"
+    assert state.reason == "execution paused after compaction"
 
 
 def test_repeated_context_digest_blocks_automatic_handoff_loop(tmp_path: Path):

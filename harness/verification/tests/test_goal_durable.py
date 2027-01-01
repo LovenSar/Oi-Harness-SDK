@@ -506,6 +506,53 @@ class _ConfirmingDurableAdapter(_CompactingDurableAdapter):
         )
 
 
+class _ConfirmThenCompactDurableAdapter(_CompactingDurableAdapter):
+    """确认拍后紧邻执行拍的 runtime 会在内部触发一次压缩事件。"""
+
+    def __init__(self, confirmation, payload) -> None:
+        super().__init__(payload)
+        self.confirmation = confirmation
+        self.confirmation_flags = []
+        self.handle_result_calls = 0
+        self.confirmed = False
+        self.post_compaction_decisions = [
+            GoalDecision(
+                True,
+                "paused",
+                phase="awaiting_next_step",
+                next_action="continue",
+                reason="execution paused after compaction",
+            ),
+        ]
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None, resume_plan=None,
+                      request_budget=None,
+                      handoff_confirmation_required=False):
+        self.build_count += 1
+        self.engineer_context = engineer_context
+        self.confirmation_flags.append(handoff_confirmation_required)
+        self.runtime = (
+            _Runtime() if handoff_confirmation_required
+            else _CompactingRuntime(self.payload)
+        )
+        return self.runtime
+
+    def handle_result(self, result):
+        self.handle_result_calls += 1
+        if not self.confirmed:
+            self.confirmed = True
+            return GoalDecision(
+                False,
+                "running",
+                phase="takeover_confirmed",
+                next_action="continue",
+                reason="handoff_confirmed",
+                handoff_confirmation=self.confirmation,
+            )
+        return self.post_compaction_decisions.pop(0)
+
+
 def _handoff_bundle() -> GoalContractBundle:
     intent = IntentSlice(
         intent_id="intent-durable-handoff",
@@ -1086,6 +1133,65 @@ def test_durable_response_confirmation_is_committed_with_receipt_digest(
     assert state.stagnation_count == 0
     assert state.beat_count == 2
     assert state.pending_task_commit is None
+
+
+def test_durable_confirmed_runtime_compaction_does_not_spawn_new_handoff(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    digest_text = "[COMPACTED CONTEXT]\n已完成授权读取，下一步检查证据。"
+    payload = {
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": hashlib.sha256(
+            digest_text.encode("utf-8")).hexdigest(),
+        "context_digest_text": digest_text,
+    }
+    bundle = _handoff_bundle()
+    confirmation = HandoffConfirmation.for_contract(
+        bundle.context_handoff,
+        bundle.intent_slice,
+        bundle.engineer_envelope,
+    )
+    adapter = _ConfirmThenCompactDurableAdapter(confirmation, payload)
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=4, stagnation_limit=1, contract_bundle=bundle,
+        ),
+        adapter,
+    )
+    initial_handoff_id = bundle.context_handoff.handoff_id
+
+    result = _runner(controller, runtime_store).run(resume=False)
+
+    state = controller.load_state()
+    assert adapter.confirmation_flags == [True, False]
+    assert adapter.handle_result_calls == 2
+    assert result["status"] == "paused"
+    assert result["phase"] == "awaiting_next_step"
+    assert state.handoff_confirmed is True
+    assert state.handoff_id == initial_handoff_id
+    assert controller.spec.contract_bundle.context_handoff.handoff_id == (
+        initial_handoff_id)
+    assert state.phase == "awaiting_next_step"
+    assert state.reason == "execution paused after compaction"
+
+    # 后续独立恢复中的真实压缩仍必须能够创建新的 Handoff。
+    fresh_digest = "[COMPACTED CONTEXT]\n下一阶段出现新的压缩证据。"
+    adapter.payload = {
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": hashlib.sha256(
+            fresh_digest.encode("utf-8")).hexdigest(),
+        "context_digest_text": fresh_digest,
+    }
+    later = _runner(controller, runtime_store).run(resume=True)
+    later_state = controller.load_state()
+    assert later["status"] == "paused"
+    assert later["phase"] == "context_handoff"
+    assert later_state.handoff_id != initial_handoff_id
+    assert later_state.context_handoff is not None
+    assert later_state.context_handoff.context_digest_text == fresh_digest
 
 
 def test_durable_running_result_without_response_confirmation_fails_closed(

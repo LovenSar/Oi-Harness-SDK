@@ -129,10 +129,13 @@ class _GoalTaskBridge(TaskAdapter):
     def __init__(self, runner: "DurableGoalRunner",
                  forced_status: str | None = None,
                  forced_reason: str = "",
-                 max_beats: int | None = None) -> None:
+                 max_beats: int | None = None,
+                 handoff_confirmed_during_runtime: bool = False) -> None:
         self.runner = runner
         self.controller = runner.controller
         self.goal_adapter = runner.controller.adapter
+        self._handoff_confirmed_during_runtime = bool(
+            handoff_confirmed_during_runtime)
         self.session_id = runner.session_id
         self.task_id = runner.task_id
         self.request_id = runner.request_id
@@ -310,6 +313,7 @@ class _GoalTaskBridge(TaskAdapter):
     def build_runtime(self, *, cancel_event: Any = None,
                       resume_plan: Any = None,
                       request_budget: Any = None) -> Any:
+        self.controller._handoff_confirmed_during_runtime = False
         if self._forced_status is not None:
             return None
         if self._budget_snapshot_incomplete(resume_plan):
@@ -357,6 +361,10 @@ class _GoalTaskBridge(TaskAdapter):
         # 不用捕获 TypeError 回退；适配器内部 TypeError 必须进入失败快照。
         self.runtime = self.goal_adapter.build_runtime(**kwargs)
         self._bind_runtime_listener(self.runtime)
+        self.controller._handoff_confirmed_during_runtime = (
+            self._handoff_confirmed_during_runtime
+            and self.runtime is not None
+        )
         if self.request_budget is None and self.runtime is not None:
             runtime_budget = getattr(self.runtime, "request_budget", None)
             if runtime_budget is not None:
@@ -432,6 +440,7 @@ class _GoalTaskBridge(TaskAdapter):
     def cleanup_runtime_listener(self) -> None:
         """在一个 TaskDriver work unit 完成后释放临时事件绑定。"""
         self._unbind_runtime_listener()
+        self.controller._handoff_confirmed_during_runtime = False
 
     @property
     def decision(self) -> GoalDecision | None:
@@ -1878,6 +1887,7 @@ class DurableGoalRunner:
         if state.status in _TERMINAL_STATUSES:
             return self._result()
         driver_resume = bool(existing is not None and resume)
+        confirmed_for_next_beat = False
         while True:
             boundary = (("failed", "deadline")
                         if self._explicit_deadline_expired()
@@ -1885,8 +1895,10 @@ class DurableGoalRunner:
             forced_status = boundary[0] if boundary is not None else None
             forced_reason = boundary[1] if boundary is not None else ""
             bridge = _GoalTaskBridge(
-                self, forced_status, forced_reason, max_beats=limit
+                self, forced_status, forced_reason, max_beats=limit,
+                handoff_confirmed_during_runtime=confirmed_for_next_beat,
             )
+            confirmed_for_next_beat = False
             driver = TaskDriver(
                 self.store,
                 bridge,
@@ -1989,6 +2001,10 @@ class DurableGoalRunner:
                 return self._handle_exception()
             if self._state_write_failure is not None:
                 return self._state_write_failure
+            if (bridge.decision is not None
+                    and bridge.decision.handoff_confirmation is not None
+                    and self.controller._require_state().handoff_confirmed):
+                confirmed_for_next_beat = True
             if should_stop:
                 result = self._result(outcome, task_status=task_status)
                 if task_status == "needs_reconciliation":
