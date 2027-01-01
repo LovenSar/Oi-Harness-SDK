@@ -6634,3 +6634,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　Web侧EventHub、Prompt profile、Engineer Batch和Goal路径筛选回归为24 passed，Goal durable全量为144 passed。两组测试均在当前HEAD执行，没有复用旧进程或旧缓存。
 - **新增认识**　完成门补强没有破坏Web事件、Prompt profile绑定、工程师批次和Goal持久恢复的既有语义。
 - **适用边界**　这仍是离线确定性回归，不替代真实写入冲突、真实浏览器断线和Provider缓存句柄验证。
+
+### 2027-01-01：真实Astra工程师文件编辑五次验证
+
+- **夹具与口径**　顾问使用DeepSeek profile，工程师使用 `model_prompt.astra.authorization_first`，固定同一授权范围 `result.txt`、唯一 `write_file` 工具、同一内容标记和同一Binary Rubric。五次均从SVIP环境加载，窗口6000、压缩预算4500，其余任务条件不变。
+- **结果**　原始目录分别为 `_temp/real-astra-write-v5-1-20270101/` 至 `_temp/real-astra-write-v5-5-20270101/`。5/5文件写入成功，5/5文件内容标记正确，5/5最终Goal为`completed`，5/5自动BinaryGrade为`accepted`，文件SHA-256一致。
+- **消融证据**　同一任务窗口1200的单次基线在首轮输出截断，未执行写入；仅把窗口提高到6000后成功。该结果说明文件编辑前置条件至少需要为交接确认和结构化工程师报告留出足够上下文，不能把小窗口下的截断误判为工具或模型拒绝。
+- **新增认识**　当前Astra文件编辑路径已经有真实工具事件、版本化写入和确定性Binary Grade证据。窗口阈值是夹具敏感参数，尚未证明所有写入任务都适合6000，也未验证并行写同一文件冲突。
+- **适用边界**　本批次只覆盖单工程师、单文件、单次写入和同一模型配置，不外推到多工程师写冲突、强杀恢复、跨Provider缓存或长任务。
