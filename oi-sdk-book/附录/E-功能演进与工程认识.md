@@ -6089,3 +6089,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **A/B消融证据**　A为旧路径，同一多Bundle夹具中父 Bundle 无工具回执，sibling 与父任务共享 `verifier:parent-check`，批量 Verifier 返回该引用，结果为 `completed/verified`。B只增加父任务绑定，未返回匹配 `parent_task_id` 时结果为 `paused/awaiting_verification`，`verified=false` 且无 Grade。补充的合法样本显式返回匹配 `parent_task_id` 后仍可完成父级验证，说明修复没有删除验证器闭环。
 - **验证结果**　定向多Bundle回归 `4 passed`，全部多Bundle回归 `25 passed, 33 subtests passed`，完整 `test_web_chat_goal_svip.py` 为 `340 passed, 159 subtests passed`。`arch_guard.py` 为 `7/7`，代码编译和 `git diff --check` 通过。
 - **适用边界**　本项只约束多Bundle父级批量验证器的证据归属，不改变工程师执行、并行调度、Prompt、Token预算或 Provider 行为。没有在本轮重跑真实 SVIP，已有五次真实工程师批次证据继续有效。Provider KV Cache 跨模型迁移、连续多代次 Goal 收敛和跨文件原子事务仍未验证。
+
+### 2027-01-01　SVIP恢复后的真实烟测复核
+
+- **复核目的**　此前多轮真实Goal实验曾受Provider容量与截断影响，需要先确认当前SVIP端点恢复，再决定是否启动新的长程夹具。复核只使用已有的三次连续烟测，不改变生产代码、Prompt、预算或工具集合。
+- **真实结果**　从项目`.env`临时注入`SVIP_BASE_URL`、`SVIP_API_KEY`、`SVIP_MODEL_NAME`到单次子进程，未向输出或文件写入凭据。`smoke_real_model.py`连续运行3次，模型为`deepseek-v4.1-flash-1214`，S1至S9每次均为1，S10为1，`overall_pass=true`。原始结果位于`_temp/smoke-v6-20270101-152044/result.json`。
+- **结论边界**　这条证据只说明当前SVIP端点可以完成既有烟测夹具，不能推出多工程师并行、上下文接管、Token效率、长程稳定性或Provider缓存迁移收益。后续真实实验仍须沿用固定任务、固定Prompt profile、固定预算和原始日志保存规则，并把Provider容量失败单独分类。
