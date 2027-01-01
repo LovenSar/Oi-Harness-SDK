@@ -6738,3 +6738,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　`test_web_subagent_process.py`全量27项通过，包含事件无密钥落盘、活跃卡片只执行一次、非活动child拒绝和收尾竞态唤醒。`test_web_chat.py`的EventHub、Approval、Engineer Batch、Prompt profile和Goal筛选29项通过，`arch_guard.py` 7项通过，`git diff --check`通过。
 - **新增认识**　审批卡片可以跨进程恢复展示，但批准权仍绑定当前活动Worker和当前父进程。UI事件是恢复和对账证据，不是旧工具调用的重放授权。
 - **适用边界**　本次没有自动重建新代次或重新发起被拒工具调用，也没有验证真实SVIP重启后继续审批。事件账本不可用时，活跃父进程仍保留内存审批降级语义。
+
+### 2027-01-02：真实SVIP父进程重启后的工程师审批恢复五次复跑
+
+- **夹具与口径**　固定DeepSeek顾问、Astra工程师Prompt profile、两个互不重叠的`write_file`授权路径和同一Binary Rubric。每次先由真实SVIP运行到审批等待，再让父进程退出，随后由新进程读取同一工作区并恢复审批卡片。
+- **结果**　原始结果位于`_temp/real-web-batch-astra-restart-5x-20270102/run-1`至`run-5`。5/5次恢复出工程师审批卡片，卡片均标记`recovery_required=true`。对每张旧卡片执行批准和拒绝都返回`engineer_approval_recovery_required`，未执行旧Worker，`a-result.txt`和`b-result.txt`均保持不存在，批次均为`recovery_required`且原因是`restarted_before_engineer_recovery`。
+- **新增认识**　真实SVIP已经证明父进程重启后可以恢复“需要对账”的审批事实，同时阻止旧审批重新获得工具执行权。恢复卡片与工具副作用是分离的，恢复展示不等于自动批准、自动重放或自动生成新代次。
+- **适用边界**　本批次验证的是SVIP真实请求到达审批等待后的父进程重启安全边界，不验证新代次自动重规划、Provider缓存句柄迁移、远程浏览器断线恢复或Goal自动继续。Goal快照仍可能保留`running`投影，权威批次状态为`recovery_required`，后续需要单独补齐Goal级恢复决策。
