@@ -6827,3 +6827,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　失败状态和错误字段分别进入`TOOL_FAILURE`，成功但证据不足的写工具、未知副作用、非零退出码仍保持`paused/verification/awaiting_verification`。带失败工具回执的`MODEL_REFUSAL`与`PROVIDER_CONTENT_FILTER`仍优先进入原安全路由。定向Goal测试通过。
 - **新增认识**　工具失败与验收证据不足是两个不同控制面状态。只有确定性的工具失败才可进入受控重规划，不能用模型文本或缺证据推断工具失败。
 - **适用边界**　本项只改变GoalBridge的结果分类，不自动调用replan、不改模型Prompt、预算、权限或拒答策略；尚未用真实SVIP重复测量工具失败后的完整重规划完成率。
+
+
+### 2027-01-02：真实SVIP工具失败分类复测
+
+- **原始问题**　需要用同一HTTP/SSE夹具确认真实模型返回的失败工具回执能否被Goal持久化为`TOOL_FAILURE`，同时不能把Provider容量或夹具错误算成OI能力结论。
+- **测试条件**　模型为`deepseek-v4.1-flash-1214`，同一授权读取缺失文件夹具，OI真实SVIP运行5次，固定计划、预算和验收标准，保存汇总于`_temp/real-web-goal-svip-advisor-budget-20270102-032343/summary.json`。
+- **结果**　5/5计划、审批、启动和SSE连接成功，5/5事件序号单调。4/5最终状态为`failed/error/tool_failure`，1/5为`needs_reconciliation/task_generation_mismatch`。这证明真实工具失败已进入分类路径，但本批没有完成第二代模型请求。
+- **边界**　5次`replan`均返回`invalid_advisor_budget`，因为临时夹具没有把已批准提案的完整预算引用带入重规划请求。该失败归因于夹具调用契约，不能作为OI跨代重规划能力或Provider容量的结论。后续必须修正夹具，携带原提案预算与引用后再测。
