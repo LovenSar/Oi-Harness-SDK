@@ -265,6 +265,24 @@ def _resolve_engineer_prompt_template(session: Any, profile: PromptProfile,
         )
     return template
 
+
+def _engineer_reasoning_effort(session: Any,
+                               profile: PromptProfile | None) -> str | None:
+    """Resolve the engineer runtime effort from its bound profile.
+
+    Engineer children must not inherit an advisor-wide effort blindly. The
+    privacy-first Fable profile is intentionally bounded to ``low`` because
+    the real provider exposes no usable reasoning stream for that model and
+    ``max`` repeatedly consumed the whole output cap without a continuation.
+    Other profiles retain the session setting until they acquire their own
+    measured profile contract.
+    """
+    if isinstance(profile, PromptProfile):
+        if profile.prompt_id == "model_prompt.fable.privacy_first":
+            return "low"
+    effort = str(getattr(session, "reasoning_effort", "") or "").strip()
+    return effort if effort and effort != "auto" else None
+
 SUBAGENT_TOOL_SPEC = ToolSpec(
     "subagent", ("task",),
     ("label", "max_turns", "max_request_attempts", "max_model_tokens"),
@@ -1259,9 +1277,8 @@ class WebSubagentBridge:
             # The child keeps the parent's automatic compaction; the parent
             # runtime builds the same LlmAutoCompactor over its adapter.
             "auto_compact": True,
-            "reasoning_effort": (session.reasoning_effort
-                                  if session.reasoning_effort not in {"", "auto"}
-                                  else None),
+            "reasoning_effort": _engineer_reasoning_effort(
+                session, engineer_profile),
             "model_capabilities": to_wire(session.capabilities),
             "tool_specs": tool_specs_to_wire(child_specs),
             "journal_enabled": (
