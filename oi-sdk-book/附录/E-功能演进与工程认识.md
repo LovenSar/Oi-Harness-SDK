@@ -6958,3 +6958,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5计划通过，5/5批次返回202并进入`completed`，每次4/4工程师进程完成，4/4工程师均有`accepted` Binary Grade，事件流均包含`engineer_batch_started`、`subagent_receipt`和`engineer_batch_reconciled`。本组未出现`PROVIDER_CONTENT_FILTER`、传输错误或容量闭锁。
 - **新增认识**　当前HEAD下，多bundle装配、显式子预算、并行工程师启动、独立Prompt profile和确定性工具证据在该读取夹具上达到5/5稳定通过。写入任务证据仍未被这组读取夹具覆盖，不能据此宣称写入闭环已完成。
 - **适用边界**　这是四个读取子任务的固定夹具，不覆盖写入文件内容校验、连续多代接管、Provider缓存句柄迁移或长时间压力运行。所有原始日志仅存于`_temp`，未进入提交。
+
+### 2027-01-02：真实SVIP并行写入证据门复测
+
+- **夹具**　使用DeepSeek顾问拆分6个授权`write_file`任务，Astra工程师分别写入独立文件。宿主验证器按文件内容返回`verifier:marker_returned_N`，同时要求工具成功、路径授权和Binary Grade全部满足。
+- **原始证据**　四批控制台原始输出分别为`_temp/write-batch-run-1-20270102.txt`至`write-batch-run-4-20270102.txt`，每批包含5个子任务的终端状态、证据引用和Goal状态。
+- **结果**　20个子任务中15个`accepted`、5个`rejected`，通过率75%。拒绝样本的验证器引用存在，但缺少`tool_success`，因此没有被错误提升为成功。四批批次账本均为`completed`，Goal保持`paused/awaiting_engineer_batch`或仍在启动收敛阶段，没有伪造Goal完成。
+- **新增认识**　写入证据链已经能够区分“文件中有标记”和“本次授权工具调用成功”。预置文件或宿主验证器单独存在不能替代工具成功证据。当前主要差距是模型执行写入调用的稳定性，不是证据聚合器放宽或误判。
+- **取舍**　本轮不修改生产逻辑。若把缺少`tool_success`的样本自动补成成功，会破坏副作用证据门。后续应针对工程师Prompt和写入调用格式做单因素消融，继续保持宿主验证和失败闭锁。
+- **适用边界**　这是单模型、单工具、独立文件写入夹具，未覆盖冲突写入、文件版本条件失败、跨代接管或长时间压力运行。
