@@ -273,8 +273,9 @@ class CheckpointMixin:
         ``waiting_approval``）、``run_id``、``version``、``turn``、``position``、
         ``message_count``、``position_clamped``、``budget``（折算好的
         :class:`RequestAttemptBudget`）、``unfinished_calls``（调用账反查的未决调用）、
-        ``pending_approvals``（审批账反查的待审批）、``checkpoint``（原始 latest dict，
-        仅冗余提示）。
+        ``pending_approvals``（审批账反查的待审批）、``run_status``、``error_kind``、
+        ``error``（检查点结果元数据，缺失时为空字符串）、``checkpoint``（原始 latest
+        dict，仅冗余提示）。
         前置：session 标识为非空字符串；不存在的 session 按无快照处理返回 None。
         易误解点：checkpoint 内的 id 列表只作提示，状态结论以两张调用/审批账为准；
         本方法只读不写，不改既有结果校验链；不固化任何领域或平台字段。
@@ -321,5 +322,8 @@ class CheckpointMixin:
             "budget": self._resume_budget(state.get("budget")),
             "unfinished_calls": unfinished,
             "pending_approvals": pending_approvals,
+            "run_status": state.get("run_status", ""),
+            "error_kind": state.get("error_kind", ""),
+            "error": state.get("error", ""),
             "checkpoint": latest,
         }

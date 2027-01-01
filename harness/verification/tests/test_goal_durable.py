@@ -1618,6 +1618,33 @@ def test_cross_instance_resume_restores_request_budget_usage(
     assert second_adapter.request_budget_tokens_at_build == 2
 
 
+def test_resume_plan_forwards_checkpoint_outcome_and_legacy_defaults(
+        runtime_store: SQLiteRuntimeStore):
+    runtime_store.begin_run(
+        "session-1", "outcome-run", [{"role": "user", "content": "hi"}],
+    )
+    runtime_store.save_checkpoint("session-1", "outcome-run", {
+        "budget": {}, "unfinished_calls": [], "pending_approvals": [],
+        "subtask_refs": [], "run_status": "budget_exceeded",
+        "error_kind": "budget", "error": "sample",
+    })
+    plan = runtime_store.build_resume_plan("session-1")
+    assert plan is not None
+    assert plan["run_status"] == "budget_exceeded"
+    assert plan["error_kind"] == "budget"
+    assert plan["error"] == "sample"
+
+    runtime_store.save_checkpoint("session-1", "outcome-run", {
+        "budget": {}, "unfinished_calls": [], "pending_approvals": [],
+        "subtask_refs": [],
+    })
+    legacy_plan = runtime_store.build_resume_plan("session-1")
+    assert legacy_plan is not None
+    assert legacy_plan["run_status"] == ""
+    assert legacy_plan["error_kind"] == ""
+    assert legacy_plan["error"] == ""
+
+
 def test_resume_plan_isolated_by_task_within_shared_session(
         runtime_store: SQLiteRuntimeStore):
     runtime_store.create_task(
