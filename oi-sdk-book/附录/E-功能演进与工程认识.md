@@ -6245,3 +6245,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　真实请求完成，`journal/events.jsonl`记录29个事件，包含`model_started`、`model_completed`、`model_text_delta`、`checkpoint_saved`和`budget_snapshot`。Goal检查点保存为revision3，beat_count为1。
 - **重要边界**　最终Goal状态为`paused`、reason为`awaiting_verification`，不是`completed`。本次没有注入确定性Goal verifier，系统正确拒绝把模型文本自述直接当验收通过。
 - **下一步**　补一个不依赖模型自述的确定性verifier真实夹具，验证同一Goal从模型完成到`completed`的证据门，以及中断后从检查点恢复的状态连续性。
+
+### 2027-01-01　真实SVIP Goal确定性验收闭环
+
+- **夹具与取舍**　沿用最小无副作用任务，唯一变量是通过`ChatSession`构造参数注入确定性`goal_verifier`，返回固定证据引用。没有把verifier放入用户请求payload，避免让客户端伪造验收结论。
+- **结果**　原始证据位于`_temp/real-goal-verified-20270101-170454`。真实模型请求完成后，Goal状态为`completed`，reason为`verified`，证据引用为`host:real-goal-smoke`，事件日志包含模型开始、完成、文本增量、检查点和运行摘要事件。
+- **消融证据**　不注入verifier时，同口径样本停在`paused/awaiting_verification`。注入确定性verifier后进入`completed`，说明完成状态由证据门控制，而不是由模型文本自述控制。
+- **适用边界**　verifier本身是固定测试夹具，不能代表领域验收器已经完备。Goal中断恢复、上下文接管和真实工具任务仍需单独验证，上一轮把verifier放入请求payload的失败样本保留在`_temp/real-goal-verified-20270101-170431`。
