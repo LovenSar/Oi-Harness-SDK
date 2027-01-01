@@ -97,6 +97,31 @@ def run_with_allow_all(*args, **kwargs):
 
 
 class AgentRuntimeEngineTests(unittest.TestCase):
+    def test_runtime_config_records_prompt_profile_identity_without_template(self):
+        events = []
+        profile = {
+            "prompt_profile_id": "model_prompt.astra.authorization_first",
+            "prompt_profile_version": "v1",
+            "prompt_profile_model_id": "gpt-6.3-astra",
+            "prompt_profile_template_sha256": "a" * 64,
+        }
+
+        result = run_with_allow_all(
+            ScriptedModel(response(text="done")), RecordingTools(), [],
+            hooks=RuntimeHooks(on_event=events.append),
+            prompt_profile_metadata={
+                **profile,
+                "prompt_template": "must never enter diagnostics",
+            },
+        ).run()
+
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        runtime_config = next(
+            event.payload for event in events if event.kind == "runtime_config")
+        self.assertEqual(
+            {key: runtime_config[key] for key in profile}, profile)
+        self.assertNotIn("prompt_template", runtime_config)
+
     def test_provider_cache_handle_is_transported_only_as_opaque_context(self):
         model = CacheAwareContextModel(response(text="done"))
         runtime = run_with_allow_all(

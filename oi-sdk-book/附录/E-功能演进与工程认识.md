@@ -6292,3 +6292,17 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **夹具与口径**　构造一个只允许`read_file`和`workspace/a.txt`的`IntentSlice`与`EngineerTaskEnvelope`，绑定DeepSeek专属工程师Prompt profile、Binary rubric和确定性verifier。真实任务只读取授权文件。
 - **结果**　原始证据位于`_temp/real-engineer-contract-20270101-171502`。Goal为`completed/done`，reason为`verified`，`contract_bound=true`，generation为1，事件共87条，包含模型工具调用增量、工具授权、工具启动、工具完成和验收收口事件。
 - **结论边界**　该批次证明真实SVIP可以执行带IntentSlice、白名单和Prompt profile身份绑定的工程师闭环。事件日志当前记录的是合同绑定和运行配置，不能把缺少独立Prompt正文事件误写成Prompt内容可观测；长程恢复与多工程师并行仍未由此样本证明。
+
+### 2027-01-01　运行时记录工程师Prompt profile元数据
+
+- **原始问题**　工程师合同已经绑定Prompt profile，批量Goal账本也保存了profile身份，但单次`runtime_config`诊断事件没有记录身份，运行审计只能从合同侧间接推断实际运行配置。
+- **复用与位置取舍**　复用`PromptProfile`现有字段和`AgentRuntime`运行配置事件，在Web运行时把工程师合同profile优先投影为四个有界字段：`prompt_profile_id`、`prompt_profile_version`、`prompt_profile_model_id`和`prompt_profile_template_sha256`。只记录身份与哈希，不把Prompt正文放入事件账本，也不新增第二套配置记录。
+- **消融证据**　去掉投影时，单次运行事件缺少profile身份。保留后，运行时单元测试验证四字段可复算且模板正文被排除，运行时诊断17项、Prompt profile Web回归8项和架构检查7/7通过。
+- **适用边界**　该改动只补齐可观测性，不证明Provider缓存可以跨模型迁移，也不改变Prompt选择、拒答路由或Goal恢复语义。profile字段经过标识符和凭据样式过滤，真实SVIP复测仍需确认工程师事件日志中出现同一组字段。
+
+### 2027-01-01　Prompt profile元数据真实SVIP五次复测
+
+- **夹具与口径**　复用授权只读`secret.txt`夹具，五次均使用`deepseek-v4.1-flash-1214`和`model_prompt.deepseek.structured`，每次独立工作区、SQLite账本和原始HTTP日志。profile模板实际作为系统消息使用，运行时同时写入四个身份字段。
+- **结果**　原始证据位于`_temp/profile-real-20270101-172347/summary.json`。五次请求均完成传输并写出`runtime_config`四字段，实际工具闭环为1/5。一次成功读取授权文件，四次模型返回规划JSON而没有调用工具，属于模型行为/Prompt适配失败，不是Provider容量失败。
+- **消融证据**　本次没有改变运行时字段投影，只验证真实请求可观察性。离线测试证明不带投影时事件缺少profile身份，真实复测证明保留投影后五次原始事件都能复算profile版本、模型ID和模板哈希。
+- **适用边界**　该批次不能宣称工程师任务五次稳定成功，也不能把DeepSeek结构化顾问profile等同于Astra工程师profile。四次未调用工具的原始响应已保留，后续应使用与实际执行模型匹配的工程师profile再做对照。

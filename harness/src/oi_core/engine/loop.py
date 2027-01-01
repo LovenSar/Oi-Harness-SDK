@@ -913,6 +913,7 @@ class RunLoopMixin:
                 policy_version = ""
             if policy_version:
                 runtime_config["policy_version"] = policy_version
+            runtime_config.update(self._prompt_profile_metadata)
             runtime_config.update(
                 _model_capability_diagnostics(self._model_capabilities))
             deadline_remaining = _deadline_remaining_seconds(self.deadline)

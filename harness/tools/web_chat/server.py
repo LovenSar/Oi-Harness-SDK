@@ -9250,6 +9250,19 @@ class ChatSession:
                                  before_compact=lambda ctx: self._on_compact("before", ctx),
                                  after_compact=lambda ctx: self._on_compact("after", ctx))
             self._register_domain_hooks(hooks)
+            active_profile = (
+                engineer_envelope.prompt_profile
+                if engineer_envelope is not None
+                else self.prompt_profile
+            )
+            prompt_profile_metadata = None
+            if isinstance(active_profile, PromptProfile):
+                prompt_profile_metadata = {
+                    "prompt_profile_id": active_profile.prompt_id,
+                    "prompt_profile_version": active_profile.prompt_version,
+                    "prompt_profile_model_id": active_profile.model_id,
+                    "prompt_profile_template_sha256": active_profile.template_sha256,
+                }
             deadline = None
             if self.run_deadline_epoch is not None:
                 deadline = time.monotonic() + max(
@@ -9280,6 +9293,7 @@ class ChatSession:
                 auto_compact=LlmAutoCompactor(
                     runtime_adapter.complete,
                     complete_with_context=runtime_adapter.complete_with_context),
+                prompt_profile_metadata=prompt_profile_metadata,
             )
         except BaseException:
             if tool_specs_changed and callable(set_tool_specs):

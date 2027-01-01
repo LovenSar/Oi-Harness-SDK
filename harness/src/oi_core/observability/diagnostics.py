@@ -24,6 +24,8 @@ _EVENT_FIELDS = {
         "model_supports_streaming", "model_context_window_tokens",
         "model_max_output_tokens", "deadline_remaining_seconds",
         "finalize_lead_seconds", "checkpoint_leads_seconds",
+        "prompt_profile_id", "prompt_profile_version",
+        "prompt_profile_model_id", "prompt_profile_template_sha256",
     }),
     "phase_timing": frozenset({
         "phase", "duration_seconds", "turn", "call_count", "compacted",
@@ -241,6 +243,14 @@ _CREDENTIAL_STYLE_RE = re.compile(
     r"xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{30,}|"
     r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
 )
+_PROFILE_CREDENTIAL_STYLE_RE = re.compile(
+    r"(?i)(?:api[_-]?key|access[_-]?(?:token|key)|refresh[_-]?token|"
+    r"client[_-]?secret|password|passwd|pwd|secret|bearer|"
+    r"sk-(?:proj-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|"
+    r"github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|"
+    r"xox[baprs]-[A-Za-z0-9-]{12,}|AIza[A-Za-z0-9_-]{30,}|"
+    r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
+)
 
 
 def safe_diagnostic_identifier(value: Any) -> str:
@@ -248,6 +258,15 @@ def safe_diagnostic_identifier(value: Any) -> str:
     if type(value) is not str or not _IDENTIFIER_RE.fullmatch(value):
         return ""
     if _CREDENTIAL_STYLE_RE.search(value) or "://" in value:
+        return ""
+    return value
+
+
+def _safe_prompt_profile_identifier(value: Any) -> str:
+    """Allow validated profile names without rejecting ``authorization`` labels."""
+    if type(value) is not str or not _IDENTIFIER_RE.fullmatch(value):
+        return ""
+    if _PROFILE_CREDENTIAL_STYLE_RE.search(value) or "://" in value:
         return ""
     return value
 
@@ -319,6 +338,10 @@ def _safe_field(kind: str, key: str, value: Any) -> Any:
         return value if type(value) is str and value in enum_values else _DROP
     if kind == "runtime_config" and key == "policy_version":
         return safe_diagnostic_identifier(value) or _DROP
+    if kind == "runtime_config" and key in {
+            "prompt_profile_id", "prompt_profile_version",
+            "prompt_profile_model_id", "prompt_profile_template_sha256"}:
+        return _safe_prompt_profile_identifier(value) or _DROP
     if key in _BOOLEAN_FIELDS.get(kind, ()):
         return value if type(value) is bool else _DROP
     if kind == "runtime_config" and key == "deadline_remaining_seconds":

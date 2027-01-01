@@ -504,6 +504,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         deps: RuntimeDeps | None = None,
         tool_presentation: Any = None,
         skills: Sequence[SkillCard] = (),
+        prompt_profile_metadata: Mapping[str, Any] | None = None,
     ) -> None:
         """Assemble the runtime: model/tools/context plus injectable tunables.
 
@@ -541,6 +542,21 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if model is None:
             raise TypeError("model is required (pass model or deps)")
         self.answer_text = ""
+        allowed_prompt_profile_fields = {
+            "prompt_profile_id": 128,
+            "prompt_profile_version": 64,
+            "prompt_profile_model_id": 128,
+            "prompt_profile_template_sha256": 64,
+        }
+        profile_metadata = (prompt_profile_metadata
+                            if isinstance(prompt_profile_metadata, Mapping)
+                            else {})
+        self._prompt_profile_metadata = {
+            key: value[:limit]
+            for key, limit in allowed_prompt_profile_fields.items()
+            for value in [profile_metadata.get(key)]
+            if isinstance(value, str) and value
+        }
         self._continuing_text = False
         self.evidence_errors: list[str] = []
         if type(max_stop_reinjections) is not int or max_stop_reinjections < 0:
