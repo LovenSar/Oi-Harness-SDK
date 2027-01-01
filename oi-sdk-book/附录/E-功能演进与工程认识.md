@@ -6812,3 +6812,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　新增跨代次离线夹具。第一代顾问请求使用`max_attempts=2`并消耗1次，批准并恢复后第二代使用同一任务和同一限额，投影为`attempts_used=2`且模型调用总数为2；改写限额、增添新限额、缺少旧计数均被拒绝，已耗尽预算的`reserve_attempt`返回False。Web Goal全量回归此前为355项通过、162个子测试，新增定向测试通过。
 - **新增认识**　proposal是当前Goal顾问预算的持久边界，不能只把它当作单次请求遥测。预算累计只覆盖已持久化proposal之间的plan/replan代次，仍需真实SVIP五次验证累计耗尽时的终态和顾问输出Token账本。
 - **适用边界**　本次未修改模型Prompt、拒答路由、工程师预算或Provider缓存；未证明跨进程并发重规划的预算CAS，也未把离线预算闭锁写成真实完成率或性能收益。
+
+
+### 2027-01-02：真实SVIP顾问预算跨代次夹具复核
+
+- **夹具与口径**　复用现有HTTP/SSE Goal运行器，固定`deepseek-v4.1-flash-1214`、DeepSeek顾问profile、Astra工程师profile、同一只读任务和`advisor_budget={max_tokens:5000,max_attempts:2}`，连续5次记录首代计划、启动、Goal终态和SSE游标。
+- **结果**　原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-030428/summary.json`。5/5次SSE连接成功且序号单调，4/5首代计划和启动成功，1/5在顾问预算阶段耗尽。4次启动后的Goal均停在`paused/verification`，没有可信的服务端失败分类，因此调用第二代`replan`均按`replan_not_available`安全阻断。
+- **结论**　真实SVIP证明了首代顾问预算投影、HTTP/SSE可观测性和缺少可信失败分类时的安全闭锁，不能证明跨代次预算累计已经在真实模型链路中消耗两代。离线测试仍是当前累计账本的主要机制证据。
+- **适用边界**　本批没有改写失败分类、没有伪造第二代模型请求，也没有把`paused/verification`计入完成率。后续需要一个真实工具失败且由服务端持久化为`TOOL_FAILURE`的夹具，再验证第二代请求的累计Token和attempts门。
