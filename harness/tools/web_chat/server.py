@@ -7041,7 +7041,7 @@ class ChatSession:
                 "waiting_approval": ("waiting_approval", "approval", "approve_or_reject", True),
                 "needs_reconciliation": ("needs_reconciliation", "reconciliation", "reconcile", True),
                 "budget_exhausted": ("budget_exceeded", "budget", "revise_budget", True),
-                "cancelled": ("cancelled", "stopped", "resume", True),
+                "cancelled": ("cancelled", "stopped", "", False),
                 "completed": ("completed", "done", "", False),
             }
             goal_status, phase, next_action, can_resume = mapping.get(
@@ -7336,6 +7336,11 @@ class ChatSession:
                 return self._goal_error("no active Goal", "no_goal")
             goal_before = dict(self._goal)
             busy = bool(self.busy)
+            if (action == "resume" and not busy
+                    and str(goal_before.get("status") or "")
+                    in _GOAL_TERMINAL_STATUSES):
+                return self._goal_error(
+                    "terminal Goal cannot resume", "invalid_goal_state")
             prompt = message
             if action == "resume" and not busy:
                 prompt = message or str(self._goal.get("objective") or "").strip()

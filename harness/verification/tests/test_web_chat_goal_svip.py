@@ -6051,6 +6051,29 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_cancelled_goal_is_terminal_and_resume_is_rejected(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(delay=0.2),
+                executor=_FakeExecutor())
+            try:
+                self.assertTrue(session.goal_action({
+                    "action": "start", "goal_id": "cancelled-goal",
+                    "objective": "objective", "acceptance": "acceptance",
+                })["ok"])
+                stop = session.goal_action({"action": "stop"})
+                self.assertTrue(stop["ok"])
+                _wait_idle(session)
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "cancelled")
+                self.assertFalse(goal["can_resume"])
+
+                resumed = session.goal_action({"action": "resume"})
+                self.assertFalse(resumed["ok"])
+                self.assertEqual(resumed["error_code"], "invalid_goal_state")
+            finally:
+                session.close()
+
     def test_goal_start_reports_a_busy_durable_lease_without_running_adapter(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel(),
