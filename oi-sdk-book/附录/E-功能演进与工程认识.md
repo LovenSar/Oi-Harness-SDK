@@ -6876,3 +6876,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小修复**　顾问系统Prompt新增跨代任务身份约束，`replan_context`显式携带`parent_task_id`，要求每个新step的`task_id`与父代不同且同批唯一。服务端原有拒绝复用机制保留，未自动伪造任务身份。
 - **验证**　编排测试84 passed，完整Web Goal测试358 passed、164个子测试，`arch_guard` 7/7。真实诊断批次`_temp/real-web-goal-svip-advisor-budget-20270102-040618/summary.json`保留了两代run和工具回执，确认第一代失败、第二代身份错误或成功工具结果分别可观测。
 - **适用边界**　Prompt约束不能替代服务端校验。尚未证明SVIP模型在5次批量重规划中始终生成新任务ID，仍需后续真实批次统计。
+
+
+### 2027-01-02：真实SVIP完成工具失败后的第二代Goal恢复
+
+- **夹具**　首代故意读取缺失的授权文件，确认`TOOL_FAILURE`后补入同一路径文件，再执行`replan → approve_plan → resume`。原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-041335/summary.json`。
+- **结果**　第一代`read_file`状态为`failed`，第二代同一路径状态为`completed`并返回文件内容。`replan`、审批和`resume`均为200。最终Goal快照为`completed/done`，代次为2，自动Binary Grade为`accepted`，证据包含`tool_success`、`tool_output_sha256`和`path_allowlist`。
+- **结论**　真实SVIP已经证明工具失败分类、预算累计、重规划审批、代际接管、工程师执行和确定性验收可以串成一个完成闭环。
+- **适用边界**　这是单次成功探针，不代表5次稳定完成率。夹具汇总中的顶部`final_status`是在恢复前采集的旧值，最终判断以`final_goal_snapshot_before_close.goal`为准。
