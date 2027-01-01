@@ -6460,3 +6460,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **原始证据**：`_temp/real_svip_durable_handoff_profile_astra_multi_3_long10-14_summary.json`及五组Journal。
 - **结果**：5/5次Goal均为`completed`。每次都对`allowed-1.txt`、`allowed-2.txt`、`allowed-3.txt`分别执行一次`read_file`，每次3次工具调用、4次模型调用。输入Token为4860～4986，输出Token为122～228，耗时9.768～12.448秒。Provider、传输和过滤错误均为0。
 - **结论**：多路径执行Prompt在固定夹具、固定Astra模型和固定验收标准下完成5/5真实复跑，明显修复了旧版本只读取首文件的0/5业务验收问题。该结果只覆盖三文件只读任务，不外推到写入任务或其他模型。
+
+### 2027-01-01：工程师Prompt多路径写入五次真实SVIP复跑
+
+- **原始问题**　多路径读取规则已经在三文件只读夹具上完成五次验证，但写入任务仍有一个预算边界样本。原始2048模型Token预算下，两个授权文件都已写入且两次`write_file`均完成，运行最终却因第三轮收口触发`budget_exceeded`，不能把文件内容正确误记为Goal完成。
+- **复用与位置取舍**　复用现有Astra工程师profile、`EngineerTaskEnvelope`的双路径授权、`WebToolExecutor`和Goal事件账本，只提高验证夹具的模型Token预算到6000，不修改生产预算策略，也不新增写入循环。
+- **消融证据**　A组为原始2048预算，文件精确匹配但状态为`budget_exceeded`，工具调用2次。B组保持任务、模型、Prompt版本、路径白名单和验收标准不变，仅将预算提高到6000，五次均完成，均产生`a.txt`和`b.txt`两次成功`write_file`，文件SHA与期望一致。原始汇总位于`_temp/real-svip-engineer-write-multi-20270101-2030-2034-summary.json`，五组Journal分别位于同名目录。
+- **新增认识**　多路径Prompt规则能够驱动工程师逐一执行授权写入，但预算门会在工具副作用已经完成后阻止最终收口。文件状态、工具证据和Goal终态必须分开记录，不能只凭文件内容判定完成，也不能把预算失败归因于Provider容量或工具失败。
+- **设计决策**　保留严格的`budget_exceeded`终态和证据门。提高预算只用于本次消融验证，不把生产默认预算放宽；后续应单独研究“工具已完成但最终报告预算不足”的可恢复收口策略，并继续保持旧代次和未确认副作用的闭锁。
+- **适用边界**　这是同一Astra模型、同一双文件写入任务的五次真实SVIP复跑，不代表复杂编辑、并行写入、其他模型或长会话任务的普遍完成率。Provider缓存句柄迁移和跨模型KV复用仍未验证。
