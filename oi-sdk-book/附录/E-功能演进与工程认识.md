@@ -6519,3 +6519,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　`_temp/real-web-goal-handoff-debug-20270101-203144/summary.json`固定DeepSeek顾问、Astra工程师profile、同一授权只读夹具和同一验收标准，5/5 Web请求均返回200并被接受，5/5重启后提案仍可见且显式`approve_plan`成功。每次输入Token均为1263，输出Token为1015～1403，墙钟为7.664～11.820秒，未观察Provider容量、过滤或传输错误。
 - **新增认识**　Web层的真实闭环已经覆盖“顾问生成下一代提案→SQLite持久化→重启读取→显式审批”，但本批次没有启动Astra工程师工具执行。因此不能把提案审批证据写成工程师业务完成率。跨进程SSE的轮询间隔为100毫秒，事件账本是共享序列源，内存队列只负责有界投递缓存。
 - **适用边界**　本批次验证了Web提案和审批、Prompt profile绑定以及跨进程SSE可见性，未验证审批后真实Astra工具执行、跨模型Provider缓存句柄复用和多小时Goal稳定性。Provider容量失败不计入OI能力结论。
+
+### 2027-01-01：真实Web交接后Astra执行与证据门复核
+
+- **夹具与口径**　沿用真实Web `handoff_replan` 夹具，固定DeepSeek顾问`deepseek-v4.1-flash-1214`、Astra工程师profile、同一授权文件`workspace/authorized-evidence.txt`和同一目标。审批后按控制面要求调用显式`resume`原子采纳新代次，再由`WebToolExecutor`执行`read_file`。
+- **结果**　原始汇总位于`_temp/real-web-goal-replan-svip-5x-20270101-204334/summary.json`。5/5顾问提案返回200，5/5重启后审批成功，5/5显式`resume`返回`adopted=true`，5/5产生真实`tool_completed/read_file`事件并读取到固定标记。2/5最终`completed/accepted`，3/5停在`needs_reconciliation/awaiting_verification`或`task_status_mismatch`。
+- **消融证据**　失败样本的Journal显示模型已经完成工具调用，但工程师回执没有回显顾问动态Rubric要求的全部证据引用，导致Binary Grade为`rejected`。没有Provider容量、内容过滤或传输错误。此前直接用`start`的夹具全部得到`replan_resume_required`，改为显式`resume`后5/5都能进入新代次执行，证明这是控制面契约而非模型容量问题。
+- **新增认识**　审批、采纳、工具副作用和确定性验收是四个独立门。工具成功不能替代Rubric证据完整，也不能把`needs_reconciliation`强行提升为完成。顾问动态生成的验证器要求必须与宿主实际可提供的证据能力绑定，否则会产生真实工具成功但Goal不完成的无效往返。
+- **设计决策**　保留证据门和`replan_resume_required`安全边界，不在生产路径自动补写模型遗漏的证据，也不通过改写Rubric绕过拒绝。本轮不修改生产代码，后续应单独设计“顾问可用验证器能力声明→Rubric生成”的消融，验证是否能降低无效往返而不削弱证据约束。
+- **适用边界**　本批次验证了交接提案、重启、审批、显式采纳和真实Astra工具执行，不能宣称5/5 Goal完成率。Provider缓存句柄、多小时运行、跨进程执行恢复和复杂写入任务仍未验证。
