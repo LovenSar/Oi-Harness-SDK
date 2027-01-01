@@ -66,11 +66,14 @@ class ContextPrepMixin:
             view = skills.with_skills(candidate) if skills else candidate
             return _estimate_request_tokens(self.model, view, minimum) <= self.compact_budget_tokens
 
+        compact_kwargs = {}
+        if self.minimum_context_output_tokens is not None:
+            compact_kwargs["minimum_output_tokens"] = (
+                self.minimum_context_output_tokens)
         history_messages, compacted, compact_provenance = self._compact_to_fit(
             request_messages,
             fits,
-            **({"minimum_output_tokens": self.minimum_context_output_tokens}
-               if self.minimum_context_output_tokens is not None else {}),
+            **compact_kwargs,
             summary_chars=summary_chars,
             weights=weights,
             retained=retained,
@@ -92,6 +95,18 @@ class ContextPrepMixin:
         context_output_limit, context_estimate = _context_output_limit(
             self.model, request_messages, self.context_window_tokens,
         )
+        minimum_output_tokens = self.minimum_context_output_tokens
+        if (minimum_output_tokens is not None
+                and context_output_limit < minimum_output_tokens):
+            return {
+                "stopped_status": RunStatus.BUDGET_EXCEEDED,
+                "error": (
+                    "model context window cannot preserve the configured "
+                    f"minimum output tokens ({minimum_output_tokens})"),
+                "error_kind": "context_window",
+                "estimate": context_estimate,
+                "window_grade": self._window_grade(request_messages),
+            }
         event = None
         if compacted:
             self._overflow_recovery.record_success()
@@ -555,23 +570,15 @@ class ContextPrepMixin:
                 except CompactionError:
                     return failure
                 continue
+            if fitted.get("stopped_status") is not None:
+                return fitted
+            if fitted.get("stopped_status") is not None:
+                return fitted
             if fitted["output_limit"] < 1:
                 return {
                     "stopped_status": RunStatus.BUDGET_EXCEEDED,
                     "error": ("model context window cannot fit the request input "
                               "and one output token"),
-                    "error_kind": "context_window",
-                    "estimate": fitted["estimate"],
-                    "window_grade": self._window_grade(fitted["messages"]),
-                }
-            minimum_output = self.minimum_context_output_tokens
-            if (minimum_output is not None
-                    and fitted["output_limit"] < minimum_output):
-                return {
-                    "stopped_status": RunStatus.BUDGET_EXCEEDED,
-                    "error": (
-                        "model context window cannot preserve the configured "
-                        f"minimum output tokens ({minimum_output})"),
                     "error_kind": "context_window",
                     "estimate": fitted["estimate"],
                     "window_grade": self._window_grade(fitted["messages"]),

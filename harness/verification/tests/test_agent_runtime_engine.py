@@ -139,6 +139,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
 
         result = run_with_allow_all(
             model, RecordingTools(), messages, context_window_tokens=5000,
+            minimum_context_output_tokens=32,
             hooks=RuntimeHooks(on_event=events.append),
         ).run()
 
@@ -153,7 +154,7 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                             for item in request))
         self.assertEqual(request[-1]["content"], "Keep this newest instruction.")
         context = model.request_contexts[0]
-        self.assertGreaterEqual(context.max_output_tokens, 1)
+        self.assertGreaterEqual(context.max_output_tokens, 32)
         self.assertLessEqual(context.max_output_tokens, model.output_token_limit)
         self.assertLessEqual(
             model.estimate_request_tokens(request, context.max_output_tokens), 5000)
@@ -217,25 +218,23 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         self.assertTrue(any(event.kind == "context_window_exceeded" for event in events))
 
     def test_minimum_context_output_tokens_preserves_default_and_threshold(self):
-        with self.assertRaises(ValueError):
-            run_with_allow_all(
-                ContextAwareModel(response(text="unused")), RecordingTools(), [],
-                minimum_context_output_tokens=0,
-            )
-        model = ContextAwareModel(response(text="done"))
-        result = run_with_allow_all(
-            model, RecordingTools(), [{"role": "user", "content": "task"}],
-            context_window_tokens=5000,
-        ).run()
-        self.assertEqual(result.status, RunStatus.COMPLETED)
-        self.assertGreaterEqual(model.request_contexts[0].max_output_tokens, 1)
-
         model = ContextAwareModel(response(text="done"))
         fit_kwargs = {}
 
         def fit_with_capture(messages, _fits, **kwargs):
             fit_kwargs.update(kwargs)
             return list(messages), False, None
+
+        result = run_with_allow_all(
+            model, RecordingTools(), [{"role": "user", "content": "task"}],
+            context_window_tokens=5000,
+            compact_to_fit=fit_with_capture,
+        ).run()
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertGreaterEqual(model.request_contexts[0].max_output_tokens, 1)
+        self.assertNotIn("minimum_output_tokens", fit_kwargs)
+
+        model = ContextAwareModel(response(text="done"))
 
         result = run_with_allow_all(
             model, RecordingTools(), [{"role": "user", "content": "task"}],
@@ -254,16 +253,22 @@ class AgentRuntimeEngineTests(unittest.TestCase):
                 return 95 + max_output_tokens
 
         model = NarrowModel(response(text="must not run"))
+        events = []
         result = run_with_allow_all(
             model, RecordingTools(), [{"role": "user", "content": "task"}],
             context_window_tokens=100,
             minimum_context_output_tokens=8,
+            hooks=RuntimeHooks(on_event=events.append),
             compact_to_fit=lambda messages, _fits, **_kwargs:
                 (list(messages), False, None),
         ).run()
         self.assertEqual(result.status, RunStatus.BUDGET_EXCEEDED)
         self.assertEqual(result.error_kind, "context_window")
+        self.assertIn("minimum output tokens (8)", result.error)
         self.assertEqual(model.requests, [])
+        event = next(item for item in events if item.kind == "context_window_exceeded")
+        self.assertEqual(event.payload["estimated_request_tokens"], 100)
+        self.assertIsNotNone(event.payload["grade"])
 
     def test_deadline_signal_waits_until_absolute_deadline_after_early_timer_wakeup(self):
         cancel_event = threading.Event()

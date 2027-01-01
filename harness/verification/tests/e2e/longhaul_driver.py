@@ -1454,10 +1454,14 @@ def run_driver(args: argparse.Namespace) -> int:
         endpoint, model_name, api_key = _resolve_svip_config(args)
         context_window_tokens = int(args.context_window_tokens)
         model_output_tokens = int(args.model_output_tokens)
+        minimum_context_output_tokens = args.minimum_context_output_tokens
         if context_window_tokens < 1:
             raise RuntimeError("--context-window-tokens must be positive")
         if model_output_tokens < 1 or model_output_tokens > MAX_MODEL_TOKENS:
             raise RuntimeError("--model-output-tokens must be within 1..50000000")
+        if (minimum_context_output_tokens is not None
+                and minimum_context_output_tokens < 1):
+            raise RuntimeError("--minimum-context-output-tokens must be positive")
     except RuntimeError as exc:
         print(f"[LONGHAUL] {exc}", file=sys.stderr)
         return 2
@@ -1542,6 +1546,7 @@ def run_driver(args: argparse.Namespace) -> int:
             request_budget=budget, policy=AllowAllPolicy(), journal=store,
             context_window_tokens=context_window_tokens,
             compact_budget_tokens=CHILD_CONTEXT_BUDGET_TOKENS,
+            minimum_context_output_tokens=minimum_context_output_tokens,
             start_messages=[child_messages[-1]], workspace=str(run_dir),
             deadline=runtime_deadline)
         return ChildRuntime(child_runtime, child_sid)
@@ -1609,6 +1614,7 @@ def run_driver(args: argparse.Namespace) -> int:
                 policy=AllowAllPolicy(), journal=store,
                 context_window_tokens=context_window_tokens,
                 compact_budget_tokens=None,
+                minimum_context_output_tokens=minimum_context_output_tokens,
                 auto_compact_ratio=AUTO_COMPACT_RATIO,
                 micro_compact_window_ratio=MICRO_COMPACT_WINDOW_RATIO,
                 start_messages=[messages[-1]], workspace=str(run_dir),
@@ -1735,6 +1741,8 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--context-window-tokens", type=int,
                         default=CONTEXT_WINDOW_TOKENS,
                         help="校准用上下文窗口；默认保持模型物理窗口")
+    parser.add_argument("--minimum-context-output-tokens", type=int, default=None,
+                        help="请求前必须保留的最小上下文输出Token数；默认不启用")
     return parser.parse_args(argv)
 
 

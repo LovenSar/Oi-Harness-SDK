@@ -30,13 +30,16 @@ def test_context_window_argument_defaults_and_overrides():
     default_args = driver._parse_args(["--run-dir", "unused"])
     assert default_args.context_window_tokens == driver.CONTEXT_WINDOW_TOKENS
     assert default_args.model_output_tokens == 4096
+    assert default_args.minimum_context_output_tokens is None
 
     custom_args = driver._parse_args([
         "--run-dir", "unused", "--context-window-tokens", "4096",
         "--model-output-tokens", "8192",
+        "--minimum-context-output-tokens", "256",
     ])
     assert custom_args.context_window_tokens == 4096
     assert custom_args.model_output_tokens == 8192
+    assert custom_args.minimum_context_output_tokens == 256
 
 
 def test_model_output_token_limit_is_sent_to_provider(monkeypatch):

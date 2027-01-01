@@ -6155,3 +6155,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **五次结果**　原始目录为`_temp/longhaul-threshold-5x-20270101/r1`至`r5`。r1运行64.491秒、8轮、6次工具调用、2次工具失败、1次无效调用、5次压缩、1次有效压缩，最终`runtime_incomplete/length`。r2运行57.394秒、15轮、13次工具调用、工具失败0、无效调用0、11次压缩、4次有效压缩，最终`runtime_budget_exceeded`。r3运行45.140秒、5轮、5次工具调用、工具失败0、无效调用0、3次压缩、1次有效压缩，最终`runtime_incomplete/length`。r4运行106.742秒、17轮、22次工具调用、工具失败0、无效调用0、12次压缩、8次有效压缩，最终`runtime_budget_exceeded`。r5运行15.790秒、3轮、2次工具调用、工具失败0、无效调用0、2次压缩、0次有效压缩，最终`runtime_incomplete/length`。
 - **证据解释**　五次均成功建立真实SVIP请求并完成SQLite账本连续性检查，没有把Provider容量失败混入结论。该批次观察到3/5次长度终止、2/5次本地预算终止，只有r1出现工具失败和无效调用。它说明当前长程夹具仍受上下文压缩、输出长度和预算收口共同影响，不能据此宣称长程稳定性已达标。
 - **下一步**　将同一夹具接入`minimum_context_output_tokens`显式参数后再做成对五次A/B，单独比较低剩余输出空间、长度终止、压缩次数、工具成功率和Token账本。Provider容量失败继续单列为基础设施阻塞。
+
+### 2027-01-01　长程夹具接入最小上下文输出阈值参数
+
+- **缺口**　上一轮新增的`minimum_context_output_tokens`只有SDK离线契约，长程真实夹具无法显式启用，真实复测只能作为基线。
+- **最小实现**　`longhaul_driver.py`增加`--minimum-context-output-tokens`，同时传给父Runtime和工程师子Runtime，默认`None`保持历史夹具不变，非法非正数在启动前拒绝。没有新增模型请求路径或第二套预算账本。
+- **验证**　`test_longhaul_transport.py`与`test_agent_runtime_engine.py`合计73 passed、2 subtests passed，架构检查7/7通过。尚未把真实阈值A/B写成结论，接下来固定同一SVIP夹具各跑5次。
+- **边界**　该参数只约束OI在发请求前保留的上下文输出空间，不代表Provider一定按上限生成，也不替代长度终止、工具失败和本地预算分类。
