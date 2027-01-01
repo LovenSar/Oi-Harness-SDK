@@ -6820,3 +6820,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-030428/summary.json`。5/5次SSE连接成功且序号单调，4/5首代计划和启动成功，1/5在顾问预算阶段耗尽。4次启动后的Goal均停在`paused/verification`，没有可信的服务端失败分类，因此调用第二代`replan`均按`replan_not_available`安全阻断。
 - **结论**　真实SVIP证明了首代顾问预算投影、HTTP/SSE可观测性和缺少可信失败分类时的安全闭锁，不能证明跨代次预算累计已经在真实模型链路中消耗两代。离线测试仍是当前累计账本的主要机制证据。
 - **适用边界**　本批没有改写失败分类、没有伪造第二代模型请求，也没有把`paused/verification`计入完成率。后续需要一个真实工具失败且由服务端持久化为`TOOL_FAILURE`的夹具，再验证第二代请求的累计Token和attempts门。
+### 2027-01-02：Goal工具失败进入受控重规划路由
+
+- **原始问题**　`GoalBridge.handle_result`对`RunStatus.COMPLETED`只进入BinaryGrade/验证分支，工具回执本身为`failed`或带`error`时会被当成“缺少验收证据”，停在`awaiting_verification`，没有把真实工具失败交给已有`TOOL_FAILURE`重规划入口。
+- **最小决策**　在GoalBridge增加显式工具回执检查，只识别`ToolResult.status`为`failed/error`或非空`error`字段。检测位于模型拒答和Provider过滤安全路由之后，返回既有`failed/error/recover/TOOL_FAILURE`决策，不新增重试循环或安全状态机。
+- **消融证据**　失败状态和错误字段分别进入`TOOL_FAILURE`，成功但证据不足的写工具、未知副作用、非零退出码仍保持`paused/verification/awaiting_verification`。带失败工具回执的`MODEL_REFUSAL`与`PROVIDER_CONTENT_FILTER`仍优先进入原安全路由。定向Goal测试通过。
+- **新增认识**　工具失败与验收证据不足是两个不同控制面状态。只有确定性的工具失败才可进入受控重规划，不能用模型文本或缺证据推断工具失败。
+- **适用边界**　本项只改变GoalBridge的结果分类，不自动调用replan、不改模型Prompt、预算、权限或拒答策略；尚未用真实SVIP重复测量工具失败后的完整重规划完成率。

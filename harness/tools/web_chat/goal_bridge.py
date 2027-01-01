@@ -1429,6 +1429,29 @@ class WebGoalTaskAdapter:
         except Exception:
             return None
 
+    @staticmethod
+    def _has_failed_tool_result(result: Any) -> bool:
+        """Detect an explicit failed/error tool receipt before verification.
+
+        A successful tool call with incomplete evidence remains a verification
+        pause.  Only the tool's own terminal status or non-empty error field
+        turns the Goal into the existing controlled ``TOOL_FAILURE`` replan
+        path.  Model refusal and Provider filtering are handled first by the
+        response safety route and therefore keep their original semantics.
+        """
+        receipts = getattr(result, "tool_results", ()) or ()
+        if not isinstance(receipts, (tuple, list)):
+            return False
+        for receipt in receipts:
+            if not isinstance(receipt, ToolResult):
+                continue
+            status = str(receipt.status or "").strip().lower()
+            if status in {"failed", "error"}:
+                return True
+            if isinstance(receipt.error, str) and receipt.error.strip():
+                return True
+        return False
+
     def _goal_verifier_evidence(
             self, result: Any, verifier: Any,
     ) -> tuple[BinaryGrade | None, tuple[str, ...]]:
@@ -1635,6 +1658,11 @@ class WebGoalTaskAdapter:
                 stop=True, status="paused", phase=phase,
                 next_action=next_action, reason=error_kind, failure=False,
                 failure_classification=error_kind)
+        if self._has_failed_tool_result(result):
+            return GoalDecision(
+                stop=True, status="failed", phase="error",
+                next_action="recover", reason="tool_failure", failure=True,
+                failure_classification="TOOL_FAILURE")
         if confirming_handoff and status == RunStatus.COMPLETED.value:
             return self._handle_confirmation_response(result)
         if status == RunStatus.COMPLETED.value:

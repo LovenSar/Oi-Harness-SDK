@@ -4846,11 +4846,44 @@ class GoalWebContractTests(unittest.TestCase):
                         status=RunStatus.COMPLETED, messages=[], turns=1,
                         tool_calls=(call,), tool_results=(receipt,),
                     ))
-                    self.assertEqual(decision.status, "paused")
-                    self.assertEqual(decision.phase, "verification")
-                    self.assertEqual(decision.next_action, "verify")
-                    self.assertEqual(decision.reason, "awaiting_verification")
-                    self.assertIsNone(decision.binary_grade)
+                    if name in {"failed_status", "error"}:
+                        self.assertEqual(decision.status, "failed")
+                        self.assertEqual(decision.phase, "error")
+                        self.assertEqual(decision.next_action, "recover")
+                        self.assertEqual(decision.reason, "tool_failure")
+                        self.assertTrue(decision.failure)
+                        self.assertEqual(
+                            decision.failure_classification, "TOOL_FAILURE")
+                    else:
+                        self.assertEqual(decision.status, "paused")
+                        self.assertEqual(decision.phase, "verification")
+                        self.assertEqual(decision.next_action, "verify")
+                        self.assertEqual(decision.reason, "awaiting_verification")
+                        self.assertIsNone(decision.binary_grade)
+
+    def test_tool_failure_does_not_override_model_refusal_or_provider_filter(self):
+        for kind in (
+                ModelResponseErrorKind.MODEL_REFUSAL,
+                ModelResponseErrorKind.PROVIDER_CONTENT_FILTER):
+            with self.subTest(kind=kind.value):
+                session = _GoalRoutingSession()
+                bridge = WebGoalTaskAdapter(
+                    session, goal_id="goal-safe-tool", prompt="prompt")
+                decision = bridge.handle_result(RunResult(
+                    status=RunStatus.BLOCKED, messages=[], turns=1,
+                    tool_calls=(ToolCall(
+                        "blocked-tool", "read_file", {"path": "workspace/a.txt"}),),
+                    tool_results=(ToolResult(
+                        "blocked-tool", "read_file", "", "failed",
+                        error="provider blocked"),),
+                    error_kind=kind,
+                ))
+                self.assertEqual(decision.status, "paused")
+                self.assertEqual(decision.phase, "safety")
+                self.assertEqual(decision.next_action, (
+                    "report_refusal" if kind == ModelResponseErrorKind.MODEL_REFUSAL
+                    else "report_provider_filter"))
+                self.assertEqual(decision.failure_classification, kind.value)
 
     def test_auto_binary_grade_rejects_empty_mismatched_duplicate_and_extra_receipts(self):
         bundle = self._bundle()
