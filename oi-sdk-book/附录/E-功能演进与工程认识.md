@@ -6047,3 +6047,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与最小改动**　复用已有 `PromptProfile`、`runtime_config_ref`、工程师 envelope 和子进程 payload，只在 `subagents.py` 的工程师 payload 解析处增加 profile 到运行档位的绑定。Fable 隐私 profile 使用 `low`，其他 profile 暂时沿用会话设置，未改变顾问请求、权限、工具或错误路由。
 - **A/B 消融证据**　A 使用同一四文件只读夹具、同一 SVIP 模型、同一 profile 和预算，工程师继承全局 `max`，r7/r8 观察到 4 个 child 均 `incomplete/output_truncated`，失败响应均为空正文、无工具调用、`completion_tokens_details.reasoning_tokens=0`。B 只将工程师 Fable profile 绑定为 `low`，r12 为 4/4 `completed`，8 条工具事件无错误，3 个 child 两轮完成，1 个 child 三轮完成。r10 同时改动全局档位，只作方向性探针，不作为单因素主证据。
 - **边界**　r12 是一次四子批次，证明机制和当前夹具下的可行性，不等于每模型五次成功率结论。Provider 的空截断仍单独记录为 `output_truncated`，没有归类为拒答、内容过滤或隐藏推理。其他工程师 profile 的独立推理档位、跨 Provider 能力和长期压力仍待单独消融。
+
+
+### 2027-01-01　Fable 工程师推理档位五批真实复测
+
+- **真实夹具**　沿用四个授权文件、DeepSeek 顾问、Fable 工程师、同一 Prompt profile、`max_turns=3`、`max_request_attempts=3` 和 `max_model_tokens=10000`。生产代码按 Fable profile 将工程师 `reasoning_effort` 绑定为 `low`，顾问仍使用会话级档位。
+- **结果**　r13 至 r17 共 5 个批次、20 个工程师子任务全部 `completed`，批次均为 `completed`，工具事件 40 条，工具错误 0 条，`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING` 和 Provider 容量错误均为 0。原始摘要分别位于 `_temp/real-svip-multibundle-fable-r13-20270101-142635/summary.json` 至 `_temp/real-svip-multibundle-fable-r17-20270101-142835/summary.json`。
+- **成本与耗时**　20 个子任务的输入 Token 为 3032～4650，输出 Token 为 341～4787，墙钟耗时为 6.606～42.970 秒。出现 1 个高 Token、长耗时但仍完成的样本，不能据此宣称性能稳定性已经解决。
+- **结论边界**　这组证据支持“Fable profile 的低推理档位能避免本夹具下的空截断并完成工具闭环”，不代表所有模型、任务和 Provider 都应使用 `low`。后续应为 Astra 与其他工程师 profile 建立独立运行参数和五次真实消融。
