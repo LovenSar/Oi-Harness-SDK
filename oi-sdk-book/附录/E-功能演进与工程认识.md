@@ -6991,7 +6991,7 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 
 - **原始问题**　上一轮真实SVIP已有文件夹具中，Astra先读文件后安全停在`needs_reconciliation`，原因是Web模型工具`read_file`只返回文本，没有把已有的`read_file_view`版本摘要能力投影到模型工具；直接给所有读取追加哈希又会增加默认Token并破坏原有输出契约。
 - **复用与最小实现**　复用`WebToolExecutor._sha256`和既有`[file-version sha256=...]`约定，在通用`read_file`输入契约增加可选`include_version`。默认调用保持原文本，只有显式`include_version=true`时在`max_chars`上限内附加版本标记。Astra profile从版本5升到版本6，明确要求已有文件读取时传该参数。
-- **离线证据**　`test_web_chat_read_file_limit.py`为7 passed，覆盖默认输出、版本标记、长度上限、条件写入成功和陈旧版本拒绝。`arch_guard.py`通过，`git diff --check`通过。Goal定向契约测试中相关7项通过。完整Goal套件已跑到100%测试进度，但进程在pytest收尾阶段未正常返回，未把它计为全套通过。
+- **离线证据**　`test_web_chat_read_file_limit.py`为7 passed，覆盖默认输出、版本标记、长度上限、条件写入成功和陈旧版本拒绝。`arch_guard.py`通过，`git diff --check`通过。Goal定向契约测试中相关7项通过。完整Goal套件通过，`358 passed、164个子测试`，总耗时55.15秒。运行中曾由线程栈探针观察到多个daemon的`shell-jobs-reaper`线程，但进程最终正常退出，没有形成未退出回归。
 - **真实SVIP证据**　`_temp/real-existing-write-v5-5x.json`及5个运行目录。5/5使用同一DeepSeek/Astra、同一已有文件夹具，均记录`read_file(include_version=true)`与`write_file`两次工具调用，条件写入成功，文件均变为`NEW_CONTENT`。其中模型输出有时带换行、有时不带，夹具按去除首尾空白后的内容判定，未把格式差异误判为失败。
 - **消融判断**　可选参数比所有读取默认附加哈希更小，保留了普通读取的Token和文本兼容性。版本5在工具缺少哈希时的安全停机证据仍有效，版本6只在显式取得版本证据后推进写入，没有放宽冲突闭锁。
-- **适用边界**　真实验证覆盖单文件、单工程师、单次读取后条件写入，尚未覆盖并发冲突、跨代恢复、长时压力和其他模型profile。完整Goal套件的收尾挂起原因仍需单独定位。
+- **适用边界**　真实验证覆盖单文件、单工程师、单次读取后条件写入，尚未覆盖并发冲突、跨代恢复、长时压力和其他模型profile。线程栈中出现的daemon `shell-jobs-reaper`仅是测试期间的后台清理线程，未阻止进程退出。
