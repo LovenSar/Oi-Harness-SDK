@@ -6111,3 +6111,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实压缩结果**　第二组`_temp/longhaul-compact-calib-20270101-1529`使用同一SVIP模型、30秒校准、`context_window_tokens=5000`和12000字符授权内容预灌。真实运行5轮、5次工具调用，工具失败0次，事件账本`ordinal_continuous=true`、重复调用0次。触发3次压缩，其中`auto`和`overflow`各产生有效压缩，`micro`因没有可删除内容而保持原样。`prompt_last_first_ratio=2.1`，相较未触发压缩的第一组5.24明显收敛。
 - **终止分类**　第二组最终`termination.reason=runtime_incomplete`、`error_kind=output_truncated`，由`beat_max_turns=2`的短时夹具触发，不是Provider容量失败，也没有工具错误或内容过滤。该批次的红线总验收仍为false，因为短时窗口无法达到长期测试要求的提示词峰值和持续时间。
 - **结论边界**　证据支持“真实SVIP可以触发OI的80%附近压缩并保持SQLite事件序号连续”，不支持6小时稳定性、连续多代接管、长任务完成率或性能收益结论。后续需要独立的更长时限和多次真实批次，并继续区分预算门禁、输出截断、Provider容量和Harness恢复错误。
+
+### 2027-01-01　真实压缩后的截断续作短时复核
+
+- **夹具变化**　在上一组`context_window_tokens=5000`、预灌12000字符和30秒校准基础上，只把单Beat `beat_max_turns` 从2提高到4，其他模型、端点、工具、预算和输入保持不变。
+- **真实结果**　`_temp/longhaul-compact-continuation-20270101-1530/termination.json` 记录校准截止而正常结束，6次工具调用均完成，工具失败0次，无效调用0次，`category_counts.completed=6`。运行中触发5次压缩，其中3次产生有效字符下降，`prompt_last_first_ratio=1.53`。没有出现Provider过滤、模型拒答或传输错误。
+- **消融解释**　相较`beat_max_turns=2`的上一组，当前夹具没有在短时窗口内以`output_truncated`终止，说明增加单Beat续作空间后，压缩和续作路径可以继续向下一个工具闭环推进。由于两组真实运行只各1次，且总时长只有30秒，不能把差异归因成普遍性能收益。
+- **适用边界**　红线总验收仍为false，因为短时夹具的提示词峰值低于长期目标，且没有覆盖跨进程强杀、上下文接管、模型切换和多代重规划。该结果只作为后续长程实验的参数选择依据。
