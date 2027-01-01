@@ -6575,3 +6575,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **设计决策**　保持当前回读路径和证据门，不新增 verifier、不伪造工具结果，也不把 `classification` 或模型自述替代最终 Goal 状态；本条只记录真实 SVIP 夹具对既有实现的验证结果。
 - **消融证据**　相同任务、模型 profile、授权范围和验收口径下完成5次真实复跑，5次均从 journal 取得可用工具结果并由自动 BinaryGrade 接受，文件标记保持一致；这补齐了前一条“真实 SVIP 重跑待进行”的证据缺口。
 - **适用边界**　本批次只覆盖固定的无显式 verifier、单文件只读任务和上述两个 profile 的5次真实 SVIP运行，不外推到显式 verifier、其他模型、写入或复杂多工具任务，也不把模型输出内容本身当作机制证明。
+
+### 2027-01-01：真实SVIP四工程师并行执行复核
+
+- **夹具与口径**　使用 `_temp/real_svip_parallel_engineers_four_v5_retry.py`，从 `.env` 加载 SVIP 环境变量。固定四个互不重叠的授权只读文件 `workspace/alpha.txt`、`workspace/beta.txt`、`workspace/gamma.txt`、`workspace/delta.txt`，每个工程师只能读取自己的路径，使用同一模型 `deepseek-v4.1-flash-1214` 和同一 Prompt profile `model_prompt.deepseek.engineer_parallel_v5`（版本1，模板哈希记录在原始汇总中）。
+- **结果**　原始汇总为 `_temp/real-svip-parallel-engineers-four-v5-20270101-223202/summary.json`。四个工程师回执均为 `completed`，四个Envelope均被识别，观察到4个 `subagent_started`、216个 `subagent_event` 和8个 `subagent_tool_event`，每个工程师各执行1次工具调用。总墙钟耗时10.161秒，工程师Token分别为2552、2675、2588、2894，总计10709。
+- **新增认识**　当前真实证据确认并行调度、独立Envelope、Prompt profile绑定和工具事件可观测性同时成立。工程师报告中的模型自述只作辅助信息，机制证据来自Envelope哈希、Prompt profile元数据、路径白名单和 `subagent_tool_event`。
+- **设计决策**　不新增并行循环或第二套账本，继续复用 `WebSubagentBridge`、工程师Envelope和现有事件总线。四个路径互不重叠，因此本批次没有触发写入冲突保护。
+- **适用边界**　本批次只覆盖四个只读工程师、单次工具调用和同一模型，不证明写入任务冲突解决、工程师失败后的部分重试、跨进程并行恢复、顾问动态拆分或跨模型Provider缓存句柄复用。Provider容量失败不计入OI能力结论。
