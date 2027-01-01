@@ -1,6 +1,8 @@
 """read_file 大文件输出上限与避免重复落盘的回归测试。"""
 from __future__ import annotations
 
+import hashlib
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +21,55 @@ class WebReadFileLimitTests(unittest.TestCase):
                 ToolCall("c1", "read_file", {"path": "small.txt"}))
             self.assertEqual(result.status, "completed", result.error)
             self.assertEqual(result.output, "hello")
+
+    def test_include_version_returns_current_sha256(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "small.txt"
+            path.write_text("hello", encoding="utf-8")
+            result = WebToolExecutor(root).execute(ToolCall(
+                "c1", "read_file", {"path": "small.txt", "include_version": True}))
+            expected = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(result.status, "completed", result.error)
+            self.assertIn("hello", result.output)
+            self.assertIn(f"[file-version sha256={expected}]", result.output)
+
+    def test_include_version_respects_max_chars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "large.txt"
+            path.write_text("x" * 5000, encoding="utf-8")
+            result = WebToolExecutor(root).execute(ToolCall(
+                "c1", "read_file", {
+                    "path": "large.txt", "include_version": True,
+                    "max_chars": 120}))
+            expected = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(result.status, "completed", result.error)
+            self.assertLessEqual(len(result.output), 120)
+            self.assertIn(f"[file-version sha256={expected}]", result.output)
+
+    def test_include_version_hash_drives_conditional_write_and_rejects_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "versioned.txt"
+            path.write_text("old", encoding="utf-8")
+            executor = WebToolExecutor(root)
+            observed = executor.execute(ToolCall(
+                "c1", "read_file", {"path": "versioned.txt", "include_version": True}))
+            match = re.search(r"\[file-version sha256=([0-9a-f]{64})\]", observed.output)
+            self.assertIsNotNone(match)
+            version = match.group(1)
+            updated = executor.execute(ToolCall(
+                "c2", "write_file", {
+                    "path": "versioned.txt", "content": "new",
+                    "expected_sha256": version}))
+            self.assertEqual(updated.status, "completed", updated.error)
+            stale = executor.execute(ToolCall(
+                "c3", "write_file", {
+                    "path": "versioned.txt", "content": "stale",
+                    "expected_sha256": version}))
+            self.assertEqual(stale.status, "rejected")
+            self.assertEqual(path.read_text(encoding="utf-8"), "new")
 
     def test_large_file_is_bounded_with_bash_hint(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -2975,12 +2975,15 @@ class GoalWebContractTests(unittest.TestCase):
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").prompt_version,
-            "5",
+            "6",
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").model_id,
             "gpt-6.3-astra",
         )
+        astra_template = get_builtin_prompt_profile_registry().resolve(
+            get_builtin_prompt_profile("model_prompt.astra.authorization_first"))
+        self.assertIn("include_version=true", astra_template)
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.fable.privacy_first").model_id,
             "claude-fable-5-2",
@@ -3011,7 +3014,7 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertIn("工具白名单包含write_file且验收要求写入时，立即准备一次write_file", astra_template)
         self.assertIn("path、content、expected_sha256三个参数", astra_template)
         self.assertIn("没有旧版本时expected_sha256使用missing", astra_template)
-        self.assertIn("目标文件已存在时，先用授权的read_file取得当前版本", astra_template)
+        self.assertIn("目标文件已存在时，先用授权的read_file并传include_version=true取得当前版本", astra_template)
         self.assertIn("write_file成功后立即停止", astra_template)
         self.assertIn("不得用模型自述替代工具结果", astra_template)
         fable_template = get_builtin_prompt_profile_registry().resolve(

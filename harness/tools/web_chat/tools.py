@@ -647,7 +647,17 @@ class WebToolExecutor:
         path = self._resolve(args.get("path"))
         if not path.is_file():
             return _fail(call, f"not a file: {args.get('path')}")
-        text, _ = self._read_text_limited(path, args.get("max_chars"))
+        if args.get("include_version") is True:
+            marker = self._file_versions.marker(self._sha256(path))
+            limit = self._text_limit(args.get("max_chars"))
+            content_limit = limit - len(marker) - 1
+            if content_limit <= 0:
+                return _fail(call, "max_chars is too small for file version evidence")
+            else:
+                text, _ = self._read_text_limited(path, content_limit)
+                text = f"{text}\n{marker}" if text else marker
+        else:
+            text, _ = self._read_text_limited(path, args.get("max_chars"))
         return ToolResult(call_id=call.id, name=call.name, output=text)
 
     def _write_file(self, call: ToolCall, args: Mapping[str, Any]) -> ToolResult:

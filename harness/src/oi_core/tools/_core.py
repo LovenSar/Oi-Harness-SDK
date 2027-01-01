@@ -161,6 +161,7 @@ class _ReadFileArguments(TypedDict):
     __pydantic_config__ = ConfigDict(extra="forbid", strict=True)
     path: Annotated[str, Field(description="Path inside the workspace.")]
     max_chars: NotRequired[_ReadFileMaxChars]
+    include_version: NotRequired[bool]
 
 
 class _WriteFileArguments(TypedDict):
