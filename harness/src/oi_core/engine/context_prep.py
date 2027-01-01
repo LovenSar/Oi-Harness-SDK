@@ -69,6 +69,8 @@ class ContextPrepMixin:
         history_messages, compacted, compact_provenance = self._compact_to_fit(
             request_messages,
             fits,
+            **({"minimum_output_tokens": self.minimum_context_output_tokens}
+               if self.minimum_context_output_tokens is not None else {}),
             summary_chars=summary_chars,
             weights=weights,
             retained=retained,
@@ -558,6 +560,18 @@ class ContextPrepMixin:
                     "stopped_status": RunStatus.BUDGET_EXCEEDED,
                     "error": ("model context window cannot fit the request input "
                               "and one output token"),
+                    "error_kind": "context_window",
+                    "estimate": fitted["estimate"],
+                    "window_grade": self._window_grade(fitted["messages"]),
+                }
+            minimum_output = self.minimum_context_output_tokens
+            if (minimum_output is not None
+                    and fitted["output_limit"] < minimum_output):
+                return {
+                    "stopped_status": RunStatus.BUDGET_EXCEEDED,
+                    "error": (
+                        "model context window cannot preserve the configured "
+                        f"minimum output tokens ({minimum_output})"),
                     "error_kind": "context_window",
                     "estimate": fitted["estimate"],
                     "window_grade": self._window_grade(fitted["messages"]),

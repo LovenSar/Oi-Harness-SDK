@@ -458,6 +458,7 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         max_model_tokens: int | None = None,
         context_window_tokens: int | None = None,
         compact_budget_tokens: int | None = None,
+        minimum_context_output_tokens: int | None = None,
         request_budget: RequestAttemptBudget | None = None,
         max_parallel_tools: int = 10,
         cancel_event: threading.Event | None = None,
@@ -585,6 +586,12 @@ class AgentRuntime(ToolExecutionMixin, ContextPrepMixin, RunLoopMixin):
         if reasoning_effort is not None and (
                 not isinstance(reasoning_effort, str) or not reasoning_effort.strip()):
             raise ValueError("reasoning_effort must be a non-empty string or None")
+        if (minimum_context_output_tokens is not None
+                and (type(minimum_context_output_tokens) is not int
+                     or minimum_context_output_tokens < 1)):
+            raise ValueError(
+                "minimum_context_output_tokens must be a positive integer or None")
+        self.minimum_context_output_tokens = minimum_context_output_tokens
         self._explicit_context_window = context_window_tokens
         self._explicit_compact_budget = compact_budget_tokens
         self._micro_compact_window_ratio = micro_compact_window_ratio

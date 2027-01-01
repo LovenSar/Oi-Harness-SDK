@@ -216,6 +216,55 @@ class AgentRuntimeEngineTests(unittest.TestCase):
         self.assertEqual(model.requests, [])
         self.assertTrue(any(event.kind == "context_window_exceeded" for event in events))
 
+    def test_minimum_context_output_tokens_preserves_default_and_threshold(self):
+        with self.assertRaises(ValueError):
+            run_with_allow_all(
+                ContextAwareModel(response(text="unused")), RecordingTools(), [],
+                minimum_context_output_tokens=0,
+            )
+        model = ContextAwareModel(response(text="done"))
+        result = run_with_allow_all(
+            model, RecordingTools(), [{"role": "user", "content": "task"}],
+            context_window_tokens=5000,
+        ).run()
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertGreaterEqual(model.request_contexts[0].max_output_tokens, 1)
+
+        model = ContextAwareModel(response(text="done"))
+        fit_kwargs = {}
+
+        def fit_with_capture(messages, _fits, **kwargs):
+            fit_kwargs.update(kwargs)
+            return list(messages), False, None
+
+        result = run_with_allow_all(
+            model, RecordingTools(), [{"role": "user", "content": "task"}],
+            context_window_tokens=5000,
+            minimum_context_output_tokens=32,
+            compact_to_fit=fit_with_capture,
+        ).run()
+        self.assertEqual(result.status, RunStatus.COMPLETED)
+        self.assertGreaterEqual(model.request_contexts[0].max_output_tokens, 32)
+        self.assertEqual(fit_kwargs["minimum_output_tokens"], 32)
+
+    def test_minimum_context_output_tokens_stops_before_model_when_unavailable(self):
+        class NarrowModel(ContextAwareModel):
+            @staticmethod
+            def estimate_request_tokens(_messages, max_output_tokens=0):
+                return 95 + max_output_tokens
+
+        model = NarrowModel(response(text="must not run"))
+        result = run_with_allow_all(
+            model, RecordingTools(), [{"role": "user", "content": "task"}],
+            context_window_tokens=100,
+            minimum_context_output_tokens=8,
+            compact_to_fit=lambda messages, _fits, **_kwargs:
+                (list(messages), False, None),
+        ).run()
+        self.assertEqual(result.status, RunStatus.BUDGET_EXCEEDED)
+        self.assertEqual(result.error_kind, "context_window")
+        self.assertEqual(model.requests, [])
+
     def test_deadline_signal_waits_until_absolute_deadline_after_early_timer_wakeup(self):
         cancel_event = threading.Event()
         deadline = time.monotonic() + 0.15
