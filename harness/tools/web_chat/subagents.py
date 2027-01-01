@@ -387,6 +387,7 @@ class WebSubagentBridge:
         self._engineer_tool_evidence_refs: dict[str, set[str]] = {}
         self._engineer_tool_seen: set[str] = set()
         self._engineer_approvals: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._active_engineer_children: set[str] = set()
 
     # -- lifecycle ----------------------------------------------------
     def bind(self, budget: Any, parent_run_id: str) -> None:
@@ -460,6 +461,31 @@ class WebSubagentBridge:
                 for item in self._engineer_approvals.values()
             ]
 
+    def _persist_engineer_approval_event(
+            self, kind: str, item: Mapping[str, Any], *,
+            status: str, approved: bool | None = None) -> None:
+        """Persist a secret-free approval card without making it resumable."""
+        store = getattr(self.session, "store", None)
+        if store is None or not callable(getattr(store, "append_ui_event", None)):
+            return
+        payload: dict[str, Any] = {
+            "kind": kind,
+            "engineer": True,
+            "child_id": str(item.get("child_id", "")),
+            "run_id": str(item.get("run_id", "")),
+            "call_id": str(item.get("call_id", "")),
+            "tool_name": str(item.get("tool_name", "")),
+            "arguments_sha256": str(item.get("arguments_sha256", "")),
+            "status": status,
+        }
+        if approved is not None:
+            payload["approved"] = bool(approved)
+        try:
+            store.append_ui_event(self.session.session_id, payload)
+        except Exception:
+            # Approval must remain live even when observability storage is unavailable.
+            return
+
     def resolve_engineer_approval(self, run_id: str, call_id: str, *,
                                   approved: bool, remember: bool = False
                                   ) -> dict[str, Any] | None:
@@ -472,13 +498,19 @@ class WebSubagentBridge:
             )
             if match is None:
                 return None
+            active = getattr(self, "_active_engineer_children", None)
+            if active is not None and match["child_id"] not in active:
+                return {"ok": False, "error_code": "engineer_child_inactive"}
             match["approved"] = bool(approved)
             match["remember"] = bool(remember)
-            match["event"].set()
             card = {
                 "run_id": match["run_id"], "call_id": match["call_id"],
                 "tool_name": match["tool_name"], "child_id": match["child_id"],
             }
+            self._persist_engineer_approval_event(
+                "engineer_approval_resolved", match,
+                status="approved" if approved else "rejected", approved=approved)
+            match["event"].set()
         self.session.hub.publish(
             "approval_resolved", run_id=run_id, call_id=call_id,
             approved=bool(approved), remembered=bool(remember),
@@ -497,7 +529,12 @@ class WebSubagentBridge:
             "event": threading.Event(), "approved": False,
         }
         with self._lock:
+            active = getattr(self, "_active_engineer_children", None)
+            if active is not None and child_id not in active:
+                return False
             self._engineer_approvals[key] = waiter
+        self._persist_engineer_approval_event(
+            "engineer_approval_pending", waiter, status="pending")
         self.session.pending_approvals = self.pending_engineer_approvals()
         self.session.hub.publish(
             "state", busy=True, status="waiting_approval",
@@ -522,6 +559,9 @@ class WebSubagentBridge:
             self._engineer_approvals.clear()
         for waiter in waiters:
             waiter["approved"] = False
+            self._persist_engineer_approval_event(
+                "engineer_approval_resolved", waiter,
+                status="rejected", approved=False)
             waiter["event"].set()
         self.session.pending_approvals = self.pending_engineer_approvals()
 
@@ -565,6 +605,9 @@ class WebSubagentBridge:
             dispatcher = self._dispatcher
         self._finish_futures(futures, dispatcher=dispatcher,
                              scoped_cancel=False, clear_all=True)
+        # A late worker can register an approval while close_children is
+        # unwinding. Wake that waiter after the active-child maps are cleared.
+        self._reject_engineer_approvals()
 
     def _finish_futures(self, futures: Sequence[tuple[str, SubagentFuture]], *,
                         dispatcher: SubagentDispatcher | None,
@@ -603,6 +646,7 @@ class WebSubagentBridge:
                 self._engineer_batch_ids.clear()
                 self._engineer_tool_evidence_refs.clear()
                 self._engineer_tool_seen.clear()
+                self._active_engineer_children.clear()
             else:
                 for child_id, future in futures:
                     if self._futures.get(child_id) is future:
@@ -614,6 +658,7 @@ class WebSubagentBridge:
                         getattr(envelope, "envelope_hash", ""), None)
                     self._engineer_tool_evidence_refs.pop(child_id, None)
                     self._engineer_tool_seen.discard(child_id)
+                    self._active_engineer_children.discard(child_id)
 
     def _record_abandoned(self, child_id: str) -> None:
         """Close the UI record for a child the parent gave up on.
@@ -968,9 +1013,12 @@ class WebSubagentBridge:
                     **started_projection,
                     **({"prompt_profile": prompt_profile}
                        if prompt_profile is not None else {}))
+                if request.role == "engineer":
+                    self._active_engineer_children.add(child_id)
                 try:
                     future = dispatcher.dispatch_async(effective)
                 except Exception as exc:
+                    self._active_engineer_children.discard(child_id)
                     self._record_failure(child_id, exc)
                     raise
                 self._futures[child_id] = future
@@ -1238,6 +1286,7 @@ class WebSubagentBridge:
             self._engineer_envelopes.pop(future.child_id, None)
             self._engineer_tool_evidence_refs.pop(future.child_id, None)
             self._engineer_tool_seen.discard(future.child_id)
+            self._active_engineer_children.discard(future.child_id)
         return receipt
 
     def _emit(self, kind: str, payload: Mapping[str, Any]) -> None:

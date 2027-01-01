@@ -6731,3 +6731,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始日志为`_temp/real-web-batch-astra-rejection-5x-20270102/run-1.jsonl`至`run-5.jsonl`。5/5次都观察到一次拒绝和一次批准。被拒调用对应文件5/5未产生写入，获批调用对应文件5/5写入正确，未观察到重复工具执行。批次均进入`recovery_required`，被拒子任务为`needs_reconciliation`，获批子任务为`completed/accepted`。
 - **新增认识**　审批拒绝已经能阻断被拒工具的副作用，同时允许兄弟工程师按各自授权继续。当前批次在缺少被拒子任务的成功证据时选择安全收敛到`recovery_required`，没有把部分成功伪装成整体完成。
 - **适用边界**　本批次只覆盖一次拒绝加一次批准、两个互不重叠路径和当前SVIP配置，不覆盖拒绝后的自动重规划、跨重启审批恢复、同路径冲突或浏览器断线。日志未出现Provider容量错误，因此本批次不把环境容量作为OI能力结论。
+### 2027-01-02：工程师审批卡片持久化与旧Worker隔离
+
+- **原始问题**　工程师审批桥此前只把待审批卡片放在父进程内存中。父进程重启后批次会安全进入`recovery_required`，但界面无法展示待对账卡片；关闭和重启竞态还需要证明旧Worker不会被迟到审批唤醒。
+- **最小决策**　复用SQLite `ui_events`账本写入无密钥的`engineer_approval_pending`和`engineer_approval_resolved`事件，不新增第二套审批表或恢复执行器。重启只重建`recovery_required`展示卡片，旧`run_id/call_id`的批准和拒绝直接返回恢复错误。新增活动工程师集合，在dispatch前登记、收尾时清理，并在请求和解析两端拒绝非活动child。resolved事件先落盘再唤醒等待器，收尾后再次拒绝残留waiter。
+- **消融证据**　`test_web_subagent_process.py`全量27项通过，包含事件无密钥落盘、活跃卡片只执行一次、非活动child拒绝和收尾竞态唤醒。`test_web_chat.py`的EventHub、Approval、Engineer Batch、Prompt profile和Goal筛选29项通过，`arch_guard.py` 7项通过，`git diff --check`通过。
+- **新增认识**　审批卡片可以跨进程恢复展示，但批准权仍绑定当前活动Worker和当前父进程。UI事件是恢复和对账证据，不是旧工具调用的重放授权。
+- **适用边界**　本次没有自动重建新代次或重新发起被拒工具调用，也没有验证真实SVIP重启后继续审批。事件账本不可用时，活跃父进程仍保留内存审批降级语义。

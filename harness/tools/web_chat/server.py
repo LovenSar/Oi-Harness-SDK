@@ -9970,11 +9970,55 @@ class ChatSession:
                             records.append(item)
             except Exception:
                 pass
+            try:
+                latest_engineer: dict[tuple[str, str], dict[str, Any]] = {}
+                cursor = 0
+                while True:
+                    event_page = self.store.ui_events_after(
+                        self.session_id, after=cursor, limit=2000)
+                    for event in event_page.get("events", ()):
+                        if not isinstance(event, dict):
+                            continue
+                        if event.get("kind") not in {
+                                "engineer_approval_pending",
+                                "engineer_approval_resolved"}:
+                            continue
+                        run_id = event.get("run_id")
+                        call_id = event.get("call_id")
+                        if not isinstance(run_id, str) or not isinstance(call_id, str):
+                            continue
+                        latest_engineer[(run_id, call_id)] = event
+                    if not event_page.get("has_more"):
+                        break
+                    next_cursor = event_page.get("cursor")
+                    if type(next_cursor) is not int or next_cursor <= cursor:
+                        break
+                    cursor = next_cursor
+                for item in latest_engineer.values():
+                    if item.get("kind") != "engineer_approval_pending":
+                        continue
+                    records.append({
+                        "run_id": item["run_id"],
+                        "call_id": item["call_id"],
+                        "tool_name": item.get("tool_name", ""),
+                        "arguments_sha256": item.get("arguments_sha256", ""),
+                        "child_id": item.get("child_id", ""),
+                        "engineer": True,
+                        "recovery_required": True,
+                    })
+            except Exception:
+                pass
         try:
             records.extend(self.subagent_bridge.pending_engineer_approvals())
         except Exception:
             pass
-        return records
+        deduped: dict[tuple[str, str], dict[str, Any]] = {}
+        for item in records:
+            key = (str(item.get("run_id", "")), str(item.get("call_id", "")))
+            prior = deduped.get(key)
+            if prior is None or prior.get("recovery_required"):
+                deduped[key] = item
+        return list(deduped.values())
 
     def approve(self, run_id: str, call_id: str, remember: bool = False) -> dict[str, Any]:
         blocked = self._contract_bundle_missing_error()
@@ -9984,6 +10028,11 @@ class ChatSession:
             engineer_pending = self.subagent_bridge.pending_engineer_approvals()
         except Exception:
             engineer_pending = []
+        if any(item.get("run_id") == run_id and item.get("call_id") == call_id
+               and item.get("engineer") and item.get("recovery_required")
+               for item in self.pending_approvals):
+            return {"ok": False,
+                    "error_code": "engineer_approval_recovery_required"}
         if any(item.get("run_id") == run_id and item.get("call_id") == call_id
                for item in engineer_pending):
             if remember:
@@ -10039,6 +10088,11 @@ class ChatSession:
         blocked = self._contract_bundle_missing_error()
         if blocked is not None:
             return blocked
+        if any(item.get("run_id") == run_id and item.get("call_id") == call_id
+               and item.get("engineer") and item.get("recovery_required")
+               for item in self.pending_approvals):
+            return {"ok": False,
+                    "error_code": "engineer_approval_recovery_required"}
         try:
             resolved = self.subagent_bridge.resolve_engineer_approval(
                 run_id, call_id, approved=False)

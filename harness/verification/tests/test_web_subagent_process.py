@@ -296,6 +296,157 @@ class WebSubagentProcessTests(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         self.assertEqual(outcome, [False])
 
+    def test_engineer_approval_events_are_persisted_without_arguments(self):
+        class Hub:
+            def publish(self, *_args, **_kwargs):
+                return None
+
+        class Store:
+            def __init__(self):
+                self.events = []
+
+            def append_ui_event(self, session_id, event):
+                self.events.append((session_id, dict(event)))
+                return dict(event)
+
+        class Session:
+            messages = []
+            pending_approvals = []
+            hub = Hub()
+            session_id = "approval-events"
+
+            def __init__(self):
+                self.store = Store()
+
+        session = Session()
+        bridge = object.__new__(WebSubagentBridge)
+        bridge.session = session
+        bridge._lock = threading.RLock()
+        bridge._engineer_approvals = {}
+        call = ToolCall("approval-events-call", "write_file", {"path": "x"})
+        decision = PolicyDecision(
+            PolicyAction.REQUIRE_APPROVAL, "approval-test", "test",
+            arguments_sha256="e" * 64, workspace="work",
+            call_id=call.id, tool_name=call.name)
+        outcome = []
+        worker = threading.Thread(
+            target=lambda: outcome.append(bridge._request_engineer_approval(
+                "child", "run", call, decision, call.arguments)))
+        worker.start()
+        for _ in range(100):
+            if bridge.pending_engineer_approvals():
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual(session.store.events[0][1]["kind"],
+                         "engineer_approval_pending")
+        self.assertNotIn("arguments", session.store.events[0][1])
+        waiter = next(iter(bridge._engineer_approvals.values()))
+        original_event = waiter["event"]
+
+        class CheckingEvent:
+            def wait(self, timeout=None):
+                return original_event.wait(timeout)
+
+            def set(self):
+                self.assert_resolved_before_wakeup()
+                original_event.set()
+
+            def assert_resolved_before_wakeup(self):
+                self_outer = session.store.events[-1][1]
+                if self_outer["kind"] != "engineer_approval_resolved":
+                    raise AssertionError("resolved event was not persisted first")
+
+        waiter["event"] = CheckingEvent()
+        resolved = bridge.resolve_engineer_approval(
+            "run", call.id, approved=True)
+        worker.join(timeout=1)
+        self.assertTrue(resolved["ok"])
+        self.assertEqual(outcome, [True])
+        self.assertEqual(session.store.events[-1][1]["kind"],
+                         "engineer_approval_resolved")
+
+    def test_inactive_engineer_child_cannot_create_or_resolve_approval(self):
+        class Hub:
+            def publish(self, *_args, **_kwargs):
+                return None
+
+        class Session:
+            messages = []
+            pending_approvals = []
+            hub = Hub()
+            session_id = "inactive-engineer"
+            store = None
+
+        bridge = object.__new__(WebSubagentBridge)
+        bridge.session = Session()
+        bridge._lock = threading.RLock()
+        bridge._engineer_approvals = {}
+        bridge._active_engineer_children = set()
+        call = ToolCall("inactive-call", "write_file", {"path": "x"})
+        decision = PolicyDecision(
+            PolicyAction.REQUIRE_APPROVAL, "approval-test", "test",
+            arguments_sha256="f" * 64, workspace="work",
+            call_id=call.id, tool_name=call.name)
+
+        self.assertFalse(bridge._request_engineer_approval(
+            "inactive-child", "run", call, decision, call.arguments))
+        waiter = {
+            "child_id": "inactive-child", "run_id": "run",
+            "call_id": call.id, "tool_name": call.name,
+            "arguments_sha256": "f" * 64,
+            "event": threading.Event(), "approved": False,
+        }
+        bridge._engineer_approvals[('inactive-child', 'run', call.id)] = waiter
+        resolved = bridge.resolve_engineer_approval("run", call.id, approved=True)
+        self.assertEqual(resolved["error_code"], "engineer_child_inactive")
+        self.assertFalse(waiter["event"].is_set())
+
+    def test_finish_cleanup_wakes_late_engineer_approval_waiter(self):
+        class Hub:
+            def publish(self, *_args, **_kwargs):
+                return None
+
+        class Session:
+            messages = []
+            pending_approvals = []
+            hub = Hub()
+            session_id = "late-approval"
+            store = None
+
+        bridge = object.__new__(WebSubagentBridge)
+        bridge.session = Session()
+        bridge._lock = threading.RLock()
+        bridge._engineer_approvals = {}
+        bridge._active_engineer_children = {"late-child"}
+        bridge._futures = {}
+        bridge._child_adapters = {}
+        bridge._child_workers = {}
+        bridge._engineer_envelopes = {}
+        bridge._engineer_batch_ids = {}
+        bridge._engineer_tool_evidence_refs = {}
+        bridge._engineer_tool_seen = set()
+        call = ToolCall("late-call", "write_file", {"path": "x"})
+        decision = PolicyDecision(
+            PolicyAction.REQUIRE_APPROVAL, "approval-test", "test",
+            arguments_sha256="1" * 64, workspace="work",
+            call_id=call.id, tool_name=call.name)
+        outcome = []
+        worker = threading.Thread(
+            target=lambda: outcome.append(bridge._request_engineer_approval(
+                "late-child", "run", call, decision, call.arguments)))
+        worker.start()
+        for _ in range(100):
+            if bridge.pending_engineer_approvals():
+                break
+            threading.Event().wait(0.01)
+        bridge._finish_futures([], dispatcher=None,
+                               scoped_cancel=False, clear_all=True)
+        bridge._reject_engineer_approvals()
+        worker.join(timeout=1)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcome, [False])
+        self.assertEqual(bridge.pending_engineer_approvals(), [])
+
     def test_preflight_receipt_cannot_dispatch_the_same_call_twice(self):
         spec = ToolSpec(
             "count_tool", input_contract=ToolInputContract(_CountArguments),

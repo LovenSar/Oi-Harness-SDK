@@ -2466,6 +2466,88 @@ class EventHubTests(unittest.TestCase):
                 writer_store.close()
                 session.close()
 
+    def test_engineer_approval_card_is_recovered_without_resuming_old_worker(self):
+        with _temp_dir() as tmp:
+            workspace = Path(tmp)
+            first = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor(),
+                session_id="engineer-approval-recovery")
+            try:
+                first.store.append_ui_event(first.session_id, {
+                    "kind": "engineer_approval_pending",
+                    "engineer": True,
+                    "child_id": "child-1",
+                    "run_id": "old-run",
+                    "call_id": "old-call",
+                    "tool_name": "write_file",
+                    "arguments_sha256": "a" * 64,
+                    "status": "pending",
+                })
+            finally:
+                first.close()
+
+            reopened = ChatSession(
+                workspace, adapter=FakeModel(), executor=FakeExecutor(),
+                session_id="engineer-approval-recovery")
+            try:
+                pending = reopened.pending_approvals
+                self.assertEqual(len(pending), 1)
+                self.assertTrue(pending[0]["engineer"])
+                self.assertTrue(pending[0]["recovery_required"])
+                self.assertEqual(
+                    reopened.approve("old-run", "old-call")["error_code"],
+                    "engineer_approval_recovery_required")
+                self.assertEqual(
+                    reopened.reject("old-run", "old-call")["error_code"],
+                    "engineer_approval_recovery_required")
+                reopened.store.append_ui_event(reopened.session_id, {
+                    "kind": "engineer_approval_resolved",
+                    "engineer": True,
+                    "child_id": "child-1",
+                    "run_id": "old-run",
+                    "call_id": "old-call",
+                    "tool_name": "write_file",
+                    "arguments_sha256": "a" * 64,
+                    "status": "rejected",
+                    "approved": False,
+                })
+                self.assertEqual(
+                    [item for item in reopened._pending_approval_records()
+                     if item.get("engineer")], [])
+            finally:
+                reopened.close()
+
+    def test_live_engineer_approval_replaces_recovered_duplicate_card(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=FakeModel(), executor=FakeExecutor(),
+                session_id="engineer-approval-dedup")
+            try:
+                session.store.append_ui_event(session.session_id, {
+                    "kind": "engineer_approval_pending",
+                    "engineer": True,
+                    "child_id": "child-1",
+                    "run_id": "same-run",
+                    "call_id": "same-call",
+                    "tool_name": "write_file",
+                    "arguments_sha256": "b" * 64,
+                    "status": "pending",
+                })
+                session.subagent_bridge.pending_engineer_approvals = lambda: [{
+                    "engineer": True,
+                    "child_id": "child-1",
+                    "run_id": "same-run",
+                    "call_id": "same-call",
+                    "tool_name": "write_file",
+                    "arguments_sha256": "b" * 64,
+                }]
+                cards = [item for item in session._pending_approval_records()
+                         if item.get("engineer")]
+                self.assertEqual(len(cards), 1)
+                self.assertFalse(cards[0].get("recovery_required", False))
+            finally:
+                session.close()
+
     def test_sse_receives_three_ui_events_from_real_subprocess(self):
         with _temp_dir() as tmp:
             workspace = Path(tmp)
