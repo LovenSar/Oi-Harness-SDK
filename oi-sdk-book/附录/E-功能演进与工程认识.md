@@ -6148,3 +6148,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **设计决策**　复用现有`compact_messages_to_fit`的`minimum_output_tokens`，为`AgentRuntime`增加可选`minimum_context_output_tokens`。默认`None`保持旧行为，显式设置时要求上下文准备先满足该阈值，仍不足则在模型请求前以现有`context_window`终态停止。
 - **消融证据**　离线定向测试覆盖默认兼容、阈值参数透传、可满足阈值的请求上限以及无法满足阈值时模型零请求。相关运行时、压缩预算和窗口分级测试共138 passed、132 subtests passed。该结果只证明确定性契约，不等于真实SVIP性能收益。
 - **适用边界**　当前未把阈值设为生产默认值，也未把Provider容量失败计入OI能力结论。后续需在SVIP恢复后用同一长程夹具进行5次真实复测，单独记录压缩次数、输出空间、长度终止和工具成功率。
+
+### 2027-01-01　SVIP恢复后的同口径长程五次复测
+
+- **夹具与口径**　沿用`longhaul_driver.py`的真实SVIP夹具，模型为`deepseek-v4.1-flash-1214`，上下文窗口5000、单次输出上限8192、预灌12000字符、单Beat最多8轮、校准上限120秒。该驱动当前尚未暴露新增加的`minimum_context_output_tokens`参数，因此本批次验证的是基线长程行为和根因复现，不把它当作阈值策略收益证明。
+- **五次结果**　原始目录为`_temp/longhaul-threshold-5x-20270101/r1`至`r5`。r1运行64.491秒、8轮、6次工具调用、2次工具失败、1次无效调用、5次压缩、1次有效压缩，最终`runtime_incomplete/length`。r2运行57.394秒、15轮、13次工具调用、工具失败0、无效调用0、11次压缩、4次有效压缩，最终`runtime_budget_exceeded`。r3运行45.140秒、5轮、5次工具调用、工具失败0、无效调用0、3次压缩、1次有效压缩，最终`runtime_incomplete/length`。r4运行106.742秒、17轮、22次工具调用、工具失败0、无效调用0、12次压缩、8次有效压缩，最终`runtime_budget_exceeded`。r5运行15.790秒、3轮、2次工具调用、工具失败0、无效调用0、2次压缩、0次有效压缩，最终`runtime_incomplete/length`。
+- **证据解释**　五次均成功建立真实SVIP请求并完成SQLite账本连续性检查，没有把Provider容量失败混入结论。该批次观察到3/5次长度终止、2/5次本地预算终止，只有r1出现工具失败和无效调用。它说明当前长程夹具仍受上下文压缩、输出长度和预算收口共同影响，不能据此宣称长程稳定性已达标。
+- **下一步**　将同一夹具接入`minimum_context_output_tokens`显式参数后再做成对五次A/B，单独比较低剩余输出空间、长度终止、压缩次数、工具成功率和Token账本。Provider容量失败继续单列为基础设施阻塞。
