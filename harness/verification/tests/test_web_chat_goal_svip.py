@@ -2127,6 +2127,9 @@ class GoalWebContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             WebGoalTaskAdapter.request_id_for(
                 "web-chat", "goal-web", 0, "task-child")
+        with self.assertRaisesRegex(ValueError, "128 characters"):
+            WebGoalTaskAdapter.request_id_for(
+                "s" * 110, "goal-web", 1, "task-child")
 
     def test_resume_rejects_missing_engineer_identity_for_bound_goal(self):
         with TemporaryDirectory() as tmp:

@@ -6658,6 +6658,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **新增认识**　当前代码可证明独立进程提交事件后，存活的SSE读取端通过轮询取得事件并保持序号单调。工程师Prompt profile在运行创建前完成模板、模型和Envelope哈希校验。
 - **适用边界**　本次没有真实浏览器断线重连、Provider缓存句柄迁移或跨文件原子事务验证。轮询间隔仍为100毫秒，事件账本不可用时只保留已有内存降级语义。
 
+### 2027-01-01：Goal request ID 长度前置校验
+
+- **原始问题**　真实夹具中人为重复拼接session ID后，Goal运行在后台才由SQLite报出`request_id`超过128字符，错误位置远离输入构造，容易被误判为模型或Provider失败。
+- **最小决策**　复用`WebGoalTaskAdapter.request_id_for`作为唯一构造入口，在第一代字符串返回前检查最终长度，超过SQLite契约上限立即抛出明确`ValueError`。不改变第二代哈希型request ID，也不放宽存储层限制。
+- **消融证据**　新增超长session ID回归。当前Web Goal定向测试5项通过，`arch_guard.py`和`git diff --check`通过。之前的五次失败夹具被归类为输入构造错误，修正为短唯一ID后真实SVIP写入闭环5/5完成并接受。
+- **适用边界**　本修复只覆盖Web Goal request ID构造，不替代其他存储字段长度校验，也不证明多工程师批次、跨进程恢复或长程稳定性。
+
 ### 2027-01-01：当前HEAD真实SVIP Astra文件编辑五次复跑
 
 - **夹具与口径**　重新使用同一DeepSeek顾问、`model_prompt.astra.authorization_first`工程师profile、`write_file`唯一工具、`result.txt`授权路径、固定内容标记和自动BinaryGrade。每次使用短且唯一的session ID，避免超过运行时128字符请求ID上限。

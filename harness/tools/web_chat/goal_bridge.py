@@ -612,7 +612,11 @@ class WebGoalTaskAdapter:
         if type(generation) is not int or generation < 1:
             raise ValueError("generation must be a positive integer")
         if generation == 1:
-            return f"web-goal-request:{session_id}:{goal_id}"
+            request_id = f"web-goal-request:{session_id}:{goal_id}"
+            if len(request_id) > 128:
+                raise ValueError(
+                    "request_id must be at most 128 characters")
+            return request_id
         payload = json.dumps(
             {
                 "generation": generation,
