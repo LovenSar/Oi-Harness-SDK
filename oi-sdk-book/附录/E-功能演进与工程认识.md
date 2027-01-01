@@ -6273,3 +6273,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　第二进程识别到旧状态并接受恢复入口，但最终停在`needs_reconciliation/reconciliation`，reason为`pending_task_start_requires_reconciliation`，没有继续发起模型或工具执行。
 - **结论**　跨进程恢复的安全闭锁生效，未知的启动意图不会被自动重放。当前证据不能证明Goal能从强杀后的非终态检查点自动继续，仍需要明确的人工作账或可验证的恢复动作。
 - **适用边界**　该批次是一次真实SVIP强杀样本，不是五次稳定性统计。第一次夹具在侧车落盘前结束，已单独保留，不与本批次合并计算。
+
+### 2027-01-01　人工对账后再恢复的显式路径
+
+- **现有能力**　Web Goal已经提供`continue_after_reconciliation`，要求`confirmed=true`、非空证据、匹配的`pending_task_start`、无未决工具操作和有效任务绑定。它只把任务重新置为`queued`并返回`ready_for_recovery`，不会在同一请求中启动模型。
+- **离线证据**　跨进程Goal恢复与人工对账定向回归共24项通过、6个子测试通过，覆盖启动意图、任务代次、预算确认和恢复前不启动模型。
+- **真实边界**　真实强杀样本已到达`needs_reconciliation`，但本轮没有伪造工程师合同或人工证据继续执行。因此当前结论是“安全地等待明确对账”，不是“自动恢复已完成”。
+- **下一步**　构造真实SVIP、真实工程师合同、真实文件证据的完整五次对账后恢复夹具，再测恢复成功率、重复执行和代次隔离。
