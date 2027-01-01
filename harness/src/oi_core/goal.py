@@ -17,6 +17,7 @@ import time
 import inspect
 from typing import Any, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
+from .context import summary_engineer_evidence
 from .context_handoff import ContextHandoff
 from .engineer_envelope import BinaryGrade, EngineerTaskEnvelope
 from .handoff_confirmation import HandoffConfirmation
@@ -222,6 +223,11 @@ class GoalContractBundle:
             payload["prompt_profile"] = envelope.prompt_profile.to_dict()
         if self.context_handoff is not None:
             handoff = self.context_handoff
+            retained_evidence = summary_engineer_evidence(
+                handoff.context_digest_text,
+                allowed_tools=envelope.tool_allowlist,
+                allowed_paths=envelope.path_allowlist,
+            )
             engineer_context_payload = {
                 "intent_hash": self.intent_slice.intent_hash,
                 "generation": self.intent_slice.generation,
@@ -229,6 +235,11 @@ class GoalContractBundle:
                 "checkpoint_ref": self.intent_slice.checkpoint_ref,
                 "next_action": self.intent_slice.next_action,
                 "source_context_digest_sha256": handoff.context_digest_sha256,
+                "retained_tool_names": retained_evidence["tool_names"],
+                "retained_authorized_paths": retained_evidence["authorized_paths"],
+                "retained_tool_result_digests": (
+                    retained_evidence["tool_result_digests"]
+                ),
             }
             engineer_context_digest_text = (
                 "[ENGINEER CONTEXT HANDOFF] "

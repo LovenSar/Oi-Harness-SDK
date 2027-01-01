@@ -518,6 +518,63 @@ def _summary_tool_digests(summary: str) -> list[str]:
     return digests
 
 
+def summary_engineer_evidence(
+        summary: str, *,
+        allowed_tools: Sequence[str] = (),
+        allowed_paths: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Project only allowlisted, machine-structured evidence from one summary.
+
+    Free-form summary prose never crosses this boundary. Paths and result
+    digests are accepted only from the deterministic evidence lines emitted by
+    the compactor and only when the engineer contract already allows them.
+    """
+    empty = {
+        "tool_names": [],
+        "authorized_paths": [],
+        "tool_result_digests": [],
+    }
+    if not isinstance(summary, str) or not summary:
+        return empty
+    tool_allow = {
+        item for item in allowed_tools
+        if isinstance(item, str) and item
+    }
+    path_allow = {
+        item.replace("\\", "/") for item in allowed_paths
+        if isinstance(item, str) and item
+    }
+    tool_names = [
+        name for name in _summary_tool_names(summary)
+        if name in tool_allow
+    ]
+    authorized_paths: list[str] = []
+    for path in _summary_tool_paths(summary):
+        normalized = path.replace("\\", "/")
+        if normalized in path_allow and normalized not in authorized_paths:
+            authorized_paths.append(normalized)
+    digests: list[dict[str, Any]] = []
+    seen_digests: set[tuple[str, str, int]] = set()
+    for line in summary.splitlines():
+        match = _TOOL_DIGEST_LINE_RE.fullmatch(line.strip())
+        if match is None:
+            continue
+        name, digest, raw_chars = match.groups()
+        if name not in tool_allow or len(raw_chars) > 12:
+            continue
+        chars = int(raw_chars)
+        key = (name, digest, chars)
+        if key in seen_digests:
+            continue
+        seen_digests.add(key)
+        digests.append({"tool": name, "sha256": digest, "chars": chars})
+    return {
+        "tool_names": tool_names,
+        "authorized_paths": authorized_paths,
+        "tool_result_digests": digests,
+    }
+
+
 def _fit_tool_name_lines(
     lines: list[str], summary_chars: int, reminder: str, retained_line: str,
 ) -> list[str]:

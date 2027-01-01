@@ -3063,6 +3063,8 @@ class GoalWebContractTests(unittest.TestCase):
             {
                 "intent_hash", "generation", "step_id", "checkpoint_ref",
                 "next_action", "source_context_digest_sha256",
+                "retained_tool_names", "retained_authorized_paths",
+                "retained_tool_result_digests",
             },
         )
         self.assertEqual(

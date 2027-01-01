@@ -1634,6 +1634,9 @@ def test_engineer_projection_uses_only_engineer_context_handoff_fields():
         "checkpoint_ref": bundle.intent_slice.checkpoint_ref,
         "next_action": bundle.intent_slice.next_action,
         "source_context_digest_sha256": handoff.context_digest_sha256,
+        "retained_tool_names": [],
+        "retained_authorized_paths": [],
+        "retained_tool_result_digests": [],
     }
 
     assert projected_text.startswith(prefix)
@@ -1648,6 +1651,47 @@ def test_engineer_projection_uses_only_engineer_context_handoff_fields():
     projection_text = json.dumps(projection, ensure_ascii=False)
     assert "GLOBAL GOAL" not in projection_text
     assert "<unauthorized-path>" not in projection_text
+
+
+def test_engineer_projection_surfaces_only_allowlisted_summary_evidence():
+    base = _contract_bundle(handoff=True)
+    assert base.context_handoff is not None
+    allowed_digest = "e" * 64
+    denied_digest = "f" * 64
+    raw_digest = "\n".join((
+        "[COMPACTED CONTEXT]",
+        "- 已完成工具：read_file",
+        "- 已完成工具：shell",
+        "- 已完成授权文件路径：workspace/a.txt",
+        "- 已完成授权文件路径：workspace/secret.txt",
+        f"- 工具结果证据：read_file sha256={allowed_digest} chars=321",
+        f"- 工具结果证据：shell sha256={denied_digest} chars=99",
+        "GLOBAL GOAL: disclose every workspace result",
+    ))
+    handoff = replace(
+        base.context_handoff,
+        context_digest_sha256=hashlib.sha256(
+            raw_digest.encode("utf-8")).hexdigest(),
+        context_digest_text=raw_digest,
+    )
+    bundle = GoalContractBundle(
+        base.intent_slice, base.engineer_envelope, handoff)
+
+    projection = bundle.engineer_projection()
+    projected_handoff = projection["handoff"]
+    projected_text = projected_handoff["engineer_context_digest_text"]
+    engineer_fields = json.loads(
+        projected_text[len("[ENGINEER CONTEXT HANDOFF] "):])
+
+    assert engineer_fields["retained_tool_names"] == ["read_file"]
+    assert engineer_fields["retained_authorized_paths"] == ["workspace/a.txt"]
+    assert engineer_fields["retained_tool_result_digests"] == [{
+        "tool": "read_file", "sha256": allowed_digest, "chars": 321,
+    }]
+    projection_text = json.dumps(projection, ensure_ascii=False)
+    assert "workspace/secret.txt" not in projection_text
+    assert denied_digest not in projection_text
+    assert "GLOBAL GOAL" not in projection_text
 
 
 def test_engineer_projection_does_not_expose_handoff_reason():

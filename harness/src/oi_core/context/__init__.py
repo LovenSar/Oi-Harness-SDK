@@ -16,6 +16,7 @@ from ._core import (  # 从同一包内的 _core 模块引入实现。
     maybe_auto_compact_messages,  # 依据输入占用比例判断是否触发自动压缩。
     micro_compact_messages,  # 缩减旧工具结果的内容，保留调用与结果的对应关系。
     provider_input_tokens,  # 读取模型服务报告的输入 token 数，无法取得有效值时返回 None。
+    summary_engineer_evidence,  # 只投影工程师合同允许的结构化摘要证据。
     summary_budget_chars,  # 按窗口大小计算摘要的字符预算。
 )  # 结束从 _core 导入的名称列表。
 from .llm_compact import LlmAutoCompactor  # 大模型摘要压缩器。
@@ -35,6 +36,7 @@ __all__ = [  # 显式声明此包的公开名称，供星号导入使用。
     "maybe_auto_compact_messages",  # 构造模型请求时可按输入占用自动决定是否压缩。
     "micro_compact_messages",  # 仅需缩减旧工具输出时可以单独调用。
     "provider_input_tokens",  # 有模型服务的用量回执时可用于替代本地估算。
+    "summary_engineer_evidence",  # 从压缩摘要向工程师投影已授权结构证据。
     "summary_budget_chars",  # 生成摘要前可用它确定字符预算。
     "LlmAutoCompactor",  # 需要模型撰写摘要时注入给运行时。
 ]  # 结束包的公开名称声明。
