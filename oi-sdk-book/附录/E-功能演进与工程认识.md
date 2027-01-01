@@ -6286,3 +6286,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **夹具与口径**　使用临时工作区中的授权文件`workspace/a.txt`，真实SVIP模型按用户指令调用`read_file`，再由固定Goal verifier提供有界证据引用。任务、工具和验收条件在单次运行中固定。
 - **结果**　原始证据位于`_temp/real-goal-tool-20270101-171315`。Goal最终为`completed/done`，reason为`verified`，事件共138条，包含模型增量、工具授权、工具启动、工具完成、工具批次摘要和二次模型收口事件，事件中能复算授权文件标记。
 - **结论边界**　该样本证明真实SVIP下Goal、工具执行、SQLite事件账本和确定性验收器可以串成一个闭环。它不是长程稳定性或进程恢复的五次统计，verifier仍是固定夹具。
+
+### 2027-01-01　真实SVIP工程师合同闭环
+
+- **夹具与口径**　构造一个只允许`read_file`和`workspace/a.txt`的`IntentSlice`与`EngineerTaskEnvelope`，绑定DeepSeek专属工程师Prompt profile、Binary rubric和确定性verifier。真实任务只读取授权文件。
+- **结果**　原始证据位于`_temp/real-engineer-contract-20270101-171502`。Goal为`completed/done`，reason为`verified`，`contract_bound=true`，generation为1，事件共87条，包含模型工具调用增量、工具授权、工具启动、工具完成和验收收口事件。
+- **结论边界**　该批次证明真实SVIP可以执行带IntentSlice、白名单和Prompt profile身份绑定的工程师闭环。事件日志当前记录的是合同绑定和运行配置，不能把缺少独立Prompt正文事件误写成Prompt内容可观测；长程恢复与多工程师并行仍未由此样本证明。
