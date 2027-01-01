@@ -6441,3 +6441,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/real-browser-sse-sustained-20270101-2020/record.json`。
 - **结果**：真实Chromium页面保持单一SSE连接约60秒，服务端每100毫秒发布一个事件，共600个。浏览器收到600个，索引连续，事件ID全部唯一。
 - **结论**：在这次持续时长夹具中没有观察到事件丢失、重复或乱序。该结果仍不代表多小时长程Goal已经完成。
+
+### 2027-01-01：真实SVIP Provider缓存能力审计
+
+- **验证夹具**：`_temp/check_svip_cache_capability.py`，读取仓库`.env`中的SVIP环境变量并初始化真实`deepseek-v4.1-flash-1214`适配器。
+- **结果**：适配器返回`suppports_provider_cache_handoff=false`，没有可复用的Provider缓存句柄。该结果没有发生模型请求，不把能力发现误写成性能测试。
+- **结论**：当前实现应继续使用`replay_prefix`安全降级，不能宣称跨会话或跨模型KV Cache迁移。只有Provider真实暴露句柄并完成同模型绑定校验后，才允许进入`provider_cache`路径。
