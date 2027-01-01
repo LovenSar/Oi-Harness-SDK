@@ -6909,3 +6909,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5次均建立SSE连接且序号单调。2/5顾问计划返回200并进入工程师阶段，3/5在顾问计划阶段返回`FORMAT_ERROR`或`INCOMPLETE_REASONING`，这些属于模型响应质量/Provider路径结果，不能算OI控制逻辑失败。两次已接受计划都只生成了单个`read_file`任务，工具账本各有1次调用，最终停在`awaiting_engineer_batch`，没有形成三个读取加一次写入的闭环。
 - **消融判断**　本次没有修改生产代码，避免用额外拆题或硬编码任务顺序掩盖真实缺口。现有单文件恢复与并行工程师证据仍有效，但复杂多工具任务的顾问分解、批次装配和完成判定尚无通过证据。
 - **后续边界**　下一步应先固定更短且可验证的多工具任务合同，分别测“顾问一次生成多步Envelope”和“单Envelope内工程师连续工具调用”，每次只改变一个因素。Provider容量、格式错误和思考不完整必须单独统计，不能写成OI能力分数。
+
+### 2027-01-02：顾问多路径完整性Prompt消融
+
+- **原始问题**　真实多工具夹具中，DeepSeek顾问可能只返回第一个路径的计划。服务端和`AdvisorPlanResult`已经支持1到8个step与多bundle，缺口更接近顾问输出稳定性。
+- **最小改动**　仅在`harness/src/oi_core/orchestration/advisor_service.py`的默认顾问Prompt中增加完整性约束：当`objective`或`acceptance`列出多个具体路径时，steps必须覆盖每一个路径，禁止提交只覆盖第一个路径的部分计划，无法完整生成时返回空响应。新增两条Prompt契约断言，未改解析器、调度器或权限逻辑。
+- **离线验证**　`test_orchestration_advisor_service.py`与`test_orchestration_intent_planner.py`共84 passed，`arch_guard`通过。
+- **真实A/B证据**　基线夹具为`_temp/real-web-goal-svip-advisor-budget-20270102-044313/summary.json`，5次中2次计划接受，接受样本均只产生1次`read_file`并停在`awaiting_engineer_batch`。Prompt修复后为`_temp/real-web-goal-svip-advisor-budget-20270102-045112/summary.json`，5次中3次计划接受，接受样本仍只产生1次`read_file`并停在`awaiting_engineer_batch`，另2次为`FORMAT_ERROR`或`INCOMPLETE_REASONING`。
+- **结论**　该Prompt约束改善了合同表述和安全边界，但在本组真实SVIP样本中没有证明多路径完成率提升，因此不能宣称复杂多工具能力已解决。保留约束是因为它能阻止顾问明确提交部分计划，下一步应做确定性的完整性校验或可控重试，避免继续依赖模型自觉分解。
+- **适用边界**　A/B只覆盖三个读取文件加一个汇总写入的固定夹具，Provider响应质量单独统计；没有把格式错误算成OI能力失败，也没有验证其他模型或更长任务。
