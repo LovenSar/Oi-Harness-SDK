@@ -6928,3 +6928,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **批次入口证据**　使用`start`启动第一任务，再调用`start_engineer_batch`提交剩余3个task_id。批次`_temp/real-web-goal-svip-advisor-budget-20270102-051704/summary.json`记录`start_engineer_batch=202`、3个child、SQLite批次终态和终端收据。父运行先因`BUDGET_EXCEEDED/request_attempts`结束，子任务随后被预算闭锁，因此本批不能给并行完成率打分，也不能把Provider/预算闭锁写成OI并行能力失败。
 - **新增认识**　“顾问生成多bundle”“start_engineer_batch启动子任务”“父Goal预算与批次监控”是三个独立验收面。真实验证必须固定父运行预算、子工程师预算和启动时序后再测完成率，不能只看`start`后的第一个工具调用。
 - **适用边界**　当前证据证明路径完整性拒绝和批次账本可观察性，尚未证明多工程师在固定预算下全部完成并合并为`completed/verified`。
+
+### 2027-01-02：多工程师批次预算边界复测
+
+- **夹具调整**　沿用四bundle真实SVIP任务，只把父Goal和子批次`max_attempts`从4提高到20，其他模型、Prompt、路径、工具和验收条件不变。原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-052716/summary.json`。
+- **结果**　顾问计划被接受并持久化4个bundle。`start_engineer_batch`返回202并创建3个子工程师，SQLite批次账本记录各自child、profile、envelope哈希和终端收据。父Goal仍以`BUDGET_EXCEEDED/request_attempts`结束，子任务出现运行中或失败状态，未形成`completed/verified`。
+- **新增认识**　提高批次入口的请求上限不能单独消除父Goal的预算闭锁，当前真实HTTP路径中顾问计划、第一工程师父运行和剩余工程师批次之间仍有预算生命周期耦合。该现象不是Provider容量失败，也不能用一次批次启动成功冒充多工程师完成。
+- **取舍**　本轮不修改生产预算逻辑，先审计`RequestAttemptBudget`在顾问计划、`_start_durable_goal`和`start_engineer_batch`之间的所有权与初始计数，再设计单因素修复。后续必须证明顾问预算、每个工程师独立预算和Goal级累计预算三者可观察且互不意外耗尽。
+- **适用边界**　已证明多bundle持久化和批次启动可达，尚未证明固定预算下三个子工程师都能完成并通过合并验收。
