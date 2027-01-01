@@ -85,6 +85,7 @@ from .goal_bridge import (
     WebGoalTaskAdapter, _SAFE_ERROR_ROUTES, _stable_run_error_classification,
     _bound_multi_bundle_set, _bundle_belongs_to_set,
     _evaluate_multi_bundle_completion, _goal_required_verifier_refs,
+    _validated_engineer_batch_evidence, _invoke_engineer_batch_verifier,
 )
 from .prompt_profiles import (
     PromptProfileResolver,
@@ -5423,15 +5424,31 @@ class ChatSession:
                 self._engineer_batch_verifier_binding_for_bundle(bundle))
             if callable(batch_verifier):
                 try:
-                    projection = {
-                        "goal_id": bundle.engineer_envelope.goal_id,
-                        "batches": self._engineer_batches_projection(),
-                    }
-                    raw_verdict = batch_verifier(projection)
-                    if isinstance(raw_verdict, Mapping):
-                        raw_refs = raw_verdict.get("evidence_refs")
-                        verifier = lambda: (
-                            raw_verdict.get("verified") is True, raw_refs)
+                    batches = self._engineer_batches_projection()
+                    validated = _validated_engineer_batch_evidence(
+                        self,
+                        goal_id=bundle.engineer_envelope.goal_id,
+                        contract_bundle=bundle,
+                        batches=batches,
+                    )
+                    if validated is None:
+                        verifier = None
+                    else:
+                        safe_batches, available_refs, _evidence_by_task = validated
+                        if not safe_batches:
+                            verifier = None
+                        else:
+                            projection = {
+                                "goal_id": bundle.engineer_envelope.goal_id,
+                                "batches": safe_batches,
+                            }
+                            verified, verifier_refs = (
+                                _invoke_engineer_batch_verifier(
+                                    batch_verifier, projection, available_refs))
+                            if verified is True:
+                                verifier = lambda: (True, verifier_refs)
+                            else:
+                                verifier = None
                 except Exception:
                     verifier = None
         if not callable(verifier) or bundle is None or self.store is None:

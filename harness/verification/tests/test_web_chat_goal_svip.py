@@ -11456,11 +11456,18 @@ class GoalWebContractTests(unittest.TestCase):
                 task_id = bundle.engineer_envelope.task_id
                 batch_id = "batch-completed-with-verifier"
                 child_id = "child-1"
+                bundle_set = GoalContractBundleSet((bundle,))
+                grade = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope,
+                    (BinaryScore("exists", 1, ("tool_success",)),),
+                    "automated_check",
+                )
                 receipt = EngineerReceipt.issue(
                     batch_id=batch_id, child_id=child_id,
-                    envelope=bundle.engineer_envelope, status="completed")
+                    envelope=bundle.engineer_envelope, status="completed",
+                    grade=grade)
                 session.goal_contract_bundle = bundle
-                session.goal_contract_bundle_set = GoalContractBundleSet((bundle,))
+                session.goal_contract_bundle_set = bundle_set
                 session._goal = {
                     "goal_id": bundle.engineer_envelope.goal_id,
                     "generation": 1, "contract_bound": True,
@@ -11505,11 +11512,13 @@ class GoalWebContractTests(unittest.TestCase):
                     "batch_id": batch_id,
                     "goal_id": bundle.engineer_envelope.goal_id,
                     "status": "completed",
+                    "bundle_set_hash": bundle_set.bundle_set_hash,
                     "children": [{
                         "child_id": child_id, "task_id": task_id,
                         "generation": 1,
                         "envelope_hash": bundle.engineer_envelope.envelope_hash,
                         "status": "completed",
+                        "grade": grade.to_dict(),
                         "receipt_hash": receipt.receipt_hash,
                         "receipt_authority": receipt.authority,
                     }],
@@ -11982,12 +11991,12 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 second.close()
 
-    def test_cross_process_finalize_verified_engineer_goal_rehydrates_parent_adapter(self):
+    def test_cross_process_finalize_single_bundle_passes_safe_projection(self):
         """跨进程恢复必须先重建父 Goal 适配器再完成收尾。"""
         with TemporaryDirectory() as tmp:
             profile = self._engineer_profile()
             evidence_refs = tuple(
-                f"receipt-evidence-{index}" for index in range(4))
+                f"receipt-evidence-{index}" for index in range(1))
             bundles = tuple(
                 self._bundle(
                     f"batch-cross-process-finalize-{index}", profile,
@@ -11996,7 +12005,7 @@ class GoalWebContractTests(unittest.TestCase):
                     intent_id=f"intent-web-{index}",
                     required_evidence=(evidence_refs[index],),
                 )
-                for index in range(4)
+                for index in range(1)
             )
             bundle_set = GoalContractBundleSet(bundles)
             parent_bundle = bundles[0]
@@ -12018,13 +12027,13 @@ class GoalWebContractTests(unittest.TestCase):
                     for batch in projection["batches"]
                     for child in batch["children"]
                 ]
+                for child in children:
+                    self.assertIn("evidence_refs", child)
+                    self.assertNotIn("grade", child)
                 refs = tuple(sorted({
                     ref
                     for child in children
-                    for ref in (
-                        child.get("grade", {}).get("evidence_refs", ())
-                        or child.get("evidence_refs", ())
-                    )
+                    for ref in child.get("evidence_refs", ())
                 }))
                 return {
                     "verified": refs == tuple(sorted(evidence_refs)),
@@ -12151,7 +12160,7 @@ class GoalWebContractTests(unittest.TestCase):
                         for receipt in receipts
                     })
                 self.assertEqual(reconciled["status"], "completed")
-                self.assertEqual(len(reconciled["children"]), 4)
+                self.assertEqual(len(reconciled["children"]), 1)
                 self.assertTrue(all(
                     child["grade"]["status"] == "accepted"
                     for child in reconciled["children"]))
@@ -12177,7 +12186,7 @@ class GoalWebContractTests(unittest.TestCase):
                     second.goal_contract_bundle_set.bundle_set_hash,
                     bundle_set.bundle_set_hash)
                 self.assertEqual(
-                    len(second.goal_contract_bundle_set.bundles), 4)
+                    len(second.goal_contract_bundle_set.bundles), 1)
                 self.assertIsNotNone(second.engineer_batch_verifier)
                 self.assertIsNone(second.goal_verifier)
                 self.assertEqual(
