@@ -6333,3 +6333,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　计划和审批成功，真实模型运行完成并写入模型耗时、Token和Prompt profile。模型没有提交有效工具证据，Goal随后进入自动接管路径，最终安全停在`needs_reconciliation/binary_grade_rejected`，伴随`task_generation_mismatch`边界，未伪造完成状态。
 - **结论**　顾问拆分、合同绑定和执行路由已经串通，但当前真实端到端样本尚不能证明一个工程师闭环在多代次接管后稳定完成。这个反例说明长程Goal必须在接管时重新绑定代次与合同，或者明确停止在当前代次，不应静默沿用旧Envelope。
 - **适用边界**　原始记录位于`_temp/real-advisor-engineer-e2e-20270101-1739/record.json`。该样本不是Provider容量失败，未把它计入成功率，也没有据此修改代次语义。
+
+### 2027-01-01　端到端执行成功但合同验收拒绝
+
+- **证据复核**　修正验证夹具后，原始事件明确显示真实模型调用`read_file`、工具状态为`completed`、返回授权文件标记，并进行了第二次模型收口。`run_summary`记录1次工具调用、2次模型请求和缓存命中。
+- **实际边界**　Goal仍停在`needs_reconciliation/task_generation_mismatch`，`last_grade`为拒绝。原因是普通最终报告没有自动转换成Envelope要求的`path_allowlist`与`tool_success`证据引用，合同验收层没有把“模型说已完成”当成证据。
+- **设计取舍**　保留严格BinaryGrade和代次闭锁，不把模型文本自述映射为通过。下一步应在工程师批次收口处生成带证据引用的`EngineerReceipt`，再由确定性验证器验收，而不是放宽Goal状态机。
+- **证据路径**　`_temp/real-advisor-engineer-e2e-20270101-1741/record.json`及其`workspace/journal/events.jsonl`。该样本证明工具执行成功，不证明合同闭环已经完成。
