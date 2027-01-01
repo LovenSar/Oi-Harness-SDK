@@ -5959,3 +5959,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP验证**　使用 `claude-fable-5-2`、Fable 隐私优先档案、三个授权只读文件、`context_window=1600` 和 35 秒探针上限，在 `_temp/real_svip_retained_evidence_probe.py` 的 runs 4–8 采集五次。五次均在压缩后的下一代请求中观察到非空 `retained_authorized_paths` 与非空 `retained_tool_result_digests`，且 `model_started_after_compaction_same_run` 全为空。预跑 run 3 出现连续相同摘要并自然停在 `paused / context_handoff_repeated_digest`；正式五次中仅 run 7 在 35 秒内到达该终态，其余四次在探针期限到达时仍为运行中或等待下一次接管，因此只证明结构证据已送达真实模型请求，不宣称五次端到端完成率。
 - **验证结果**　`test_goal.py` 与 `test_goal_durable.py` 合计 `237 passed`；`test_web_chat_goal_svip.py` 与 `test_web_goal_handoff_rollback.py` 合计 `323 passed, 120 subtests passed`；上下文压缩、Handoff 与回滚相关 7 个文件合计 `98 passed, 140 subtests passed`；`arch_guard.py` 7/7、`py_compile` 与 `git diff --check` 通过。
 - **适用边界**　本项只传路径、工具名和结果哈希，不传文件内容、不声称哈希等于独立验证器的内容验收，也不增加历史摘要集合。真实五次的目的仅是验证“字段确实进入模型请求”和取消边界，不构成端到端长程完成率、Token 或耗时收益证明；窄窗口下仍可能需要重读未授权/未覆盖文件，剩余循环与证据归并需继续处理。
+
+### 2027-01-01　顾问可拆单路径闭环，但多Bundle父Goal仍会过早完成
+
+- **原始问题**　同一窄窗口切片容纳三个授权文件时，工具正文在压缩后丢失并反复重读。若把完整Goal拆成多个小闭环，需要先确认真实顾问能稳定拆出单路径步骤，以及父Goal是否只在全部小闭环都有accepted证据后才完成。
+- **真实规划证据**　使用SVIP环境、DeepSeek结构化顾问档案与Astra授权优先工程师档案，对同一“读取三个授权文件并返回各自标记”目标运行正式五次。五次均生成3个Bundle，每个`path_allowlist`恰含一个文件且互不重叠。输出Token为1397至2493，均值为1840.6，单次请求墙钟为6.856至34.576秒，均值为14.214秒。探索批次中的6次`TRANSPORT_ERROR`单独记录，不计入规划成功率。原始日志与复算文件位于`_temp/real-advisor-three-path-plan-*.log`和`_temp/real-advisor-three-path-plan-aggregate.json`。
+- **原有认识与新增认识**　原先确认了顾问规划层能够生成多个Bundle，但把“计划生成多个小闭环”与“整个计划已经完成验收”混在了一起。新增认识是：多Bundle计划的父Goal绑定第一个Bundle，其余Bundle由工程师批次执行。若父Goal自己的第一个Bundle通过便直接标记整个Goal完成，就把局部证据误报为全局完成，违反以大化小后逐步积累证据的语义。
+- **确定性缺口与证据**　当前`HEAD`的`_temp/repro_multi_bundle_parent_premature.py`构造3个单路径只读Bundle，仅提供父Bundle的一次成功`read_file`回执，`_GoalTaskBridge.handle_result()`立即返回`completed/verified`且`binary_grade_status=accepted`。旧真实运行`_temp/real-plan-batch-1798624770/journal/goal-state.json`也只记录第一个任务的`tool_success`。这不是模型波动或模拟性能推测，而是可独立复现的完成门缺失。
+- **取舍与后续位置**　下一项只改多Bundle完成门与证据归并，优先复用`GoalContractBundleSet`、`_GoalTaskBridge.handle_result()`、`_finalize_verified_engineer_goal()`、GoalState的`last_grade/evidence_refs`与既有SQLite批次账本，不新建状态机、账本或调度器。缺失、运行中、失败或未accepted的子Bundle必须阻断父Goal完成。全部accepted后才把子证据去重并入父Goal，父`last_grade`继续只绑定父Envelope。单Bundle路径与现有验证器绑定不变。
+- **未合入边界**　本轮没有修改生产代码，也没有把顾问规划成功写成三位工程师端到端完成率。修复契约已保存到`_temp/multi_bundle_completion_prompt.txt`，等待仓库指定的Codex CLI配额恢复后先建立失败回归、再实施并运行Goal与批次相关回归。该结论不改变Prompt档案、预算、工具权限或安全路由，也不宣称Provider缓存迁移或自动连续调度已完成。
