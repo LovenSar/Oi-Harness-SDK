@@ -235,6 +235,9 @@ class TaskDriver:
                             "unfinished_calls": self._plan_count(
                                 resume_plan.get("unfinished_calls")),
                             "source_run_id": resume_plan.get("run_id"),
+                            "run_status": resume_plan.get("run_status", ""),
+                            "error_kind": resume_plan.get("error_kind", ""),
+                            "error": resume_plan.get("error", ""),
                         }
                         source_run_id = plan_payload["source_run_id"]
                     except Exception:

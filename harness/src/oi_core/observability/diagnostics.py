@@ -49,7 +49,7 @@ _EVENT_FIELDS = {
     "task_resume_plan": frozenset({
         "status", "checkpoint_version", "position", "message_count",
         "position_clamped", "pending_approvals", "unfinished_calls",
-        "source_run_id",
+        "source_run_id", "run_status", "error_kind", "error",
     }),
     "task_work_unit": frozenset({"outcome", "status"}),
     "task_driver_finished": frozenset({"outcome", "status", "source_run_id"}),
@@ -336,6 +336,10 @@ def _safe_field(kind: str, key: str, value: Any) -> Any:
         return value if type(value) is bool else _DROP
     if kind == "task_resume_plan" and key == "position_clamped":
         return value if type(value) is bool else _DROP
+    if kind == "task_resume_plan" and key in {"run_status", "error_kind", "error"}:
+        if type(value) is not str:
+            return _DROP
+        return value[:(128 if key == "error_kind" else 1000)]
     if kind == "control_decision" and key == "facts":
         return _safe_facts(value)
     if key == "source_run_id":

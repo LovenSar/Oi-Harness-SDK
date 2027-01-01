@@ -317,6 +317,9 @@ class TaskDiagnosticTests(unittest.TestCase):
             "position": 2, "message_count": 2, "position_clamped": False,
             "pending_approvals": [{"call_id": "private-call"}],
             "unfinished_calls": [],
+            "run_status": "budget_exceeded",
+            "error_kind": "budget",
+            "error": "bounded diagnostic",
         }
         with patch.object(self.store, "build_resume_plan", return_value=plan):
             outcome = TaskDriver(self.store, adapter).run(resume=True)
@@ -330,6 +333,9 @@ class TaskDiagnosticTests(unittest.TestCase):
         self.assertTrue(all(row["run_id"] == "" for row in task_rows))
         resume_row = next(row for row in task_rows if row["kind"] == "task_resume_plan")
         self.assertEqual(resume_row["payload"]["pending_approvals"], 1)
+        self.assertEqual(resume_row["payload"]["run_status"], "budget_exceeded")
+        self.assertEqual(resume_row["payload"]["error_kind"], "budget")
+        self.assertEqual(resume_row["payload"]["error"], "bounded diagnostic")
         self.assertNotIn("private-call", json.dumps(resume_row["payload"]))
 
     def test_resume_without_checkpoint_records_no_checkpoint(self):
