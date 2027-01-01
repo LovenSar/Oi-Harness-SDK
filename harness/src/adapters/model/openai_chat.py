@@ -32,6 +32,7 @@ from oi_core.contracts import (
     _decode_tool_arguments,
 )
 from oi_core.errors import ModelErrorKind, ModelRequestError, ModelResponseErrorKind
+from oi_core.engine.intent import TRUNCATION_FINISH_REASONS
 from oi_core.gateway_headers import gateway_session_headers
 from oi_core.model_capabilities import (
     ModelCapabilities,
@@ -1297,7 +1298,8 @@ class OpenAIChatAdapter:
                 response = self._complete(working_messages, limit, **complete_kwargs)
                 replies.append(response)
                 if (response.text.strip() or response.tool_calls
-                        or response.blocked or response.incomplete):
+                        or response.blocked or response.incomplete
+                        or response.finish_reason in TRUNCATION_FINISH_REASONS):
                     break
                 if empty_attempt >= MAX_EMPTY_RESPONSE_RETRIES:
                     break

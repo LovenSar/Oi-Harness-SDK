@@ -13,7 +13,7 @@ from adapters.ctf import ctf_model_client
 from adapters.ctf.ctf_model_client import ModelClient
 from adapters.model.anthropic_messages import AnthropicMessagesAdapter
 from adapters.model.openai_chat import OpenAIChatAdapter
-from oi_core.contracts import ModelResponse, ToolResult
+from oi_core.contracts import ModelRequestContext, ModelResponse, ToolResult
 from oi_core.engine import AgentRuntime, RuntimeHooks
 from oi_core.errors import ModelResponseErrorKind
 from oi_core.model_capabilities import ModelCapabilities
@@ -907,6 +907,31 @@ def test_reasoning_only_adapter_response_is_incomplete_reasoning():
     }, 0.01)
     assert response.incomplete is True
     assert response.error_kind == ModelResponseErrorKind.INCOMPLETE_REASONING.value
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "max_tokens"])
+def test_openai_truncated_empty_response_is_not_retried_as_empty(finish_reason):
+    adapter = _model_adapter(OpenAIChatAdapter)
+    seen_messages = []
+    reservations = []
+
+    def complete(messages, *_args, **_kwargs):
+        seen_messages.append([dict(item) for item in messages])
+        return ModelResponse(text="", finish_reason=finish_reason)
+
+    adapter._complete = complete
+    context = ModelRequestContext(
+        cancel_event=None,
+        reserve_attempt=lambda: not reservations.append(True),
+    )
+
+    response = adapter.complete_with_context(
+        [{"role": "user", "content": "solve"}], context)
+
+    assert len(seen_messages) == 1
+    assert len(reservations) == 1
+    assert response.text == ""
+    assert response.finish_reason == finish_reason
 
 
 def test_anthropic_reasoning_only_adapter_response_is_incomplete_reasoning():
