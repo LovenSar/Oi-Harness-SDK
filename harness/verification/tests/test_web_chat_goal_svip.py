@@ -11,7 +11,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,7 +37,9 @@ from oi_core.tasks.process_worker_api import from_wire, to_wire
 
 from harness.tools.web_chat.providers import ProviderStore, resolve_svip_config
 from harness.tools.subagent_process_broker import ParentSubagentBroker
-from harness.tools.web_chat.goal_bridge import WebGoalTaskAdapter
+from harness.tools.web_chat.goal_bridge import (
+    WebGoalTaskAdapter, _evaluate_multi_bundle_completion,
+)
 from harness.tools.web_chat.model import OpenAIChatAdapter
 from harness.tools.web_chat.process_subagent import (
     _EngineerTerminalMarkerRuntime,
@@ -2065,7 +2067,9 @@ class GoalWebContractTests(unittest.TestCase):
     def _persist_parent_goal_projection(
             self, session: ChatSession, bundle: GoalContractBundle, *,
             status: str, phase: str, next_action: str, reason: str,
-            revision: int = 4) -> str:
+            revision: int = 4,
+            last_grade: BinaryGrade | None = None,
+            evidence_refs: tuple[str, ...] = ()) -> str:
         parent_task_id = bundle.engineer_envelope.task_id
         task_status = {
             "running": "running",
@@ -2087,7 +2091,7 @@ class GoalWebContractTests(unittest.TestCase):
             progress_revision=1,
             stagnation_count=0,
             failure_count=0,
-            evidence_refs=(),
+            evidence_refs=evidence_refs,
             checkpoint_ref="cp-parent",
             reason=reason,
             failure_classification="",
@@ -2099,6 +2103,7 @@ class GoalWebContractTests(unittest.TestCase):
             handoff_confirmed=False,
             task_id=parent_task_id,
             task_generation=1,
+            last_grade=last_grade,
         )
         parent_request_id = WebGoalTaskAdapter.request_id_for(
             session.session_id, state.goal_id,
@@ -2118,7 +2123,7 @@ class GoalWebContractTests(unittest.TestCase):
         web_status = ("budget_exceeded" if status == "budget_exhausted"
                       else status)
         with session.lock:
-            session._goal.update(
+            goal_update = dict(
                 objective=state.objective,
                 acceptance=state.acceptance,
                 status=web_status,
@@ -2141,6 +2146,9 @@ class GoalWebContractTests(unittest.TestCase):
                 envelope_hash=bundle.envelope_hash,
                 handoff_id=bundle.handoff_id,
             )
+            if last_grade is not None:
+                goal_update["last_grade"] = last_grade.to_dict()
+            session._goal.update(**goal_update)
             self.assertTrue(session._persist_goal_locked())
         return parent_task_id
 
@@ -2338,6 +2346,245 @@ class GoalWebContractTests(unittest.TestCase):
             session, bundles, started["batch_id"], child_by_task,
             parent_task_id,
         )
+
+    @staticmethod
+    def _multi_bundle_grade(
+            bundle: GoalContractBundle, evidence_ref: str) -> BinaryGrade:
+        return BinaryGrade.from_envelope(
+            bundle.engineer_envelope,
+            (BinaryScore("exists", 1, (evidence_ref,)),),
+            "automated_check",
+        )
+
+    def _multi_bundle_adapter_fixture(
+            self, tmp: str, *,
+            sibling_required: tuple[str, str] = (
+                "bundle-evidence-1", "bundle-evidence-2",
+            ),
+            parent_required: tuple[str, ...] = ("tool_success",),
+    ) -> tuple[
+        _GoalRoutingSession,
+        tuple[GoalContractBundle, GoalContractBundle, GoalContractBundle],
+        GoalContractBundleSet,
+        WebGoalTaskAdapter,
+        RunResult,
+        list[dict[str, Any]],
+        dict[str, Any],
+    ]:
+        parent = self._bundle(
+            "multi-bundle-parent",
+            step_id="multi-step-parent",
+            path="workspace/parent.txt",
+            intent_id="multi-intent-parent",
+            required_evidence=parent_required,
+        )
+        siblings = tuple(
+            self._bundle(
+                f"multi-bundle-sibling-{index}",
+                step_id=f"multi-step-{index}",
+                path=f"workspace/sibling-{index}.txt",
+                intent_id=f"multi-intent-{index}",
+                required_evidence=(required,),
+            )
+            for index, required in enumerate(sibling_required, start=1)
+        )
+        bundles = (parent, *siblings)
+        bundle_set = GoalContractBundleSet(bundles)
+        children = []
+        for index, bundle in enumerate(siblings, start=1):
+            grade = self._multi_bundle_grade(
+                bundle, sibling_required[index - 1])
+            receipt = EngineerReceipt.issue(
+                batch_id="multi-bundle-siblings",
+                child_id=f"sibling-child-{index}",
+                envelope=bundle.engineer_envelope,
+                status="completed",
+                grade=grade,
+            )
+            children.append({
+                "child_id": receipt.child_id,
+                "task_id": receipt.task_id,
+                "generation": receipt.generation,
+                "envelope_hash": receipt.envelope_hash,
+                "status": receipt.status,
+                "receipt_hash": receipt.receipt_hash,
+                "receipt_authority": receipt.authority,
+                "grade": grade.to_dict(),
+            })
+        batch = {
+            "batch_id": "multi-bundle-siblings",
+            "session_id": "goal-routing-session",
+            "goal_id": "goal-web",
+            "proposal_id": "proposal-batch",
+            "status": "completed",
+            "bundle_set_hash": bundle_set.bundle_set_hash,
+            "task_ids": [
+                bundle.engineer_envelope.task_id for bundle in siblings
+            ],
+            "children": children,
+        }
+        batches = [batch]
+        session = _GoalRoutingSession()
+        session.workspace = Path(tmp)
+        session._runtime_tool_specs = {"read_file": WEB_TOOL_SPECS["read_file"]}
+        session._goal_proposal = {
+            "status": "approved",
+            "proposal_id": "proposal-batch",
+            "session_id": "goal-routing-session",
+            "goal_id": "goal-web",
+            "bundle_set_hash": bundle_set.bundle_set_hash,
+            "bundles": [bundle.to_dict() for bundle in bundles],
+        }
+        session.goal_contract_bundle_set = bundle_set
+        session.store = SimpleNamespace(
+            list_engineer_batches=lambda _session_id: batches)
+        adapter = WebGoalTaskAdapter(
+            session, goal_id="goal-web", prompt="multi bundle prompt",
+            contract_bundle=parent,
+        )
+        call = ToolCall(
+            "call-parent", "read_file", {"path": "workspace/parent.txt"},
+        )
+        result = RunResult(
+            status=RunStatus.COMPLETED,
+            messages=[{"role": "assistant", "content": "parent finished"}],
+            turns=1,
+            tool_calls=(call,),
+            tool_results=(ToolResult(
+                call_id="call-parent", name="read_file",
+                output="parent tool output",
+            ),),
+            run_id="run-multi-parent",
+        )
+        return session, bundles, bundle_set, adapter, result, batches, batch
+
+    def _multi_bundle_capability_fixture(
+            self, session: ChatSession, *, task_prefix: str,
+    ) -> tuple[
+        GoalContractBundle, GoalContractBundle, dict[str, Any],
+    ]:
+        profile = self._engineer_profile()
+        parent = self._bundle(
+            f"{task_prefix}-parent", profile,
+            step_id=f"{task_prefix}-parent-step",
+            path=f"workspace/{task_prefix}-parent.txt",
+            intent_id=f"{task_prefix}-parent-intent",
+        )
+        sibling = self._bundle(
+            f"{task_prefix}-sibling", profile,
+            step_id=f"{task_prefix}-sibling-step",
+            path=f"workspace/{task_prefix}-sibling.txt",
+            intent_id=f"{task_prefix}-sibling-intent",
+            required_evidence=("verifier:content-marker-check",),
+        )
+        proposal = self._persist_approved_batch_proposal(
+            session, (parent, sibling))
+        return parent, sibling, proposal
+
+    def _persist_completed_multi_bundle_batch(
+            self, session: ChatSession,
+            bundles: tuple[GoalContractBundle, ...],
+            proposal: Mapping[str, Any], batch_id: str,
+    ) -> dict[str, Any]:
+        profile = self._engineer_profile()
+        session.store.create_engineer_batch(
+            session.session_id, batch_id,
+            bundles[0].engineer_envelope.goal_id,
+            "parent-run", proposal["proposal_id"],
+            GoalContractBundleSet(bundles).bundle_set_hash,
+            [bundle.engineer_envelope.task_id for bundle in bundles],
+            status="starting",
+        )
+        running_children = []
+        receipts = []
+        reconciled_children = []
+        for index, bundle in enumerate(bundles):
+            envelope = bundle.engineer_envelope
+            child_id = f"multi-child-{index}"
+            running_children.append({
+                "child_id": child_id,
+                "task_id": envelope.task_id,
+                "generation": envelope.generation,
+                "envelope_hash": envelope.envelope_hash,
+                "prompt_profile_id": profile.prompt_id,
+                "prompt_profile_version": profile.prompt_version,
+                "prompt_profile_model_id": profile.model_id,
+                "prompt_profile_template_sha256": profile.template_sha256,
+                "status": "running",
+            })
+            grade = self._multi_bundle_grade(
+                bundle, envelope.required_evidence[0])
+            receipt = EngineerReceipt.issue(
+                batch_id=batch_id, child_id=child_id,
+                envelope=envelope, status="completed", grade=grade,
+            )
+            receipts.append(receipt)
+            reconciled_children.append({
+                "child_id": child_id,
+                "status": "completed",
+                "generation": envelope.generation,
+                "receipt_hash": receipt.receipt_hash,
+                "receipt_authority": receipt.authority,
+                "grade": receipt.grade.to_dict(),
+            })
+        session.store.update_engineer_batch(
+            session.session_id, batch_id, "running",
+            children=running_children, expected_status="starting")
+        reconciled = session.store.reconcile_engineer_batch(
+            session.session_id, batch_id,
+            children=reconciled_children,
+            expected_status="running",
+            evidence_allowlist={
+                receipt.child_id: receipt.evidence_refs
+                for receipt in receipts
+            },
+            rubric_hashes={
+                receipt.child_id: _rubric_hash(bundle.engineer_envelope)
+                for receipt, bundle in zip(receipts, bundles)
+            },
+            expected_generations={
+                receipt.child_id: receipt.generation
+                for receipt in receipts
+            },
+        )
+        self.assertEqual(reconciled["status"], "completed")
+        return reconciled
+
+    def _completed_multi_bundle_goal_fixture(
+            self, tmp: str) -> tuple[ChatSession, str, BinaryGrade]:
+        profile = self._engineer_profile()
+        parent = self._bundle(
+            "completed-commit-parent", profile,
+            step_id="completed-commit-parent-step",
+            path="workspace/completed-commit-parent.txt",
+            intent_id="completed-commit-parent-intent",
+            required_evidence=("tool_success",),
+        )
+        siblings = tuple(
+            self._bundle(
+                f"completed-commit-sibling-{index}", profile,
+                step_id=f"completed-commit-step-{index}",
+                path=f"workspace/completed-commit-sibling-{index}.txt",
+                intent_id=f"completed-commit-intent-{index}",
+                required_evidence=(f"bundle-evidence-{index}",),
+            )
+            for index in (1, 2)
+        )
+        bundles = (parent, *siblings)
+        session = ChatSession(
+            Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+        proposal = self._persist_approved_batch_proposal(session, bundles)
+        parent_grade = self._multi_bundle_grade(parent, "tool_success")
+        parent_task_id = self._persist_parent_goal_projection(
+            session, parent,
+            status="paused", phase="verification",
+            next_action="verify", reason="awaiting_engineer_batch",
+            last_grade=parent_grade,
+            evidence_refs=parent_grade.evidence_refs,
+        )
+        self._persist_completed_multi_bundle_batch(
+            session, bundles, proposal, "completed-commit-batch")
+        return session, parent_task_id, parent_grade
 
     @staticmethod
     def _parent_goal_projection_snapshot(
@@ -11753,6 +12000,11 @@ class GoalWebContractTests(unittest.TestCase):
             )
             bundle_set = GoalContractBundleSet(bundles)
             parent_bundle = bundles[0]
+            parent_grade = BinaryGrade.from_envelope(
+                parent_bundle.engineer_envelope,
+                (BinaryScore("exists", 1, (evidence_refs[0],)),),
+                "automated_check",
+            )
             descriptor = VerifierDescriptor(
                 "tests.parent_receipt", "1",
                 _rubric_hash(parent_bundle.engineer_envelope))
@@ -11797,7 +12049,8 @@ class GoalWebContractTests(unittest.TestCase):
                         acceptance=parent_bundle.intent_slice.acceptance,
                         status="paused", phase="verification",
                         next_action="verify", beat_count=0, generation=1,
-                        checkpoint_ref="cp-cross-process", evidence_refs=[],
+                        checkpoint_ref="cp-cross-process",
+                        evidence_refs=[evidence_refs[0]],
                         owner="advisor", run_id="parent-run",
                         reason="awaiting_verification", can_resume=True,
                         execution=None, task_id=task_id,
@@ -11806,7 +12059,7 @@ class GoalWebContractTests(unittest.TestCase):
                         intent_hash=parent_bundle.intent_hash,
                         envelope_hash=parent_bundle.envelope_hash,
                         handoff_id=parent_bundle.handoff_id,
-                        last_grade=None,
+                        last_grade=parent_grade.to_dict(),
                         verifier_descriptor=descriptor.to_dict(),
                     )
                     self.assertTrue(first._persist_goal_locked())
@@ -11826,10 +12079,16 @@ class GoalWebContractTests(unittest.TestCase):
                     envelope_hash=parent_bundle.envelope_hash,
                     handoff_id=parent_bundle.handoff_id,
                     task_id=task_id, task_generation=1,
-                    checkpoint_ref="cp-cross-process")
+                    checkpoint_ref="cp-cross-process",
+                    evidence_refs=(evidence_refs[0],),
+                    last_grade=parent_grade)
                 (first.journal_dir / "goal-state.json").write_text(
                     json.dumps(state.to_dict(), ensure_ascii=False),
                     encoding="utf-8")
+                self.assertTrue(
+                    first.store.commit_task_turn_with_goal_snapshot(
+                        task_id, 1, "running", "cp-cross-process",
+                        state.to_dict()))
                 with first.lock:
                     self.assertTrue(first._persist_goal_locked())
 
@@ -15910,6 +16169,1570 @@ class GoalWebContractTests(unittest.TestCase):
                 release.set()
                 if session.store is not None:
                     session.close(timeout=2.0)
+
+    def test_multi_bundle_parent_waits_for_siblings_before_verified_completion(self):
+        with TemporaryDirectory() as tmp:
+            (_session, bundles, _bundle_set, adapter,
+             result, batches, accepted_batch) = (
+                self._multi_bundle_adapter_fixture(tmp))
+            batches.clear()
+
+            decision = adapter.handle_result(result)
+
+            self.assertEqual(decision.status, "paused")
+            self.assertEqual(decision.phase, "verification")
+            self.assertEqual(decision.next_action, "verify")
+            self.assertEqual(decision.reason, "awaiting_engineer_batch")
+            self.assertFalse(decision.verified)
+            self.assertIsNotNone(decision.binary_grade)
+            self.assertEqual(decision.binary_grade.status, "accepted")
+            self.assertEqual(
+                decision.binary_grade.task_id,
+                bundles[0].engineer_envelope.task_id,
+            )
+            self.assertEqual(
+                decision.binary_grade.evidence_refs, ("tool_success",))
+
+            defect_reproduced = (
+                decision.status == "completed" and decision.verified)
+            self.assertFalse(defect_reproduced)
+
+            batches.append(accepted_batch)
+            completed = adapter.handle_result(result)
+
+            self.assertEqual(completed.status, "completed")
+            self.assertEqual(completed.phase, "done")
+            self.assertEqual(completed.reason, "verified")
+            self.assertTrue(completed.verified)
+            self.assertEqual(
+                set(completed.evidence_refs),
+                {"tool_success", "bundle-evidence-1", "bundle-evidence-2"},
+            )
+            self.assertEqual(completed.binary_grade.task_id,
+                             bundles[0].engineer_envelope.task_id)
+            self.assertEqual(
+                tuple(score.rubric_id
+                      for score in completed.binary_grade.item_scores),
+                ("exists",),
+            )
+            self.assertEqual(
+                completed.binary_grade.evidence_refs, ("tool_success",))
+            self.assertNotIn(
+                "bundle-evidence-1",
+                completed.binary_grade.to_dict()["evidence_refs"],
+            )
+
+    def test_multi_bundle_historical_foreign_proposal_does_not_block_current_batch(self):
+        for case in (
+                "old_proposal", "old_session", "old_proposal_and_session",
+                "corrupt_current_with_same_proposal_completed"):
+            with self.subTest(case=case), TemporaryDirectory() as tmp:
+                (_routing_session, _bundles, _bundle_set, adapter,
+                 result, batches, accepted_batch) = (
+                    self._multi_bundle_adapter_fixture(tmp))
+                historical = deepcopy(accepted_batch)
+                historical["batch_id"] = "multi-bundle-historical-siblings"
+                if case in {"old_proposal", "old_proposal_and_session"}:
+                    historical["proposal_id"] = "historical-proposal"
+                if case in {"old_session", "old_proposal_and_session"}:
+                    historical["session_id"] = "historical-session"
+                historical["status"] = (
+                    "completed"
+                    if case == "corrupt_current_with_same_proposal_completed"
+                    else "failed")
+                batches.append(historical)
+                if case == "corrupt_current_with_same_proposal_completed":
+                    accepted_batch["children"] = []
+
+                decision = adapter.handle_result(result)
+
+                if case == "corrupt_current_with_same_proposal_completed":
+                    self.assertEqual(decision.status, "paused")
+                    self.assertEqual(
+                        decision.reason, "awaiting_engineer_batch")
+                    self.assertFalse(decision.verified)
+                else:
+                    self.assertEqual(decision.status, "completed")
+                    self.assertEqual(decision.reason, "verified")
+                    self.assertTrue(decision.verified)
+                    self.assertIsNotNone(decision.binary_grade)
+                    self.assertEqual(decision.binary_grade.status, "accepted")
+
+    def test_multi_bundle_completion_rejects_uncovered_or_incomplete_batches(self):
+        with TemporaryDirectory() as tmp:
+            (_session, bundles, bundle_set, adapter,
+             result, batches, accepted_batch) = (
+                self._multi_bundle_adapter_fixture(tmp))
+
+            def assert_uncovered():
+                decision = adapter.handle_result(result)
+                self.assertEqual(decision.status, "paused")
+                self.assertEqual(decision.phase, "verification")
+                self.assertEqual(decision.reason, "awaiting_engineer_batch")
+                self.assertFalse(decision.verified)
+                self.assertIsNotNone(decision.binary_grade)
+                self.assertEqual(decision.binary_grade.status, "accepted")
+                self.assertEqual(
+                    decision.binary_grade.task_id,
+                    bundles[0].engineer_envelope.task_id,
+                )
+
+            missing = json.loads(json.dumps(accepted_batch))
+            missing["children"] = missing["children"][:1]
+            missing["task_ids"] = missing["task_ids"][:1]
+            with self.subTest(case="missing_sibling"):
+                batches[:] = [missing]
+                assert_uncovered()
+
+            for status in (
+                "starting", "running", "recovery_required",
+                "needs_reconciliation", "failed",
+            ):
+                batch = json.loads(json.dumps(accepted_batch))
+                batch["status"] = status
+                with self.subTest(batch_status=status):
+                    batches[:] = [batch]
+                    assert_uncovered()
+
+            for status in ("failed", "running", "needs_reconciliation"):
+                batch = json.loads(json.dumps(accepted_batch))
+                batch["children"][0]["status"] = status
+                with self.subTest(child_status=status):
+                    batches[:] = [batch]
+                    assert_uncovered()
+
+            wrong_hash = json.loads(json.dumps(accepted_batch))
+            wrong_hash["bundle_set_hash"] = "f" * 64
+            with self.subTest(case="wrong_bundle_set_hash"):
+                batches[:] = [wrong_hash]
+                assert_uncovered()
+
+            strict_batches = {
+                "missing_session_id": lambda batch: batch.pop("session_id"),
+                "foreign_session_id": lambda batch: batch.update(
+                    session_id="foreign-session"),
+                "missing_task_ids": lambda batch: batch.pop("task_ids"),
+                "mismatched_task_ids": lambda batch: batch.update(
+                    task_ids=[batch["task_ids"][0]]),
+                "duplicate_task_ids": lambda batch: batch.update(
+                    task_ids=[batch["task_ids"][0], batch["task_ids"][0]]),
+                "foreign_receipt_authority": lambda batch: batch["children"][0].update(
+                    receipt_authority="foreign-authority"),
+                "forged_receipt_hash": lambda batch: batch["children"][0].update(
+                    receipt_hash="f" * 64),
+            }
+            for label, mutate in strict_batches.items():
+                batch = json.loads(json.dumps(accepted_batch))
+                mutate(batch)
+                with self.subTest(case=label):
+                    batches[:] = [batch]
+                    assert_uncovered()
+
+            wrong_generation = json.loads(json.dumps(accepted_batch))
+            wrong_generation["children"][0]["generation"] = 2
+            with self.subTest(case="child_generation"):
+                batches[:] = [wrong_generation]
+                assert_uncovered()
+
+            wrong_envelope = json.loads(json.dumps(accepted_batch))
+            wrong_envelope["children"][0]["envelope_hash"] = "f" * 64
+            with self.subTest(case="child_envelope_hash"):
+                batches[:] = [wrong_envelope]
+                assert_uncovered()
+
+            failed_batch = json.loads(json.dumps(accepted_batch))
+            failed_batch["batch_id"] = "multi-bundle-failed"
+            failed_batch["status"] = "failed"
+            with self.subTest(case="failed_sibling_batch"):
+                batches[:] = [accepted_batch, failed_batch]
+                assert_uncovered()
+
+            self.assertEqual(
+                accepted_batch["bundle_set_hash"],
+                bundle_set.bundle_set_hash,
+            )
+
+    def test_multi_bundle_completion_rejects_unverifiable_child_grades(self):
+        with TemporaryDirectory() as tmp:
+            (_session, bundles, _bundle_set, adapter,
+             result, batches, accepted_batch) = (
+                self._multi_bundle_adapter_fixture(tmp))
+            first_bundle = bundles[1]
+
+            def assert_uncovered(batch, label):
+                with self.subTest(case=label):
+                    batches[:] = [batch]
+                    decision = adapter.handle_result(result)
+                    self.assertEqual(decision.status, "paused")
+                    self.assertEqual(decision.reason,
+                                     "awaiting_engineer_batch")
+                    self.assertFalse(decision.verified)
+                    self.assertEqual(
+                        decision.binary_grade.task_id,
+                        bundles[0].engineer_envelope.task_id,
+                    )
+
+            rejected = self._multi_bundle_grade(
+                first_bundle, "bundle-evidence-1").to_dict()
+            rejected["item_scores"] = [{
+                "rubric_id": "exists", "score": 0, "evidence_refs": [],
+            }]
+            rejected["status"] = "rejected"
+            rejected["evidence_refs"] = []
+            batch = json.loads(json.dumps(accepted_batch))
+            batch["children"][0]["grade"] = rejected
+            assert_uncovered(batch, "grade_rejected")
+
+            needs_reconciliation = self._multi_bundle_grade(
+                first_bundle, "bundle-evidence-1").to_dict()
+            needs_reconciliation["item_scores"][0]["evidence_refs"] = []
+            needs_reconciliation["status"] = "needs_reconciliation"
+            needs_reconciliation["evidence_refs"] = []
+            batch = json.loads(json.dumps(accepted_batch))
+            batch["children"][0]["grade"] = needs_reconciliation
+            assert_uncovered(batch, "grade_needs_reconciliation")
+
+            for field, value in (
+                ("goal_id", "foreign-goal"),
+                ("task_id", first_bundle.engineer_envelope.task_id + "-other"),
+                ("envelope_hash", "f" * 64),
+                ("generation", 2),
+                ("rubric_hash", "f" * 64),
+            ):
+                batch = json.loads(json.dumps(accepted_batch))
+                batch["children"][0]["grade"][field] = value
+                assert_uncovered(batch, f"grade_{field}")
+
+            batch = json.loads(json.dumps(accepted_batch))
+            batch["children"][0]["grade"]["evidence_refs"] = []
+            assert_uncovered(batch, "grade_not_recomputable")
+
+            batch = json.loads(json.dumps(accepted_batch))
+            batch["children"][0]["receipt_hash"] = ""
+            assert_uncovered(batch, "empty_receipt_hash")
+
+    def test_multi_bundle_completion_applies_explicit_batch_verifier_gate(self):
+        with TemporaryDirectory() as tmp:
+            (session, bundles, _bundle_set, adapter,
+             result, batches, _accepted_batch) = (
+                self._multi_bundle_adapter_fixture(
+                    tmp,
+                    sibling_required=(
+                        "verifier:sibling-check", "bundle-evidence-2",
+                    ),
+                ))
+
+            waiting = adapter.handle_result(result)
+            self.assertEqual(waiting.status, "paused")
+            self.assertEqual(waiting.reason, "awaiting_verification")
+            self.assertFalse(waiting.verified)
+            self.assertEqual(waiting.binary_grade.status, "accepted")
+
+            session.engineer_batch_verifier = lambda _projection: {
+                "verified": False, "evidence_refs": [],
+            }
+            refused = adapter.handle_result(result)
+            self.assertEqual(refused.status, "paused")
+            self.assertEqual(refused.reason, "awaiting_verification")
+            self.assertFalse(refused.verified)
+            self.assertEqual(refused.binary_grade.status, "accepted")
+
+            session.engineer_batch_verifier = lambda _projection: {
+                "verified": True, "evidence_refs": ["unbound:claim"],
+            }
+            unbound = adapter.handle_result(result)
+            self.assertEqual(unbound.status, "paused")
+            self.assertEqual(unbound.reason, "awaiting_verification")
+            self.assertFalse(unbound.verified)
+
+            calls = []
+
+            def verifier(projection):
+                calls.append(projection)
+                return {
+                    "verified": True,
+                    "evidence_refs": ["verifier:sibling-check"],
+                }
+
+            session.engineer_batch_verifier = verifier
+            completed = adapter.handle_result(result)
+            self.assertEqual(completed.status, "completed")
+            self.assertTrue(completed.verified)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(
+                set(completed.evidence_refs),
+                {
+                    "tool_success", "verifier:sibling-check",
+                    "bundle-evidence-2",
+                },
+            )
+            self.assertEqual(
+                completed.binary_grade.task_id,
+                bundles[0].engineer_envelope.task_id,
+            )
+            self.assertEqual(
+                tuple(score.rubric_id
+                      for score in completed.binary_grade.item_scores),
+                ("exists",),
+            )
+            self.assertNotIn(
+                "bundle-evidence-2",
+                completed.binary_grade.to_dict()["evidence_refs"],
+            )
+            self.assertNotIn("grade", calls[0]["batches"][0]["children"][0])
+            self.assertNotIn("tool_output", json.dumps(calls[0]))
+
+            tampered = json.loads(json.dumps(batches[0]))
+            tampered["children"][0]["grade"]["goal_id"] = "foreign-goal"
+            batches[:] = [tampered]
+            calls.clear()
+            rejected = adapter.handle_result(result)
+            self.assertEqual(rejected.status, "paused")
+            self.assertEqual(rejected.reason, "awaiting_engineer_batch")
+            self.assertFalse(rejected.verified)
+            self.assertEqual(calls, [])
+
+    def test_multi_bundle_parent_verifier_cannot_skip_sibling_evidence(self):
+        with TemporaryDirectory() as tmp:
+            (session, bundles, _bundle_set, adapter,
+             result, batches, accepted_batch) = (
+                self._multi_bundle_adapter_fixture(tmp))
+            session.goal_verifier = lambda _result: {
+                "verified": True,
+                "evidence_refs": ["tool_success"],
+            }
+            batches.clear()
+
+            waiting = adapter.handle_result(result)
+            self.assertEqual(waiting.status, "paused")
+            self.assertEqual(waiting.reason, "awaiting_engineer_batch")
+            self.assertFalse(waiting.verified)
+            self.assertEqual(waiting.binary_grade.status, "accepted")
+            self.assertEqual(
+                waiting.binary_grade.task_id,
+                bundles[0].engineer_envelope.task_id,
+            )
+
+            batches.append(accepted_batch)
+            completed = adapter.handle_result(result)
+            self.assertEqual(completed.status, "completed")
+            self.assertTrue(completed.verified)
+            self.assertEqual(
+                set(completed.evidence_refs),
+                {"tool_success", "bundle-evidence-1", "bundle-evidence-2"},
+            )
+            self.assertEqual(
+                completed.binary_grade.task_id,
+                bundles[0].engineer_envelope.task_id,
+            )
+            self.assertEqual(
+                completed.binary_grade.evidence_refs, ("tool_success",))
+
+    def test_multi_bundle_batch_verifier_can_close_parent_verifier_obligation(self):
+        with TemporaryDirectory() as tmp:
+            (session, bundles, _bundle_set, adapter,
+             result, _batches, _accepted_batch) = (
+                self._multi_bundle_adapter_fixture(
+                    tmp,
+                    parent_required=("verifier:parent-check",),
+                    sibling_required=(
+                        "verifier:parent-check", "bundle-evidence-2",
+                    ),
+                ))
+
+            waiting = adapter.handle_result(result)
+            self.assertEqual(waiting.status, "paused")
+            self.assertEqual(waiting.reason, "awaiting_verification")
+            self.assertFalse(waiting.verified)
+            self.assertIsNone(waiting.binary_grade)
+
+            session.engineer_batch_verifier = lambda _projection: {
+                "verified": True,
+                "evidence_refs": ["verifier:parent-check"],
+            }
+            completed = adapter.handle_result(result)
+
+            self.assertEqual(completed.status, "completed")
+            self.assertTrue(completed.verified)
+            self.assertEqual(
+                set(completed.evidence_refs),
+                {"verifier:parent-check", "bundle-evidence-2"},
+            )
+            self.assertEqual(
+                completed.binary_grade.task_id,
+                bundles[0].engineer_envelope.task_id,
+            )
+            self.assertEqual(
+                completed.binary_grade.evidence_refs,
+                ("verifier:parent-check",),
+            )
+            self.assertEqual(
+                tuple(score.rubric_id
+                      for score in completed.binary_grade.item_scores),
+                ("exists",),
+            )
+
+    def test_multi_bundle_required_verifier_ref_must_reach_final_evidence(self):
+        with TemporaryDirectory() as tmp:
+            (session, bundles, _bundle_set, adapter,
+             result, batches, _accepted_batch) = (
+                self._multi_bundle_adapter_fixture(tmp))
+            parent = bundles[0]
+            envelope = replace(
+                parent.engineer_envelope,
+                required_evidence=("tool_success", "verifier:required-check"),
+                envelope_hash="",
+            )
+            parent = GoalContractBundle(
+                parent.intent_slice, envelope, parent.context_handoff)
+            session.goal_contract_bundle_set = GoalContractBundleSet(
+                (parent, *bundles[1:]))
+            adapter.contract_bundle = parent
+            batches[0]["bundle_set_hash"] = (
+                session.goal_contract_bundle_set.bundle_set_hash)
+            session._goal_proposal["bundle_set_hash"] = (
+                session.goal_contract_bundle_set.bundle_set_hash)
+            session.engineer_batch_verifier = lambda _projection: {
+                "verified": True, "evidence_refs": ["bundle-evidence-1"],
+            }
+
+            decision = adapter.handle_result(result)
+
+            self.assertEqual(decision.status, "paused")
+            self.assertEqual(decision.reason, "awaiting_verification")
+            self.assertFalse(decision.verified)
+            self.assertIsNotNone(decision.binary_grade)
+            self.assertEqual(decision.binary_grade.status, "accepted")
+            self.assertNotIn("verifier:required-check", decision.evidence_refs)
+
+    def test_multi_bundle_over_limit_sibling_evidence_is_bounded_on_verifier_refusal(self):
+        with TemporaryDirectory() as tmp:
+            (session, bundles, _bundle_set, adapter,
+             result, batches, accepted_batch) = (
+                self._multi_bundle_adapter_fixture(tmp))
+            mutated = json.loads(json.dumps(accepted_batch))
+            for index, child in enumerate(mutated["children"], start=1):
+                bundle = bundles[index]
+                required = bundle.engineer_envelope.required_evidence[0]
+                refs = tuple(sorted({
+                    required,
+                    *(f"sibling-overflow-{index}-{offset}" for offset in range(40)),
+                }))
+                grade = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope,
+                    (BinaryScore("exists", 1, refs),),
+                    "automated_check",
+                )
+                receipt = EngineerReceipt.issue(
+                    batch_id=mutated["batch_id"],
+                    child_id=child["child_id"],
+                    envelope=bundle.engineer_envelope,
+                    status="completed",
+                    grade=grade,
+                )
+                child["grade"] = grade.to_dict()
+                child["receipt_hash"] = receipt.receipt_hash
+                child["receipt_authority"] = receipt.authority
+            batches[:] = [mutated]
+            session.engineer_batch_verifier = lambda _projection: {
+                "verified": False, "evidence_refs": [],
+            }
+
+            decision = adapter.handle_result(result)
+
+            self.assertEqual(decision.status, "paused")
+            self.assertEqual(decision.reason, "awaiting_verification")
+            self.assertFalse(decision.verified)
+            self.assertEqual(decision.evidence_refs, ())
+
+    def test_multi_bundle_sibling_tool_success_cannot_synthesize_parent_grade(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundles, _bundle_set, adapter,
+             result, _batches, _accepted_batch) = (
+                self._multi_bundle_adapter_fixture(
+                    tmp,
+                    parent_required=("tool_success",),
+                    sibling_required=(
+                        "tool_success", "bundle-evidence-2",
+                    ),
+                ))
+            result = replace(result, tool_calls=(), tool_results=())
+            session.engineer_batch_verifier = lambda _projection: {
+                "verified": True, "evidence_refs": ["tool_success"],
+            }
+
+            decision = adapter.handle_result(result)
+
+            self.assertEqual(decision.status, "paused")
+            self.assertEqual(decision.reason, "awaiting_verification")
+            self.assertFalse(decision.verified)
+            self.assertIsNone(decision.binary_grade)
+            self.assertNotEqual(
+                getattr(decision.binary_grade, "status", None), "accepted")
+
+    def test_multi_bundle_foreign_proposal_blocks_adapter_and_recovery(self):
+        with TemporaryDirectory() as tmp:
+            (_routing_session, _bundles, _bundle_set, adapter,
+             result, _batches, accepted_batch) = (
+                self._multi_bundle_adapter_fixture(tmp))
+            accepted_batch["proposal_id"] = "foreign-proposal"
+
+            decision = adapter.handle_result(result)
+
+            self.assertNotEqual(decision.status, "completed")
+
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "foreign-proposal-parent", profile,
+                step_id="foreign-proposal-parent-step",
+                path="workspace/foreign-proposal-parent.txt",
+                intent_id="foreign-proposal-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"foreign-proposal-sibling-{index}", profile,
+                    step_id=f"foreign-proposal-step-{index}",
+                    path=f"workspace/foreign-proposal-sibling-{index}.txt",
+                    intent_id=f"foreign-proposal-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                parent_grade = self._multi_bundle_grade(
+                    parent, "tool_success")
+                self._persist_parent_goal_projection(
+                    session, parent,
+                    status="paused", phase="verification",
+                    next_action="verify",
+                    reason="awaiting_engineer_batch",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs,
+                )
+                completed = self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "foreign-proposal-batch")
+                foreign = json.loads(json.dumps(completed))
+                foreign["proposal_id"] = "foreign-proposal"
+
+                with patch.object(
+                        session.store, "list_engineer_batches",
+                        return_value=[foreign]):
+                    recovered = session.goal_action({
+                        "action": "recover", "owner": "foreign-proposal",
+                    })
+
+                self.assertFalse(recovered["ok"])
+                self.assertEqual(
+                    recovered["error_code"],
+                    "engineer_batch_verification_incomplete",
+                )
+                self.assertNotEqual(recovered["goal"]["status"], "completed")
+            finally:
+                session.close()
+
+    def test_recovery_downgrades_multi_bundle_evidence_overflow(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "overflow-parent", profile,
+                step_id="overflow-parent-step",
+                path="workspace/overflow-parent.txt",
+                intent_id="overflow-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"overflow-sibling-{index}", profile,
+                    step_id=f"overflow-step-{index}",
+                    path=f"workspace/overflow-sibling-{index}.txt",
+                    intent_id=f"overflow-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                parent_grade = self._multi_bundle_grade(
+                    parent, "tool_success")
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="completed", phase="done",
+                    next_action="", reason="verified",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs,
+                )
+                completed = self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "overflow-batch")
+                mutated = json.loads(json.dumps(completed))
+                for index, child in enumerate(mutated["children"]):
+                    bundle = bundles[index]
+                    required = bundle.engineer_envelope.required_evidence[0]
+                    refs = tuple(sorted({
+                        required,
+                        *(f"overflow-{index}-{offset}"
+                          for offset in range(30)),
+                    }))
+                    grade = BinaryGrade.from_envelope(
+                        bundle.engineer_envelope,
+                        (BinaryScore("exists", 1, refs),),
+                        "automated_check",
+                    )
+                    receipt = EngineerReceipt.issue(
+                        batch_id=mutated["batch_id"],
+                        child_id=child["child_id"],
+                        envelope=bundle.engineer_envelope,
+                        status="completed",
+                        grade=grade,
+                    )
+                    child["grade"] = grade.to_dict()
+                    child["receipt_hash"] = receipt.receipt_hash
+                    child["receipt_authority"] = receipt.authority
+
+                with patch.object(
+                        session.store, "list_engineer_batches",
+                        return_value=[mutated]):
+                    recovered = session.goal_action({
+                        "action": "recover", "owner": "overflow-recovery",
+                    })
+
+                self.assertFalse(recovered["ok"])
+                self.assertEqual(
+                    recovered["error_code"],
+                    "engineer_batch_verification_incomplete",
+                )
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "paused")
+                self.assertEqual(state.phase, "verification")
+                self.assertEqual(state.reason, "awaiting_verification")
+                self.assertEqual(state.last_grade.to_dict(), parent_grade.to_dict())
+                self.assertLessEqual(len(state.evidence_refs), 64)
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "running",
+                )
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "paused")
+            finally:
+                session.close()
+
+    def test_recovery_downgrades_completed_multi_bundle_verifier_overflow_preserving_state_refs(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "verifier-overflow-parent", profile,
+                step_id="verifier-overflow-parent-step",
+                path="workspace/verifier-overflow-parent.txt",
+                intent_id="verifier-overflow-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"verifier-overflow-sibling-{index}", profile,
+                    step_id=f"verifier-overflow-step-{index}",
+                    path=f"workspace/verifier-overflow-sibling-{index}.txt",
+                    intent_id=f"verifier-overflow-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                parent_refs = tuple(sorted((
+                    "tool_success",
+                    *(f"parent-evidence-{index}" for index in range(32)),
+                )))
+                parent_grade = BinaryGrade.from_envelope(
+                    parent.engineer_envelope,
+                    (BinaryScore("exists", 1, parent_refs),),
+                    "automated_check",
+                )
+                original_state_refs = tuple(
+                    f"state-evidence-{index}" for index in range(32))
+                self.assertLessEqual(len(parent_grade.evidence_refs), 64)
+                self.assertLessEqual(len(original_state_refs), 64)
+                self.assertGreater(
+                    len(set(parent_grade.evidence_refs)
+                        | set(original_state_refs)), 64)
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="completed", phase="done",
+                    next_action="", reason="verified",
+                    last_grade=parent_grade,
+                    evidence_refs=original_state_refs,
+                )
+                self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "verifier-overflow-batch")
+
+                verifier_calls = []
+
+                def verifier(_projection):
+                    verifier_calls.append(1)
+                    return {"verified": False, "evidence_refs": []}
+
+                session.engineer_batch_verifier = verifier
+                completion_statuses = []
+
+                def evaluate_completion(*args, **kwargs):
+                    completion = _evaluate_multi_bundle_completion(
+                        *args, **kwargs)
+                    completion_statuses.append(
+                        None if completion is None else completion.status)
+                    return completion
+
+                with patch(
+                        "harness.tools.web_chat.server._evaluate_multi_bundle_completion",
+                        side_effect=evaluate_completion):
+                    recovered = session.goal_action({
+                        "action": "recover", "owner": "verifier-overflow",
+                    })
+
+                self.assertIn("awaiting_verification", completion_statuses)
+                self.assertEqual(verifier_calls, [1])
+                self.assertFalse(recovered["ok"])
+                self.assertEqual(
+                    recovered["error_code"],
+                    "engineer_batch_verification_incomplete",
+                )
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "paused")
+                self.assertEqual(state.phase, "verification")
+                self.assertEqual(state.next_action, "verify")
+                self.assertEqual(state.reason, "awaiting_verification")
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+                self.assertLessEqual(len(state.evidence_refs), 64)
+                self.assertEqual(set(state.evidence_refs),
+                                 set(original_state_refs))
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "running",
+                )
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "paused")
+            finally:
+                session.close()
+
+    def test_recovery_preserves_rejected_parent_grade_when_web_projection_is_stale_completed(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "rejected-parent", profile,
+                step_id="rejected-parent-step",
+                path="workspace/rejected-parent.txt",
+                intent_id="rejected-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"rejected-sibling-{index}", profile,
+                    step_id=f"rejected-step-{index}",
+                    path=f"workspace/rejected-sibling-{index}.txt",
+                    intent_id=f"rejected-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                rejected_parent = BinaryGrade.from_envelope(
+                    parent.engineer_envelope,
+                    (BinaryScore("exists", 0, ()),),
+                    "automated_check",
+                )
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_verification",
+                    last_grade=rejected_parent,
+                )
+                with session.lock:
+                    session._goal.update(
+                        status="completed", phase="done", next_action="",
+                        reason="verified", can_resume=False)
+                    self.assertTrue(session._persist_goal_locked())
+                self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "rejected-parent-batch")
+                session.engineer_batch_verifier = lambda _projection: {
+                    "verified": True, "evidence_refs": ["tool_success"],
+                }
+
+                recovered = session.goal_action({
+                    "action": "recover", "owner": "rejected-parent",
+                })
+
+                self.assertFalse(recovered["ok"])
+                self.assertEqual(
+                    recovered["error_code"],
+                    "engineer_batch_verification_incomplete",
+                )
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "paused")
+                self.assertEqual(state.phase, "verification")
+                self.assertEqual(state.reason, "awaiting_verification")
+                self.assertEqual(
+                    state.last_grade.to_dict(), rejected_parent.to_dict())
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "running",
+                )
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "paused")
+            finally:
+                session.close()
+
+    def test_waiting_multi_bundle_without_parent_grade_finalizes_late_batch(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "late-no-grade-parent", profile,
+                step_id="late-no-grade-parent-step",
+                path="workspace/late-no-grade-parent.txt",
+                intent_id="late-no-grade-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"late-no-grade-sibling-{index}", profile,
+                    step_id=f"late-no-grade-step-{index}",
+                    path=f"workspace/late-no-grade-sibling-{index}.txt",
+                    intent_id=f"late-no-grade-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_engineer_batch")
+                session.engineer_batch_verifier = lambda _projection: {
+                    "verified": True, "evidence_refs": ["tool_success"],
+                }
+                self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "late-no-grade-batch")
+
+                self.assertTrue(session._finalize_verified_engineer_goal())
+
+                snapshot = session.store.get_goal_snapshot(parent_task_id)
+                state = GoalState.from_dict(snapshot["state"])
+                self.assertEqual(state.status, "completed")
+                self.assertIsNotNone(state.last_grade)
+                self.assertEqual(state.last_grade.status, "accepted")
+                self.assertEqual(
+                    json.loads(
+                        (session.journal_dir / "goal-state.json").read_text(
+                            encoding="utf-8"))["last_grade"]["status"],
+                    "accepted",
+                )
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "completed",
+                )
+            finally:
+                session.close()
+
+    def test_completed_multi_bundle_snapshot_without_parent_grade_downgrades(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "completed-no-grade-parent", profile,
+                step_id="completed-no-grade-parent-step",
+                path="workspace/completed-no-grade-parent.txt",
+                intent_id="completed-no-grade-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"completed-no-grade-sibling-{index}", profile,
+                    step_id=f"completed-no-grade-step-{index}",
+                    path=f"workspace/completed-no-grade-sibling-{index}.txt",
+                    intent_id=f"completed-no-grade-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                self._persist_approved_batch_proposal(session, bundles)
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="completed", phase="done", next_action="",
+                    reason="verified")
+
+                recovered = session.goal_action({
+                    "action": "recover", "owner": "completed-no-grade",
+                })
+
+                self.assertFalse(recovered["ok"])
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "paused")
+                self.assertEqual(state.phase, "verification")
+                self.assertEqual(state.reason, "awaiting_verification")
+                self.assertIsNone(state.last_grade)
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "running",
+                )
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "paused")
+                self.assertIsNone(
+                    json.loads(
+                        (session.journal_dir / "goal-state.json").read_text(
+                            encoding="utf-8"))["last_grade"])
+            finally:
+                session.close()
+
+    def test_multi_bundle_entry_points_require_sibling_verifier_capability(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                parent, _sibling, proposal = (
+                    self._multi_bundle_capability_fixture(
+                        session, task_prefix="capability-entry"))
+                session._goal = None
+
+                with patch.object(
+                        session, "_start_durable_goal",
+                        side_effect=AssertionError("missing verifier started Goal")):
+                    start_blocked = session.goal_action({
+                        "action": "start",
+                        "proposal_id": proposal["proposal_id"],
+                        "objective": parent.intent_slice.objective,
+                        "acceptance": parent.intent_slice.acceptance,
+                    })
+                self.assertFalse(start_blocked["ok"])
+                self.assertEqual(
+                    start_blocked["error_code"], "verifier_required")
+                self.assertIsNone(session._goal)
+
+                session._goal = {
+                    "goal_id": parent.engineer_envelope.goal_id,
+                    "objective": parent.intent_slice.objective,
+                    "acceptance": parent.intent_slice.acceptance,
+                    "status": "paused", "phase": "verification",
+                    "next_action": "verify", "generation": 1,
+                    "can_resume": True, "reason": "awaiting_engineer_batch",
+                    "contract_bound": True,
+                    "intent_hash": parent.intent_hash,
+                    "envelope_hash": parent.envelope_hash,
+                    "handoff_id": parent.handoff_id,
+                }
+                with patch.object(
+                        session, "_start_durable_goal",
+                        side_effect=AssertionError("missing verifier resumed Goal")):
+                    resume_blocked = session.goal_action({
+                        "action": "resume", "message": "continue",
+                    })
+                self.assertFalse(resume_blocked["ok"])
+                self.assertEqual(
+                    resume_blocked["error_code"], "verifier_required")
+                self.assertEqual(session._goal["generation"], 1)
+                self.assertEqual(session._goal["status"], "paused")
+
+                with patch.object(
+                        session, "_publish_goal_svip_blocked",
+                        return_value=None):
+                    accepted, error = session._start_durable_goal("continue")
+                self.assertFalse(accepted)
+                self.assertIn("verifier", error)
+                self.assertEqual(session._goal["status"], "paused")
+            finally:
+                session.close()
+
+    def test_multi_bundle_manual_reconcile_requires_sibling_verifier_capability(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                parent, _sibling, _proposal = (
+                    self._multi_bundle_capability_fixture(
+                        session, task_prefix="capability-reconcile"))
+                task_id = parent.engineer_envelope.task_id
+                checkpoint = "cp-multi-reconcile-verifier"
+                session.store.create_task(
+                    session.session_id, task_id,
+                    f"web-goal-request:{session.session_id}:"
+                    f"{parent.engineer_envelope.goal_id}",
+                    {"max_tokens": 1000}, status="needs_reconciliation",
+                    checkpoint_ref=checkpoint)
+                state = GoalState(
+                    status="needs_reconciliation",
+                    goal_id=parent.engineer_envelope.goal_id,
+                    objective=parent.intent_slice.objective,
+                    acceptance=parent.intent_slice.acceptance,
+                    phase="reconciliation", next_action="reconcile",
+                    reason="runtime_start_intent",
+                    intent_hash=parent.intent_hash,
+                    envelope_hash=parent.envelope_hash,
+                    handoff_id=parent.handoff_id,
+                    task_id=task_id, task_generation=1,
+                    pending_task_start={
+                        "task_id": task_id, "generation": 1,
+                        "checkpoint_ref": checkpoint,
+                        "reason": "runtime_start_intent",
+                    },
+                )
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(state.to_dict(), ensure_ascii=False),
+                    encoding="utf-8")
+                session._goal = {
+                    "goal_id": parent.engineer_envelope.goal_id,
+                    "generation": 1, "contract_bound": True,
+                    "status": "needs_reconciliation",
+                    "phase": "reconciliation",
+                    "next_action": "reconcile", "can_resume": False,
+                    "reason": "runtime_start_intent",
+                    "objective": parent.intent_slice.objective,
+                    "acceptance": parent.intent_slice.acceptance,
+                    "task_id": task_id,
+                    "task_status": "needs_reconciliation",
+                    "task_generation": 1,
+                    "intent_hash": parent.intent_hash,
+                    "envelope_hash": parent.envelope_hash,
+                    "handoff_id": parent.handoff_id,
+                }
+
+                blocked = session.goal_action({
+                    "action": "continue_after_reconciliation",
+                    "confirmed": True,
+                    "evidence": "operator confirmed read-only result",
+                })
+
+                self.assertFalse(blocked["ok"])
+                self.assertEqual(blocked["error_code"], "verifier_required")
+                self.assertEqual(
+                    session.store.get_task(task_id)["status"],
+                    "needs_reconciliation",
+                )
+                self.assertEqual(
+                    GoalState.from_dict(json.loads(
+                        (session.journal_dir / "goal-state.json").read_text(
+                            encoding="utf-8"))).to_dict(),
+                    state.to_dict(),
+                )
+            finally:
+                session.close()
+
+    def test_late_multi_bundle_batch_finalizes_from_parent_last_grade(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "late-multi-parent", profile,
+                step_id="late-multi-parent-step",
+                path="workspace/late-parent.txt",
+                intent_id="late-multi-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"late-multi-sibling-{index}", profile,
+                    step_id=f"late-multi-step-{index}",
+                    path=f"workspace/late-sibling-{index}.txt",
+                    intent_id=f"late-multi-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            model = _FakeModel()
+            session = ChatSession(
+                Path(tmp), adapter=model, executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                parent_grade = self._multi_bundle_grade(
+                    parent, "tool_success")
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="paused", phase="verification",
+                    next_action="verify",
+                    reason="awaiting_engineer_batch",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs,
+                )
+                self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "late-multi-batch")
+
+                self.assertTrue(session._finalize_verified_engineer_goal())
+
+                snapshot = session.store.get_goal_snapshot(parent_task_id)
+                self.assertIsNotNone(snapshot)
+                state = GoalState.from_dict(snapshot["state"])
+                self.assertEqual(state.status, "completed")
+                self.assertEqual(state.reason, "verified")
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+                self.assertEqual(
+                    state.evidence_refs,
+                    ("bundle-evidence-1", "bundle-evidence-2",
+                     "tool_success"),
+                )
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "completed",
+                )
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "completed")
+                self.assertEqual(model.calls, 0)
+            finally:
+                session.close()
+
+    def test_late_multi_bundle_goal_enforces_batch_verifier_gate(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "late-gate-parent", profile,
+                step_id="late-gate-parent-step",
+                path="workspace/late-gate-parent.txt",
+                intent_id="late-gate-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = (
+                self._bundle(
+                    "late-gate-sibling-1", profile,
+                    step_id="late-gate-step-1",
+                    path="workspace/late-gate-sibling-1.txt",
+                    intent_id="late-gate-intent-1",
+                    required_evidence=("verifier:sibling-check",),
+                ),
+                self._bundle(
+                    "late-gate-sibling-2", profile,
+                    step_id="late-gate-step-2",
+                    path="workspace/late-gate-sibling-2.txt",
+                    intent_id="late-gate-intent-2",
+                    required_evidence=("bundle-evidence-2",),
+                ),
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                parent_grade = self._multi_bundle_grade(
+                    parent, "tool_success")
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="paused", phase="verification",
+                    next_action="verify",
+                    reason="awaiting_verification",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs,
+                )
+                self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "late-gate-batch")
+
+                self.assertFalse(
+                    session._finalize_verified_engineer_goal())
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "paused")
+                self.assertEqual(state.reason, "awaiting_verification")
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+
+                session.engineer_batch_verifier = lambda _projection: {
+                    "verified": False, "evidence_refs": [],
+                }
+                self.assertFalse(
+                    session._finalize_verified_engineer_goal())
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "running",
+                )
+
+                session.engineer_batch_verifier = lambda _projection: {
+                    "verified": True,
+                    "evidence_refs": ["verifier:sibling-check"],
+                }
+                self.assertTrue(
+                    session._finalize_verified_engineer_goal())
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "completed")
+                self.assertEqual(
+                    set(state.evidence_refs),
+                    {
+                        "tool_success", "verifier:sibling-check",
+                        "bundle-evidence-2",
+                    },
+                )
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+            finally:
+                session.close()
+
+    def test_recovery_downgrades_incomplete_completed_multi_bundle_snapshot(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "snapshot-multi-parent", profile,
+                step_id="snapshot-multi-parent-step",
+                path="workspace/snapshot-parent.txt",
+                intent_id="snapshot-multi-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"snapshot-multi-sibling-{index}", profile,
+                    step_id=f"snapshot-multi-step-{index}",
+                    path=f"workspace/snapshot-sibling-{index}.txt",
+                    intent_id=f"snapshot-multi-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    session, bundles)
+                parent_grade = self._multi_bundle_grade(
+                    parent, "tool_success")
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="completed", phase="done",
+                    next_action="", reason="verified",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs,
+                )
+
+                recovered = session.goal_action({
+                    "action": "recover", "owner": "snapshot-multi",
+                })
+
+                self.assertFalse(recovered["ok"])
+                self.assertEqual(
+                    recovered["error_code"],
+                    "engineer_batch_verification_incomplete",
+                )
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "paused")
+                self.assertEqual(state.phase, "verification")
+                self.assertEqual(state.next_action, "verify")
+                self.assertEqual(state.reason, "awaiting_engineer_batch")
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "running",
+                )
+                self.assertEqual(
+                    session.goal_snapshot()["goal"]["status"], "paused")
+
+                self._persist_completed_multi_bundle_batch(
+                    session, bundles, proposal, "snapshot-multi-batch")
+                self.assertTrue(session._finalize_verified_engineer_goal())
+
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "completed")
+                self.assertEqual(state.reason, "verified")
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+                self.assertEqual(
+                    state.evidence_refs,
+                    ("bundle-evidence-1", "bundle-evidence-2",
+                     "tool_success"),
+                )
+            finally:
+                session.close()
+
+    def test_recovery_continues_after_normalizing_waiting_multi_bundle_reason(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "waiting-multi-parent", profile,
+                step_id="waiting-multi-parent-step",
+                path="workspace/waiting-parent.txt",
+                intent_id="waiting-multi-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"waiting-multi-sibling-{index}", profile,
+                    step_id=f"waiting-multi-step-{index}",
+                    path=f"workspace/waiting-sibling-{index}.txt",
+                    intent_id=f"waiting-multi-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor())
+            try:
+                self._persist_approved_batch_proposal(session, bundles)
+                parent_grade = self._multi_bundle_grade(
+                    parent, "tool_success")
+                parent_task_id = self._persist_parent_goal_projection(
+                    session, parent,
+                    status="paused", phase="verification",
+                    next_action="verify",
+                    reason="awaiting_verification",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs,
+                )
+                session.engineer_batch_verifier = lambda _projection: {
+                    "verified": True, "evidence_refs": ["tool_success"],
+                }
+
+                with patch.object(
+                        session, "recover_session",
+                        return_value={
+                            "ok": True,
+                            "recovery": {"kind": "session"},
+                        }) as recover, patch.object(
+                            session, "_start_durable_goal",
+                            return_value=(True, "")) as starter:
+                    recovered = session.goal_action({
+                        "action": "recover", "owner": "multi-waiting",
+                    })
+
+                self.assertTrue(recovered["ok"])
+                recover.assert_called_once_with()
+                starter.assert_called_once_with(
+                    parent.intent_slice.objective, resume=True)
+                state = GoalState.from_dict(
+                    session.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.status, "paused")
+                self.assertEqual(state.reason, "awaiting_engineer_batch")
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+                self.assertEqual(
+                    state.evidence_refs, parent_grade.evidence_refs)
+            finally:
+                session.close()
+
+    def test_restart_recovery_finalizes_multi_bundle_from_sqlite_evidence(self):
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "restart-multi-parent", profile,
+                step_id="restart-multi-parent-step",
+                path="workspace/restart-parent.txt",
+                intent_id="restart-multi-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            siblings = tuple(
+                self._bundle(
+                    f"restart-multi-sibling-{index}", profile,
+                    step_id=f"restart-multi-step-{index}",
+                    path=f"workspace/restart-sibling-{index}.txt",
+                    intent_id=f"restart-multi-intent-{index}",
+                    required_evidence=(f"bundle-evidence-{index}",),
+                )
+                for index in (1, 2)
+            )
+            bundles = (parent, *siblings)
+            parent_grade = self._multi_bundle_grade(parent, "tool_success")
+            first = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id="restart-multi-session")
+            try:
+                proposal = self._persist_approved_batch_proposal(
+                    first, bundles)
+                parent_task_id = self._persist_parent_goal_projection(
+                    first, parent,
+                    status="paused", phase="verification",
+                    next_action="verify",
+                    reason="awaiting_engineer_batch",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs,
+                )
+                self._persist_completed_multi_bundle_batch(
+                    first, bundles, proposal, "restart-multi-batch")
+            finally:
+                first.close()
+
+            model = _FakeModel()
+            reopened = ChatSession(
+                Path(tmp), adapter=model, executor=_FakeExecutor(),
+                session_id="restart-multi-session")
+            try:
+                with patch.object(
+                        reopened, "recover_session",
+                        side_effect=AssertionError("model recovery")), \
+                     patch.object(
+                         reopened, "_start_durable_goal",
+                         side_effect=AssertionError("new Goal run")):
+                    result = reopened.goal_action({
+                        "action": "recover", "owner": "multi-restart",
+                    })
+                self.assertTrue(result["ok"])
+                self.assertTrue(result["reconciled"])
+                self.assertEqual(result["goal"]["status"], "completed")
+                self.assertEqual(result["goal"]["reason"], "verified")
+                state = GoalState.from_dict(
+                    reopened.store.get_goal_snapshot(parent_task_id)["state"])
+                self.assertEqual(state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+                self.assertEqual(
+                    state.evidence_refs,
+                    ("bundle-evidence-1", "bundle-evidence-2",
+                     "tool_success"),
+                )
+                self.assertEqual(
+                    reopened.store.get_task(parent_task_id)["status"],
+                    "completed",
+                )
+                self.assertEqual(model.calls, 0)
+            finally:
+                reopened.close()
+
+    def test_multi_bundle_completion_matches_sqlite_and_json_revision(self):
+        with TemporaryDirectory() as tmp:
+            session, parent_task_id, _parent_grade = (
+                self._completed_multi_bundle_goal_fixture(tmp))
+            try:
+                self.assertTrue(session._finalize_verified_engineer_goal())
+
+                snapshot = session.store.get_goal_snapshot(parent_task_id)
+                durable = json.loads(
+                    (session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8"))
+                self.assertEqual(snapshot["state"]["status"], "completed")
+                self.assertEqual(
+                    snapshot["state"]["revision"], durable["revision"])
+                self.assertEqual(snapshot["revision"], durable["revision"])
+            finally:
+                session.close()
+
+    def test_multi_bundle_completion_retries_failed_projection_after_commit(self):
+        with TemporaryDirectory() as tmp:
+            session, parent_task_id, _parent_grade = (
+                self._completed_multi_bundle_goal_fixture(tmp))
+            try:
+                before = json.loads(
+                    (session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8"))
+                with patch(
+                        "harness.tools.web_chat.server."
+                        "GoalController._replace_state_projection",
+                        side_effect=OSError("projection write failed")), patch(
+                        "harness.tools.web_chat.server."
+                        "GoalController._write_state",
+                        side_effect=OSError("projection write failed")):
+                    first = session._reconcile_multi_bundle_engineer_goal()
+
+                self.assertIsNone(first)
+                committed = session.store.get_goal_snapshot(parent_task_id)
+                self.assertEqual(committed["state"]["status"], "completed")
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["status"],
+                    "completed",
+                )
+                durable = json.loads(
+                    (session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8"))
+                self.assertEqual(durable, before)
+
+                self.assertEqual(
+                    session._reconcile_multi_bundle_engineer_goal(),
+                    "completed",
+                )
+                repaired = json.loads(
+                    (session.journal_dir / "goal-state.json").read_text(
+                        encoding="utf-8"))
+                self.assertEqual(
+                    repaired,
+                    session.store.get_goal_snapshot(parent_task_id)["state"],
+                )
+            finally:
+                session.close()
+
+    def test_load_goal_snapshot_uses_contract_bounded_evidence(self):
+        for count, ref_length in (
+                (32, 0), (33, 0), (64, 0), (33, 1024),
+                (33, 1025), (65, 0)):
+            with self.subTest(count=count, ref_length=ref_length), \
+                    TemporaryDirectory() as tmp:
+                session = ChatSession(
+                    Path(tmp), adapter=_FakeModel(),
+                    executor=_FakeExecutor(),
+                )
+                try:
+                    profile = self._engineer_profile()
+                    parent = self._bundle(
+                        "evidence-load-parent", profile,
+                        step_id="evidence-load-parent-step",
+                        path="workspace/evidence-load-parent.txt",
+                        intent_id="evidence-load-parent-intent",
+                        required_evidence=("tool_success",),
+                    )
+                    stored_count = min(count, 64)
+                    refs = tuple(
+                        f"evidence-load-{index}"
+                        for index in range(stored_count))
+                    if ref_length in {1024, 1025}:
+                        refs = (refs[0], "x" * 1024, *refs[2:])
+                    self._persist_approved_batch_proposal(
+                        session, (parent,))
+                    self._persist_parent_goal_projection(
+                        session, parent,
+                        status="paused", phase="verification",
+                        next_action="verify", reason="awaiting_verification",
+                        evidence_refs=refs,
+                    )
+                    state_path = session.journal_dir / "goal-state.json"
+                    if count == 65:
+                        payload = json.loads(
+                            state_path.read_text(encoding="utf-8"))
+                        payload["evidence_refs"].append("evidence-load-65")
+                        state_path.write_text(
+                            json.dumps(payload), encoding="utf-8")
+                    if ref_length == 1025:
+                        payload = json.loads(
+                            state_path.read_text(encoding="utf-8"))
+                        payload["evidence_refs"][1] = "x" * 1025
+                        state_path.write_text(
+                            json.dumps(payload), encoding="utf-8")
+                    with patch.object(
+                            session, "_goal_path",
+                            return_value=Path(tmp) / "missing-goal.json"):
+                        loaded = session._load_goal_snapshot()
+                    if count == 65 or ref_length == 1025:
+                        self.assertIsNone(loaded)
+                    else:
+                        self.assertIsNotNone(loaded)
+                        self.assertEqual(len(loaded["evidence_refs"]), count)
+                        if ref_length == 1024:
+                            self.assertIn("x" * 1024,
+                                          loaded["evidence_refs"])
+                finally:
+                    session.close()
 
 
 if __name__ == "__main__":

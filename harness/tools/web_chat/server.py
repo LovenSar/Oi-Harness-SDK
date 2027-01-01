@@ -83,6 +83,8 @@ from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_catalog, model_summary, resolve_svip_config
 from .goal_bridge import (
     WebGoalTaskAdapter, _SAFE_ERROR_ROUTES, _stable_run_error_classification,
+    _bound_multi_bundle_set, _bundle_belongs_to_set,
+    _evaluate_multi_bundle_completion, _goal_required_verifier_refs,
 )
 from .prompt_profiles import (
     PromptProfileResolver,
@@ -1442,9 +1444,10 @@ class ChatSession:
         if raw_evidence is None:
             goal["evidence_refs"] = []
         elif (not isinstance(raw_evidence, (list, tuple))
-              or len(raw_evidence) > 32
+              or len(raw_evidence) > _MAX_EVIDENCE_REFS
               or any(not isinstance(item, str) or not item.strip()
-                     or len(item) > 512 for item in raw_evidence)):
+                     or len(item) > _MAX_EVIDENCE_REF_LENGTH
+                     for item in raw_evidence)):
             return None
         else:
             goal["evidence_refs"] = list(raw_evidence)
@@ -2826,17 +2829,18 @@ class ChatSession:
     @staticmethod
     def _goal_required_verifier_refs(
             bundles: tuple[GoalContractBundle, ...]) -> tuple[str, ...]:
-        refs: set[str] = set()
-        for bundle in bundles:
-            envelope = bundle.engineer_envelope
-            required = list(envelope.required_evidence)
-            for rubric in envelope.acceptance_rubric:
-                required.extend(rubric.required_evidence)
-            refs.update(
-                ref for ref in required
-                if isinstance(ref, str) and ref.startswith("verifier:")
-            )
-        return tuple(sorted(refs))
+        return _goal_required_verifier_refs(bundles)
+
+    def _goal_capability_bundles(
+            self, bundle: GoalContractBundle | None = None,
+    ) -> tuple[GoalContractBundle, ...]:
+        bundle_set = _bound_multi_bundle_set(self)
+        if bundle_set is not None:
+            return bundle_set.bundles
+        current = (bundle if isinstance(bundle, GoalContractBundle)
+                   else getattr(self, "goal_contract_bundle", None))
+        return ((current,) if isinstance(current, GoalContractBundle)
+                else ())
 
     def _goal_verifier_capability_error(
             self, bundles: tuple[GoalContractBundle, ...], *,
@@ -4276,7 +4280,7 @@ class ChatSession:
             return self._goal_error(str(exc), "invalid_execution")
         if isinstance(self.goal_contract_bundle, GoalContractBundle):
             capability_error = self._goal_verifier_capability_error(
-                (self.goal_contract_bundle,), mode="either",
+                self._goal_capability_bundles(), mode="either",
                 selected_bundle=self.goal_contract_bundle)
             if capability_error is not None:
                 return capability_error
@@ -5036,6 +5040,350 @@ class ChatSession:
         except Exception:
             pass
 
+    def _apply_multi_bundle_goal_state(
+            self, state: GoalState, task_status: str) -> None:
+        payload = state.to_dict()
+        with self.lock:
+            if (self._goal is None
+                    or self._goal.get("goal_id") != state.goal_id):
+                return
+            for field in (
+                    "objective", "acceptance", "phase", "next_action",
+                    "beat_count", "checkpoint_ref", "evidence_refs", "reason",
+                    "failure_classification", "task_id", "task_generation",
+                    "intent_hash", "envelope_hash", "handoff_id",
+                    "last_grade"):
+                if field in payload:
+                    self._goal[field] = payload[field]
+            self._goal.update(
+                status=state.status,
+                task_status=task_status,
+                can_resume=state.status not in {
+                    "running", "completed", "failed", "cancelled",
+                },
+            )
+        self._publish_goal_state()
+
+    def _commit_multi_bundle_goal_state(
+            self, *, task_id: str, generation: int, state: GoalState,
+            bundle: GoalContractBundle, expected_revision: int,
+            expected_sha256: str, expected_task_status: str,
+            new_task_status: str) -> bool:
+        commit = getattr(
+            self.store, "commit_task_turn_with_goal_snapshot", None)
+        if not callable(commit):
+            return False
+        try:
+            committed = commit(
+                task_id,
+                generation,
+                new_task_status,
+                str(state.checkpoint_ref or ""),
+                state.to_dict(),
+                expected_snapshot_revision=expected_revision,
+                expected_snapshot_sha256=expected_sha256,
+                expected_task_status=expected_task_status,
+            )
+        except Exception:
+            return False
+        if not committed:
+            return False
+        if not self._write_multi_bundle_goal_projection(
+                state=state, bundle=bundle):
+            return False
+        self._apply_multi_bundle_goal_state(state, new_task_status)
+        return True
+
+    def _write_multi_bundle_goal_projection(
+            self, *, state: GoalState,
+            bundle: GoalContractBundle) -> bool:
+        """Rewrite the durable JSON projection from an existing snapshot."""
+        adapter = self._goal_adapter
+        if adapter is None:
+            adapter = WebGoalTaskAdapter(
+                self,
+                goal_id=state.goal_id,
+                prompt=state.objective,
+                contract_bundle=bundle,
+            )
+            self._goal_adapter = adapter
+        controller = GoalController(
+            self.journal_dir / "goal-state.json",
+            GoalSpec(
+                goal_id=state.goal_id,
+                objective=state.objective,
+                acceptance=state.acceptance,
+                contract_bundle=bundle,
+            ),
+            adapter,
+            cancel_event=self.cancel_event,
+        )
+        controller._state = state
+        try:
+            controller._replace_state_projection()
+        except Exception:
+            return False
+        return True
+
+    def _reconcile_multi_bundle_engineer_goal(
+            self, *, reconcile_waiting: bool = False) -> str | None:
+        """Apply one completion gate to persisted multi-bundle evidence."""
+        with self.lock:
+            current_goal = self._goal_copy_locked()
+            bundle = self.goal_contract_bundle
+            bundle_set = _bound_multi_bundle_set(self)
+        if (bundle_set is None
+                or not isinstance(bundle, GoalContractBundle)
+                or not _bundle_belongs_to_set(bundle, bundle_set)):
+            return None
+        if self.store is None or not isinstance(current_goal, Mapping):
+            return None
+        goal_id = str(current_goal.get("goal_id") or "")
+        envelope = bundle.engineer_envelope
+        task_id = envelope.task_id
+        if not goal_id or goal_id != envelope.goal_id:
+            return None
+        try:
+            task = self.store.get_task(task_id)
+            snapshot = self.store.get_goal_snapshot(task_id)
+            batches = self.store.list_engineer_batches(self.session_id)
+        except Exception:
+            return None
+        if (not isinstance(task, Mapping)
+                or not isinstance(snapshot, Mapping)
+                or snapshot.get("task_id") != task_id
+                or task.get("task_id") != task_id):
+            return None
+        try:
+            state = GoalState.from_dict(snapshot["state"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        generation = envelope.generation
+        if (state.goal_id != goal_id
+                or state.task_id != task_id
+                or state.task_generation != generation
+                or snapshot.get("generation") != generation
+                or task.get("generation") != generation
+                or snapshot.get("revision") != state.revision
+                or state.intent_hash != bundle.intent_hash
+                or state.envelope_hash != bundle.envelope_hash
+                or state.handoff_id != bundle.handoff_id):
+            return None
+        task_status = str(task.get("status") or "")
+        completed_state = (
+            state.status == "completed"
+            and state.phase == "done"
+            and state.reason == "verified"
+        )
+        waiting_reasons = {
+            "binary_grade_required", "awaiting_verification",
+            "awaiting_engineer_batch",
+            "pending_task_start_requires_reconciliation",
+            "pending_task_start_binding_mismatch",
+            "task_status_mismatch", "task_generation_mismatch",
+        }
+        running_task_verification = (
+            task_status == "running"
+            and state.status == "paused"
+            and state.reason in {
+                "awaiting_verification", "binary_grade_required",
+                "awaiting_engineer_batch",
+            }
+        )
+        waiting_state = (
+            state.status in {"needs_reconciliation", "paused"}
+            and state.reason in waiting_reasons
+            and (task_status in {
+                "completed", "needs_reconciliation", "queued",
+            } or running_task_verification)
+        )
+        if completed_state:
+            if task_status != "completed":
+                return None
+        elif not waiting_state:
+            return None
+        parent_grade = state.last_grade
+        completion = _evaluate_multi_bundle_completion(
+            self,
+            goal_id=goal_id,
+            contract_bundle=bundle,
+            parent_grade=parent_grade,
+            batches=batches,
+        )
+        if completion is None:
+            return None
+        has_accepted_parent = (
+            isinstance(parent_grade, BinaryGrade)
+            and parent_grade.status == "accepted"
+        )
+        parent_grade_matches = (
+            has_accepted_parent
+            and isinstance(completion.parent_grade, BinaryGrade)
+            and completion.parent_grade.to_dict() == parent_grade.to_dict()
+        )
+        valid_rejected_parent = False
+        if (isinstance(parent_grade, BinaryGrade)
+                and parent_grade.status == "rejected"):
+            try:
+                expected_rejected = BinaryGrade.from_envelope(
+                    bundle.engineer_envelope,
+                    parent_grade.item_scores,
+                    parent_grade.authority,
+                )
+            except Exception:
+                expected_rejected = None
+            valid_rejected_parent = (
+                expected_rejected is not None
+                and parent_grade.to_dict() == expected_rejected.to_dict()
+                and parent_grade.goal_id == goal_id
+                and parent_grade.task_id == task_id
+                and parent_grade.generation == generation
+                and parent_grade.envelope_hash == bundle.envelope_hash
+            )
+        if completed_state and not parent_grade_matches:
+            state.status = "paused"
+            state.phase = "verification"
+            state.next_action = "verify"
+            state.reason = "awaiting_verification"
+            state.can_resume = True
+            state.last_grade = (
+                parent_grade if valid_rejected_parent else None)
+            state.last_verified_at = None
+            state.revision += 1
+            if not self._commit_multi_bundle_goal_state(
+                    task_id=task_id, generation=generation, state=state,
+                    bundle=bundle, expected_revision=int(snapshot["revision"]),
+                    expected_sha256=str(snapshot["state_sha256"]),
+                    expected_task_status=task_status,
+                    new_task_status="running"):
+                return None
+            return "paused"
+        if has_accepted_parent and not parent_grade_matches:
+            return None
+        rejected_parent_completion = False
+        if parent_grade is not None and not has_accepted_parent:
+            if completion.status == "complete":
+                if not valid_rejected_parent:
+                    return None
+                rejected_parent_completion = True
+            effective_parent_grade = parent_grade
+        elif completion.status == "complete":
+            effective_parent_grade = completion.parent_grade
+            if (not isinstance(effective_parent_grade, BinaryGrade)
+                    or effective_parent_grade.status != "accepted"):
+                return None
+        else:
+            effective_parent_grade = parent_grade
+        if completion.status == "complete" and not rejected_parent_completion:
+            merged_refs = tuple(sorted(
+                set(state.evidence_refs) | set(completion.evidence_refs)))
+            if len(merged_refs) > _MAX_EVIDENCE_REFS:
+                state.status = "paused"
+                state.phase = "verification"
+                state.next_action = "verify"
+                state.reason = "awaiting_verification"
+                state.can_resume = True
+                state.last_grade = effective_parent_grade
+                state.last_verified_at = None
+                state.revision += 1
+                new_task_status = (
+                    "running" if task_status == "completed" else task_status)
+                if not self._commit_multi_bundle_goal_state(
+                        task_id=task_id, generation=generation, state=state,
+                        bundle=bundle,
+                        expected_revision=int(snapshot["revision"]),
+                        expected_sha256=str(snapshot["state_sha256"]),
+                        expected_task_status=task_status,
+                        new_task_status=new_task_status):
+                    return None
+                return "paused"
+            if (completed_state and task_status == "completed"
+                    and state.evidence_refs == merged_refs):
+                if not self._write_multi_bundle_goal_projection(
+                        state=state, bundle=bundle):
+                    return None
+                self._apply_multi_bundle_goal_state(state, task_status)
+                return "completed"
+            state.status = "completed"
+            state.phase = "done"
+            state.next_action = ""
+            state.reason = "verified"
+            state.can_resume = False
+            state.last_grade = effective_parent_grade
+            state.pending_task_start = None
+            state.evidence_refs = merged_refs
+            state.last_verified_at = time.time()
+            state.revision += 1
+            if not self._commit_multi_bundle_goal_state(
+                    task_id=task_id, generation=generation, state=state,
+                    bundle=bundle, expected_revision=int(snapshot["revision"]),
+                    expected_sha256=str(snapshot["state_sha256"]),
+                    expected_task_status=task_status,
+                    new_task_status="completed"):
+                return None
+            return "completed"
+
+        next_reason = (
+            "awaiting_verification"
+            if (rejected_parent_completion
+                    or completion.status == "awaiting_verification")
+            else "awaiting_engineer_batch"
+        )
+        must_downgrade = (
+            completed_state
+            or (reconcile_waiting
+                and str(current_goal.get("status") or "") == "completed")
+        )
+        if must_downgrade:
+            downgraded_refs = tuple(sorted(
+                set(state.evidence_refs)
+                | set(effective_parent_grade.evidence_refs)
+                if isinstance(effective_parent_grade, BinaryGrade)
+                else set(state.evidence_refs)))
+            state.status = "paused"
+            state.phase = "verification"
+            state.next_action = "verify"
+            state.reason = next_reason
+            state.can_resume = True
+            state.last_grade = effective_parent_grade
+            if len(downgraded_refs) <= _MAX_EVIDENCE_REFS:
+                state.evidence_refs = downgraded_refs
+            state.last_verified_at = None
+            state.revision += 1
+            new_task_status = (
+                "running" if task_status == "completed" else task_status)
+            if not self._commit_multi_bundle_goal_state(
+                    task_id=task_id, generation=generation, state=state,
+                    bundle=bundle, expected_revision=int(snapshot["revision"]),
+                    expected_sha256=str(snapshot["state_sha256"]),
+                    expected_task_status=task_status,
+                    new_task_status=new_task_status):
+                return None
+            return "paused"
+        if (state.status == "paused"
+                and state.reason != next_reason):
+            state.phase = "verification"
+            state.next_action = "verify"
+            state.reason = next_reason
+            state.revision += 1
+            if not self._commit_multi_bundle_goal_state(
+                    task_id=task_id, generation=generation, state=state,
+                    bundle=bundle, expected_revision=int(snapshot["revision"]),
+                    expected_sha256=str(snapshot["state_sha256"]),
+                    expected_task_status=task_status,
+                    new_task_status=task_status):
+                return None
+            return None
+        if (reconcile_waiting
+                and str(current_goal.get("status") or "") == "completed"):
+            self._apply_multi_bundle_goal_state(state, task_status)
+            return "paused"
+        return None
+
+    def _finalize_multi_bundle_engineer_goal(self) -> bool:
+        """Close a multi-bundle Goal only from exact persisted evidence."""
+        return self._reconcile_multi_bundle_engineer_goal() == "completed"
+
     def _finalize_verified_engineer_goal(self) -> bool:
         """Atomically close a parent Goal after a late engineer-batch verdict."""
         # A late verifier may run after the child batch has settled but before
@@ -5057,6 +5405,8 @@ class ChatSession:
                 and str(batch.get("status") or "") in {"starting", "running"}
                 for batch in live_batches):
             return False
+        if _bound_multi_bundle_set(self) is not None:
+            return self._finalize_multi_bundle_engineer_goal()
         adapter = self._goal_adapter
         verifier = getattr(adapter, "_engineer_batch_verifier_verdict", None)
         bundle = getattr(adapter, "contract_bundle", None)
@@ -6437,7 +6787,7 @@ class ChatSession:
                        for key, value in expected_refs.items()):
                     return False, "goal contract bundle binding mismatch"
                 capability_error = self._goal_verifier_capability_error(
-                    (self.goal_contract_bundle,),
+                    self._goal_capability_bundles(),
                     mode="goal" if adopted else "either",
                     selected_bundle=self.goal_contract_bundle)
                 if capability_error is not None:
@@ -6996,7 +7346,7 @@ class ChatSession:
         if (action == "resume" and not busy
                 and isinstance(self.goal_contract_bundle, GoalContractBundle)):
             capability_error = self._goal_verifier_capability_error(
-                (self.goal_contract_bundle,), mode="either",
+                self._goal_capability_bundles(), mode="either",
                 selected_bundle=self.goal_contract_bundle)
             if capability_error is not None:
                 return capability_error
@@ -7080,6 +7430,48 @@ class ChatSession:
             event_publish_failed=bool(event_publish_error),
             event_publish_error=event_publish_error)
 
+    def _recover_multi_bundle_goal_snapshot(
+            self, owner: str) -> dict[str, Any] | None:
+        outcome = self._reconcile_multi_bundle_engineer_goal(
+            reconcile_waiting=True)
+        if outcome == "completed":
+            result = self._goal_result(
+                True,
+                resumed=False,
+                reconciled=True,
+                recovery={
+                    "kind": "sqlite_goal_snapshot",
+                    "status": "completed",
+                },
+            )
+            self._publish_goal_recovery_result(result)
+            return result
+        if outcome == "paused":
+            result = self._goal_result(
+                False,
+                error="multi-bundle Goal evidence is not complete",
+                error_code="engineer_batch_verification_incomplete",
+                reconciled=True,
+                recovery={
+                    "kind": "multi_bundle_completion",
+                    "status": "paused",
+                },
+            )
+            self._publish_goal_recovery_result(result)
+            return result
+        with self.lock:
+            current = self._goal_copy_locked()
+        if (isinstance(current, Mapping)
+                and str(current.get("status") or "") == "completed"):
+            result = self._goal_result(
+                False,
+                error="multi-bundle Goal evidence is unavailable",
+                error_code="engineer_batch_verification_incomplete",
+            )
+            self._publish_goal_recovery_result(result)
+            return result
+        return None
+
     def _recover_completed_goal_snapshot(self, owner: str) -> dict[str, Any] | None:
         """Repair a stale Web projection from a completed SQLite Goal snapshot.
 
@@ -7095,6 +7487,8 @@ class ChatSession:
             bundle = self.goal_contract_bundle
         if not isinstance(current, dict) or not current.get("goal_id"):
             return None
+        if _bound_multi_bundle_set(self) is not None:
+            return self._recover_multi_bundle_goal_snapshot(owner)
         if str(current.get("status") or "") == "completed":
             result = self._goal_result(
                 True, resumed=False, reconciled=True,
@@ -7316,7 +7710,8 @@ class ChatSession:
                 "engineer batch recovery is still required",
                 "engineer_batch_recovery_required")
         capability_error = self._goal_verifier_capability_error(
-            (bundle,), mode="either", selected_bundle=bundle)
+            self._goal_capability_bundles(bundle),
+            mode="either", selected_bundle=bundle)
         if capability_error is not None:
             return capability_error
         state.status = "paused"
@@ -7428,7 +7823,8 @@ class ChatSession:
                 and initial_goal.get("contract_bound")
                 and isinstance(initial_bundle, GoalContractBundle)):
             deferred_capability_error = self._goal_verifier_capability_error(
-                (initial_bundle,), mode="either",
+                self._goal_capability_bundles(initial_bundle),
+                mode="either",
                 selected_bundle=initial_bundle)
         if deferred_capability_error is None:
             self._promote_engineer_terminal_markers()
@@ -7567,6 +7963,22 @@ class ChatSession:
             and has_valid_receipts(batch)
             for batch in engineer_batches
         )
+        if has_completed_receipt and _bound_multi_bundle_set(self) is not None:
+            if self._finalize_verified_engineer_goal():
+                result = self._goal_result(
+                    True, resumed=False, reconciled=True,
+                    recovery={"kind": "engineer_batch_verifier",
+                              "status": "completed"},
+                )
+                self._publish_goal_recovery_result(result)
+                return result
+            result = self._goal_result(
+                False,
+                error="multi-bundle Goal evidence is not complete",
+                error_code="engineer_batch_verification_incomplete",
+            )
+            self._publish_goal_recovery_result(result)
+            return result
         completed_batch_verifier = None
         if has_completed_receipt:
             batch_bundle = getattr(self, "goal_contract_bundle", None)
@@ -7608,7 +8020,8 @@ class ChatSession:
                         "contract bundle required for recovery",
                         "contract_bundle_required")
                 capability_error = self._goal_verifier_capability_error(
-                    (recovery_bundle,), mode="either",
+                    self._goal_capability_bundles(recovery_bundle),
+                    mode="either",
                     selected_bundle=recovery_bundle)
                 if capability_error is not None:
                     return capability_error

@@ -1377,6 +1377,23 @@ class GoalController:
         parent = self.state_path.parent
         parent.mkdir(parents=True, exist_ok=True)
         with _sidecar_lock(self._lock_path()):
+            if self.state_path.exists():
+                try:
+                    current = json.loads(
+                        self.state_path.read_text(encoding="utf-8"))
+                except (OSError, TypeError, ValueError):
+                    current = None
+                current_revision = (
+                    current.get("revision")
+                    if isinstance(current, dict) else None
+                )
+                if (type(current_revision) is int
+                        and current_revision > state.revision):
+                    raise GoalStateRevisionConflictError(
+                        "goal state revision conflict: "
+                        f"disk revision {current_revision} is newer than "
+                        f"memory revision {state.revision}"
+                    )
             descriptor, temp_name = tempfile.mkstemp(
                 prefix=f".{self.state_path.name}.", suffix=".tmp", dir=str(parent)
             )

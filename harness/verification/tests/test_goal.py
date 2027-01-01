@@ -1484,6 +1484,29 @@ def test_revision_conflict_rejects_stale_write(tmp_path: Path):
     assert payload["revision"] == 2
 
 
+def test_replace_state_projection_rejects_newer_disk_revision(tmp_path: Path):
+    state_path = tmp_path / "revision-projection.json"
+    spec = _spec()
+    first = GoalController(state_path, spec, _ScriptedAdapter([]))
+    first.load_state()
+    first._write_state()
+
+    stale = GoalController(state_path, spec, _ScriptedAdapter([]))
+    stale.load_state()
+    fresh = GoalController(state_path, spec, _ScriptedAdapter([]))
+    fresh.load_state()
+    fresh._require_state().phase = "fresh"
+    fresh._write_state()
+
+    stale._require_state().phase = "stale"
+    with pytest.raises(GoalStateRevisionConflictError, match="revision conflict"):
+        stale._replace_state_projection()
+
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    assert payload["phase"] == "fresh"
+    assert payload["revision"] == 2
+
+
 def test_adapter_exception_fails_without_losing_state(tmp_path: Path):
     state_path = tmp_path / "exception.json"
     controller = GoalController(state_path, _spec(), _ScriptedAdapter([], fail_build=True))

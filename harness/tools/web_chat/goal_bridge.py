@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import time
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 from oi_core.budget import RequestAttemptBudget
@@ -15,11 +16,17 @@ from oi_core.context_handoff import (
 from oi_core.engineer_envelope import (
     BinaryGrade,
     BinaryScore,
+    EngineerReceipt,
     evidence_ref_satisfies,
     tool_evidence_refs,
 )
 from oi_core.errors import ModelErrorKind, ModelResponseErrorKind
-from oi_core.goal import GoalContractBundle, GoalContractBundleSet, GoalDecision
+from oi_core.goal import (
+    GoalContractBundle,
+    GoalContractBundleSet,
+    GoalDecision,
+    _MAX_EVIDENCE_REFS,
+)
 from oi_core.handoff_confirmation import (
     HandoffConfirmation,
     HandoffConfirmationError,
@@ -86,6 +93,489 @@ def _safe_blocked_response_classification(value: Any) -> tuple[str, str] | None:
     if classification not in _SAFE_ERROR_ROUTES:
         return None
     return classification, error_code
+
+
+@dataclass(frozen=True)
+class _MultiBundleCompletion:
+    status: str
+    evidence_refs: tuple[str, ...]
+    parent_grade: BinaryGrade | None = None
+
+
+def _multi_bundle_completion(
+        status: str, evidence_refs: Any,
+        parent_grade: BinaryGrade | None,
+) -> _MultiBundleCompletion:
+    refs = tuple(sorted(set(evidence_refs or ())))
+    if len(refs) > _MAX_EVIDENCE_REFS:
+        return _MultiBundleCompletion(
+            "awaiting_verification", (), parent_grade)
+    return _MultiBundleCompletion(status, refs, parent_grade)
+
+
+def _goal_required_verifier_refs(
+        bundles: tuple[GoalContractBundle, ...]) -> tuple[str, ...]:
+    refs: set[str] = set()
+    for bundle in bundles:
+        envelope = bundle.engineer_envelope
+        required = list(envelope.required_evidence)
+        for rubric in envelope.acceptance_rubric:
+            required.extend(rubric.required_evidence)
+        refs.update(
+            ref for ref in required
+            if isinstance(ref, str) and ref.startswith("verifier:")
+        )
+    return tuple(sorted(refs))
+
+
+def _bound_multi_bundle_set(session: Any) -> GoalContractBundleSet | None:
+    bundle_set = getattr(session, "goal_contract_bundle_set", None)
+    if not isinstance(bundle_set, GoalContractBundleSet):
+        return None
+    if len(bundle_set.bundles) <= 1:
+        return None
+    return bundle_set
+
+
+def _bundle_belongs_to_set(
+        bundle: Any, bundle_set: GoalContractBundleSet) -> bool:
+    if not isinstance(bundle, GoalContractBundle):
+        return False
+    return any(
+        item.engineer_envelope.task_id == bundle.engineer_envelope.task_id
+        and item.envelope_hash == bundle.envelope_hash
+        and item.intent_hash == bundle.intent_hash
+        and item.handoff_id == bundle.handoff_id
+        for item in bundle_set.bundles
+    )
+
+
+def _bound_engineer_batch_verifier(session: Any, bundle: Any) -> Any | None:
+    binding = getattr(
+        session, "_engineer_batch_verifier_binding_for_bundle", None)
+    if callable(binding):
+        try:
+            return binding(bundle)[0]
+        except Exception:
+            return None
+    return getattr(session, "engineer_batch_verifier", None)
+
+
+def _list_engineer_batches(session: Any) -> list[Any] | None:
+    store = getattr(session, "store", None)
+    list_batches = getattr(store, "list_engineer_batches", None)
+    if not callable(list_batches):
+        return None
+    try:
+        batches = list_batches(str(getattr(session, "session_id", "")))
+    except Exception:
+        return None
+    if not isinstance(batches, (list, tuple)):
+        return None
+    return list(batches)
+
+
+def _engineer_bundle_binding(
+        session: Any, contract_bundle: GoalContractBundle | None,
+) -> tuple[
+    tuple[GoalContractBundle, ...],
+    dict[str, GoalContractBundle],
+    str,
+] | None:
+    bundle_set = getattr(session, "goal_contract_bundle_set", None)
+    if bundle_set is None and contract_bundle is not None:
+        try:
+            bundle_set = GoalContractBundleSet((contract_bundle,))
+        except Exception:
+            return None
+    bundles = tuple(getattr(bundle_set, "bundles", ()) or ())
+    if not bundles or any(
+            not isinstance(bundle, GoalContractBundle) for bundle in bundles):
+        return None
+    expected_hash = str(
+        getattr(bundle_set, "bundle_set_hash", "") or "").strip()
+    try:
+        checked = GoalContractBundleSet(
+            bundles,
+            bundle_set_hash=expected_hash,
+        ) if expected_hash else GoalContractBundleSet(bundles)
+    except Exception:
+        return None
+    bundles_by_task = {
+        bundle.engineer_envelope.task_id: bundle for bundle in checked.bundles
+    }
+    return checked.bundles, bundles_by_task, checked.bundle_set_hash
+
+
+def _validate_child_accepted_grade(
+        bundle: GoalContractBundle, child: Mapping[str, Any],
+        goal_id: str,
+) -> BinaryGrade | None:
+    grade = child.get("grade")
+    refs = grade.get("evidence_refs") if isinstance(grade, Mapping) else None
+    if (child.get("status") != "completed"
+            or not isinstance(child.get("child_id"), str)
+            or not isinstance(child.get("task_id"), str)
+            or type(child.get("generation")) is not int
+            or not isinstance(child.get("envelope_hash"), str)
+            or not child.get("envelope_hash")
+            or not isinstance(grade, Mapping)
+            or not isinstance(refs, (list, tuple))
+            or any(not isinstance(ref, str) or not ref.strip() for ref in refs)
+            or grade.get("status") != "accepted"
+            or grade.get("goal_id") != goal_id
+            or grade.get("envelope_hash") != child.get("envelope_hash")
+            or child.get("envelope_hash") != bundle.envelope_hash
+            or child.get("generation") != bundle.engineer_envelope.generation):
+        return None
+    try:
+        parsed = BinaryGrade.from_dict(grade)
+        expected = BinaryGrade.from_envelope(
+            bundle.engineer_envelope,
+            parsed.item_scores,
+            parsed.authority,
+        )
+    except Exception:
+        return None
+    if parsed.to_dict() != expected.to_dict():
+        return None
+    if (parsed.goal_id != goal_id
+            or parsed.task_id != child.get("task_id")
+            or parsed.generation != child.get("generation")
+            or parsed.envelope_hash != child.get("envelope_hash")):
+        return None
+    return parsed
+
+
+def _validated_engineer_batch_evidence(
+        session: Any, *, goal_id: str,
+        contract_bundle: GoalContractBundle | None,
+        batches: Any,
+        require_session_id: bool = False,
+) -> tuple[
+    list[dict[str, Any]],
+    frozenset[str],
+    dict[str, tuple[str, ...]],
+] | None:
+    binding = _engineer_bundle_binding(session, contract_bundle)
+    if binding is None or not isinstance(batches, (list, tuple)):
+        return None
+    _bundles, bundles_by_task, expected_bundle_set_hash = binding
+    session_id = str(getattr(session, "session_id", "") or "")
+    approved_proposal_id = ""
+    if require_session_id:
+        proposal = getattr(session, "_goal_proposal", None)
+        if not isinstance(proposal, Mapping):
+            return None
+        proposal_id = proposal.get("proposal_id")
+        proposal_session_id = proposal.get("session_id")
+        proposal_goal_id = proposal.get("goal_id")
+        proposal_bundle_set_hash = proposal.get("bundle_set_hash")
+        if (
+                proposal.get("status") != "approved"
+                or not isinstance(proposal_id, str)
+                or not proposal_id.strip()
+                or not isinstance(proposal_session_id, str)
+                or not proposal_session_id.strip()
+                or proposal_session_id != session_id
+                or not isinstance(proposal_goal_id, str)
+                or not proposal_goal_id.strip()
+                or proposal_goal_id != goal_id
+                or not isinstance(proposal_bundle_set_hash, str)
+                or not proposal_bundle_set_hash.strip()
+                or proposal_bundle_set_hash != expected_bundle_set_hash
+        ):
+            return None
+        approved_proposal_id = proposal_id
+    relevant = [
+        batch for batch in batches
+        if (
+            isinstance(batch, Mapping)
+            and batch.get("goal_id") == goal_id
+            and (
+                not require_session_id
+                or (
+                    batch.get("session_id") == session_id
+                    and batch.get("proposal_id") == approved_proposal_id
+                )
+            )
+        )
+    ]
+    if not relevant:
+        return [], frozenset(), {}
+    safe_batches: list[dict[str, Any]] = []
+    available: set[str] = set()
+    evidence_by_task: dict[str, set[str]] = {}
+    for batch in relevant:
+        batch_session_id = batch.get("session_id")
+        if require_session_id and (
+                not session_id or batch_session_id != session_id):
+            return None
+        if require_session_id:
+            batch_proposal_id = batch.get("proposal_id")
+            if (not isinstance(batch_proposal_id, str)
+                    or not batch_proposal_id.strip()
+                    or batch_proposal_id != approved_proposal_id):
+                return None
+        task_ids = batch.get("task_ids")
+        children = batch.get("children")
+        if (batch.get("status") != "completed"
+                or not isinstance(batch.get("batch_id"), str)
+                or not batch["batch_id"].strip()
+                or not isinstance(batch.get("bundle_set_hash"), str)
+                or batch.get("bundle_set_hash") != expected_bundle_set_hash
+                or not isinstance(children, (list, tuple))
+                or not children):
+            return None
+        if require_session_id:
+            if (not isinstance(task_ids, (list, tuple))
+                    or not task_ids
+                    or any(not isinstance(task_id, str)
+                           or not task_id.strip() for task_id in task_ids)
+                    or len(set(task_ids)) != len(task_ids)
+                    or len(children) != len(task_ids)
+                    or set(task_ids) != {
+                        child.get("task_id") for child in children
+                        if isinstance(child, Mapping)
+                    }):
+                return None
+        elif (isinstance(task_ids, (list, tuple))
+              and len(children) != len(task_ids)):
+            return None
+        safe_children: list[dict[str, Any]] = []
+        for child in children:
+            if not isinstance(child, Mapping):
+                return None
+            grade = child.get("grade")
+            receipt_hash = child.get("receipt_hash")
+            child_task_id = child.get("task_id")
+            bundle = bundles_by_task.get(child_task_id)
+            if (not isinstance(receipt_hash, str)
+                    or not receipt_hash
+                    or bundle is None):
+                return None
+            parsed_grade = _validate_child_accepted_grade(
+                bundle, child, goal_id)
+            if parsed_grade is None:
+                return None
+            if require_session_id:
+                if child.get("receipt_authority") != "oi_supervisor":
+                    return None
+                try:
+                    receipt = EngineerReceipt(
+                        batch_id=batch["batch_id"],
+                        child_id=child["child_id"],
+                        goal_id=goal_id,
+                        generation=child["generation"],
+                        task_id=child["task_id"],
+                        envelope_hash=child["envelope_hash"],
+                        status="completed",
+                        authority="oi_supervisor",
+                        evidence_refs=tuple(parsed_grade.evidence_refs),
+                        grade=parsed_grade,
+                        receipt_hash=receipt_hash,
+                    )
+                except Exception:
+                    return None
+                if receipt.receipt_hash != receipt_hash:
+                    return None
+            refs_tuple = parsed_grade.evidence_refs
+            available.update(refs_tuple)
+            available.add(f"engineer_batch:{batch['batch_id']}")
+            evidence_by_task.setdefault(child_task_id, set()).update(refs_tuple)
+            safe_children.append({
+                "child_id": child.get("child_id"),
+                "task_id": child.get("task_id"),
+                "generation": child.get("generation"),
+                "envelope_hash": child.get("envelope_hash"),
+                "status": "completed",
+                "receipt_hash": receipt_hash,
+                "receipt_authority": child.get("receipt_authority"),
+                "grade_status": "accepted",
+                "rubric_hash": grade.get("rubric_hash"),
+                "evidence_refs": list(refs_tuple),
+            })
+        safe_batches.append({
+            "batch_id": batch["batch_id"],
+            "goal_id": batch["goal_id"],
+            "bundle_set_hash": batch["bundle_set_hash"],
+            "task_ids": list(batch.get("task_ids") or ()),
+            "status": "completed",
+            "children": safe_children,
+        })
+    return (
+        safe_batches,
+        frozenset(available),
+        {
+            task_id: tuple(sorted(refs))
+            for task_id, refs in evidence_by_task.items()
+        },
+    )
+
+
+def _invoke_engineer_batch_verifier(
+        verifier: Any, projection: Mapping[str, Any],
+        available_refs: frozenset[str],
+) -> tuple[bool, tuple[str, ...]]:
+    try:
+        verdict = verifier(projection)
+    except Exception:
+        return False, ()
+    if not isinstance(verdict, Mapping) or verdict.get("verified") is not True:
+        return False, ()
+    refs = verdict.get("evidence_refs")
+    if (not isinstance(refs, (list, tuple))
+            or not refs
+            or any(not isinstance(ref, str) or not ref.strip() for ref in refs)):
+        return False, ()
+    verified_refs = tuple(sorted(set(refs)))
+    if not set(verified_refs).issubset(available_refs):
+        return False, ()
+    return True, verified_refs
+
+
+def _binary_grade_from_evidence(
+        bundle: GoalContractBundle, evidence_refs: Any) -> BinaryGrade | None:
+    if not isinstance(bundle, GoalContractBundle):
+        return None
+    if not isinstance(evidence_refs, (list, tuple)) or not evidence_refs:
+        return None
+    refs = tuple(
+        ref for ref in evidence_refs
+        if isinstance(ref, str) and ref.strip()
+    )
+    if not refs:
+        return None
+    available = set(refs)
+    scores: list[BinaryScore] = []
+    for rubric in bundle.engineer_envelope.acceptance_rubric:
+        matching_set = {
+            ref for ref in refs
+            if ref in rubric.required_evidence
+        }
+        matching_set.update(
+            required for required in rubric.required_evidence
+            if evidence_ref_satisfies(required, available)
+        )
+        matching = tuple(sorted(matching_set))
+        score = int(all(
+            evidence_ref_satisfies(required, available)
+            for required in rubric.required_evidence
+        ))
+        scores.append(BinaryScore(rubric.rubric_id, score, matching))
+    try:
+        return BinaryGrade.from_envelope(
+            bundle.engineer_envelope, tuple(scores), "automated_check",
+        )
+    except Exception:
+        return None
+
+
+def _evaluate_multi_bundle_completion(
+        session: Any, *, goal_id: str,
+        contract_bundle: GoalContractBundle | None,
+        parent_grade: BinaryGrade | None,
+        batches: Any = None,
+) -> _MultiBundleCompletion | None:
+    bundle_set = _bound_multi_bundle_set(session)
+    if bundle_set is None:
+        return None
+    valid_parent: BinaryGrade | None = None
+    if (isinstance(parent_grade, BinaryGrade)
+            and _bundle_belongs_to_set(contract_bundle, bundle_set)
+            and parent_grade.goal_id == goal_id
+            and parent_grade.status == "accepted"
+            and parent_grade.evidence_refs):
+        try:
+            expected_parent = BinaryGrade.from_envelope(
+                contract_bundle.engineer_envelope,
+                parent_grade.item_scores,
+                parent_grade.authority,
+            )
+        except Exception:
+            expected_parent = None
+        if (expected_parent is not None
+                and parent_grade.to_dict() == expected_parent.to_dict()):
+            valid_parent = parent_grade
+    parent_refs = (
+        tuple(valid_parent.evidence_refs) if valid_parent is not None else ()
+    )
+    if not _bundle_belongs_to_set(contract_bundle, bundle_set):
+        return _multi_bundle_completion(
+            "awaiting_verification", parent_refs, valid_parent)
+    verifier = _bound_engineer_batch_verifier(session, contract_bundle)
+    if (_goal_required_verifier_refs(bundle_set.bundles)
+            and not callable(verifier)):
+        return _multi_bundle_completion(
+            "awaiting_verification", parent_refs, valid_parent)
+    if batches is None:
+        batches = _list_engineer_batches(session)
+    validated = _validated_engineer_batch_evidence(
+        session,
+        goal_id=goal_id,
+        contract_bundle=contract_bundle,
+        batches=batches,
+        require_session_id=True,
+    )
+    if validated is None:
+        return _multi_bundle_completion(
+            "awaiting_engineer_batch", parent_refs, valid_parent)
+    safe_batches, available_refs, evidence_by_task = validated
+    parent_task_id = contract_bundle.engineer_envelope.task_id
+    sibling_refs: set[str] = set()
+    missing_sibling = False
+    for bundle in bundle_set.bundles:
+        task_id = bundle.engineer_envelope.task_id
+        if task_id == parent_task_id:
+            continue
+        refs = evidence_by_task.get(task_id)
+        if not refs:
+            missing_sibling = True
+            continue
+        sibling_refs.update(refs)
+    parent_batch_refs = set(evidence_by_task.get(parent_task_id, ()))
+    parent_grade_input_refs = set(parent_refs) | parent_batch_refs
+    final_refs = parent_grade_input_refs | sibling_refs
+    required_verifier_refs = set(
+        _goal_required_verifier_refs(bundle_set.bundles))
+    if missing_sibling:
+        return _multi_bundle_completion(
+            "awaiting_engineer_batch", final_refs, valid_parent)
+    if callable(verifier):
+        projection = {"goal_id": goal_id, "batches": safe_batches}
+        verified, verifier_refs = _invoke_engineer_batch_verifier(
+            verifier, projection, available_refs)
+        if not verified:
+            return _multi_bundle_completion(
+                "awaiting_verification",
+                final_refs | set(verifier_refs), valid_parent)
+        if valid_parent is None:
+            if (not parent_grade_input_refs
+                    and not required_verifier_refs.intersection(verifier_refs)):
+                return _multi_bundle_completion(
+                    "awaiting_verification",
+                    final_refs | set(verifier_refs), None)
+            valid_parent = _binary_grade_from_evidence(
+                contract_bundle,
+                tuple(sorted(parent_grade_input_refs | set(verifier_refs))))
+            if (valid_parent is None
+                    or valid_parent.status != "accepted"):
+                return _multi_bundle_completion(
+                    "awaiting_verification",
+                    final_refs | set(verifier_refs), None)
+        merged_refs = (
+            parent_grade_input_refs | sibling_refs
+            | set(valid_parent.evidence_refs) | set(verifier_refs)
+        )
+        if not required_verifier_refs.issubset(merged_refs):
+            return _multi_bundle_completion(
+                "awaiting_verification", merged_refs, valid_parent)
+        return _multi_bundle_completion("complete", merged_refs, valid_parent)
+    if valid_parent is None:
+        return _multi_bundle_completion(
+            "awaiting_verification", final_refs, None)
+    merged_refs = parent_grade_input_refs | set(valid_parent.evidence_refs) | sibling_refs
+    return _multi_bundle_completion("complete", merged_refs, valid_parent)
 
 
 class WebGoalTaskAdapter:
@@ -837,6 +1327,34 @@ class WebGoalTaskAdapter:
         except Exception:
             return None
 
+    def _goal_verifier_evidence(
+            self, result: Any, verifier: Any,
+    ) -> tuple[BinaryGrade | None, tuple[str, ...]]:
+        if not callable(verifier):
+            return None, ()
+        try:
+            verdict = verifier(result)
+        except Exception:
+            verdict = None
+        verified = False
+        evidence_refs: tuple[str, ...] = ()
+        if isinstance(verdict, Mapping):
+            verified = verdict.get("verified") is True
+            raw_refs = verdict.get("evidence_refs")
+            if isinstance(raw_refs, (list, tuple)):
+                evidence_refs = tuple(
+                    item for item in raw_refs
+                    if isinstance(item, str) and item.strip())
+        elif verdict is True:
+            verified = True
+        if not verified or not evidence_refs:
+            return None, ()
+        binary_grade = (
+            _binary_grade_from_evidence(self.contract_bundle, evidence_refs)
+            if self.contract_bundle is not None else None
+        )
+        return binary_grade, evidence_refs
+
     def _engineer_batch_verifier_verdict(self) -> tuple[bool, tuple[str, ...]] | None:
         """Run the explicit parent-Goal verifier on a safe batch projection.
 
@@ -844,148 +1362,30 @@ class WebGoalTaskAdapter:
         verifier must explicitly bind that evidence to the parent Goal before
         this bridge can report the Goal as verified.
         """
-        binding = getattr(
-            self.session, "_engineer_batch_verifier_binding_for_bundle", None)
-        if callable(binding):
-            verifier = binding(self.contract_bundle)[0]
-        else:
-            verifier = getattr(self.session, "engineer_batch_verifier", None)
+        verifier = _bound_engineer_batch_verifier(
+            self.session, self.contract_bundle)
         if not callable(verifier):
             return None
-        store = getattr(self.session, "store", None)
-        list_batches = getattr(store, "list_engineer_batches", None)
-        if not callable(list_batches):
+        batches = _list_engineer_batches(self.session)
+        if batches is None:
             return False, ()
-        try:
-            batches = list_batches(str(getattr(self.session, "session_id", "")))
-        except Exception:
+        validated = _validated_engineer_batch_evidence(
+            self.session,
+            goal_id=self.goal_id,
+            contract_bundle=self.contract_bundle,
+            batches=batches,
+        )
+        if validated is None:
             return False, ()
-        if not isinstance(batches, (list, tuple)):
+        safe_batches, available_refs, _evidence_by_task = validated
+        if not safe_batches:
             return False, ()
-        relevant = [
-            batch for batch in batches
-            if isinstance(batch, Mapping)
-            and batch.get("goal_id") == self.goal_id
-        ]
-        if not relevant:
-            return False, ()
-        bundle_set = getattr(self.session, "goal_contract_bundle_set", None)
-        if bundle_set is None and self.contract_bundle is not None:
-            try:
-                bundle_set = GoalContractBundleSet((self.contract_bundle,))
-            except Exception:
-                return False, ()
-        bundles_by_task = {
-            bundle.engineer_envelope.task_id: bundle
-            for bundle in getattr(bundle_set, "bundles", ())
-            if getattr(bundle, "engineer_envelope", None) is not None
-        }
-        if not bundles_by_task and self.contract_bundle is not None:
-            bundles_by_task[self.contract_bundle.engineer_envelope.task_id] = (
-                self.contract_bundle)
-        expected_bundle_set_hash = str(
-            getattr(bundle_set, "bundle_set_hash", "") or "").strip()
-        safe_batches: list[dict[str, Any]] = []
-        available: set[str] = set()
-        for batch in relevant:
-            if (batch.get("status") != "completed"
-                    or not isinstance(batch.get("batch_id"), str)
-                    or not isinstance(batch.get("bundle_set_hash"), str)
-                    or not isinstance(batch.get("children"), (list, tuple))
-                    or not batch.get("children")
-                    or (expected_bundle_set_hash
-                        and batch.get("bundle_set_hash") != expected_bundle_set_hash)
-                    or (isinstance(batch.get("task_ids"), (list, tuple))
-                        and len(batch["children"]) != len(batch["task_ids"]))):
-                return False, ()
-            safe_children: list[dict[str, Any]] = []
-            for child in batch["children"]:
-                if not isinstance(child, Mapping):
-                    return False, ()
-                grade = child.get("grade")
-                receipt_hash = child.get("receipt_hash")
-                child_task_id = child.get("task_id")
-                bundle = bundles_by_task.get(child_task_id)
-                if (child.get("status") != "completed"
-                        or not isinstance(child.get("child_id"), str)
-                        or not isinstance(child.get("task_id"), str)
-                        or type(child.get("generation")) is not int
-                        or not isinstance(child.get("envelope_hash"), str)
-                        or not child.get("envelope_hash")
-                        or bundle is None
-                        or child.get("envelope_hash") !=
-                        bundle.engineer_envelope.envelope_hash
-                        or child.get("generation") !=
-                        bundle.engineer_envelope.generation
-                        or not isinstance(grade, Mapping)
-                        or grade.get("status") != "accepted"
-                        or grade.get("goal_id") != self.goal_id
-                        or grade.get("envelope_hash") != child.get("envelope_hash")
-                        or not isinstance(receipt_hash, str)
-                        or not receipt_hash):
-                    return False, ()
-                refs = grade.get("evidence_refs")
-                if (not isinstance(refs, (list, tuple))
-                        or any(not isinstance(ref, str) or not ref.strip()
-                               for ref in refs)):
-                    return False, ()
-                try:
-                    parsed_grade = BinaryGrade.from_dict(grade)
-                except Exception:
-                    return False, ()
-                expected_grade = BinaryGrade.from_envelope(
-                    bundle.engineer_envelope,
-                    parsed_grade.item_scores,
-                    parsed_grade.authority,
-                )
-                if (parsed_grade.goal_id != self.goal_id
-                        or parsed_grade.task_id != child_task_id
-                        or parsed_grade.generation != child.get("generation")
-                        or parsed_grade.envelope_hash != child.get("envelope_hash")
-                        or parsed_grade.rubric_hash != expected_grade.rubric_hash):
-                    return False, ()
-                refs_tuple = tuple(sorted(set(refs)))
-                available.update(refs_tuple)
-                available.add(f"engineer_batch:{batch['batch_id']}")
-                safe_children.append({
-                    "child_id": child.get("child_id"),
-                    "task_id": child.get("task_id"),
-                    "generation": child.get("generation"),
-                    "envelope_hash": child.get("envelope_hash"),
-                    "status": "completed",
-                    "receipt_hash": receipt_hash,
-                    "receipt_authority": child.get("receipt_authority"),
-                    "grade_status": "accepted",
-                    "rubric_hash": grade.get("rubric_hash"),
-                    "evidence_refs": list(refs_tuple),
-                })
-            safe_batches.append({
-                "batch_id": batch["batch_id"],
-                "goal_id": batch["goal_id"],
-                "bundle_set_hash": batch["bundle_set_hash"],
-                "task_ids": list(batch.get("task_ids") or ()),
-                "status": "completed",
-                "children": safe_children,
-            })
         projection = {
             "goal_id": self.goal_id,
             "batches": safe_batches,
         }
-        try:
-            verdict = verifier(projection)
-        except Exception:
-            return False, ()
-        if not isinstance(verdict, Mapping) or verdict.get("verified") is not True:
-            return False, ()
-        refs = verdict.get("evidence_refs")
-        if (not isinstance(refs, (list, tuple))
-                or not refs
-                or any(not isinstance(ref, str) or not ref.strip() for ref in refs)):
-            return False, ()
-        verified_refs = tuple(sorted(set(refs)))
-        if not set(verified_refs).issubset(available):
-            return False, ()
-        return True, verified_refs
+        return _invoke_engineer_batch_verifier(
+            verifier, projection, available_refs)
 
     @staticmethod
     def _final_assistant_text(result: Any) -> str:
@@ -1141,6 +1541,53 @@ class WebGoalTaskAdapter:
                 verifier = binding(self.contract_bundle)[0]
             else:
                 verifier = getattr(self.session, "goal_verifier", None)
+            multi_bundle_set = (
+                _bound_multi_bundle_set(self.session)
+                if self.contract_bundle is not None else None
+            )
+            if multi_bundle_set is not None:
+                if callable(verifier):
+                    binary_grade, _goal_refs = self._goal_verifier_evidence(
+                        result, verifier)
+                else:
+                    binary_grade = self._automatic_binary_grade(result)
+                completion = _evaluate_multi_bundle_completion(
+                    self.session,
+                    goal_id=self.goal_id,
+                    contract_bundle=self.contract_bundle,
+                    parent_grade=binary_grade,
+                )
+                if (completion is not None
+                        and completion.status == "complete"):
+                    return GoalDecision(
+                        stop=True, status="completed", phase="done",
+                        next_action="", reason="verified",
+                        progress=turns > 0, verified=True,
+                        evidence_refs=completion.evidence_refs,
+                        binary_grade=completion.parent_grade,
+                    )
+                completion_reason = (
+                    completion.status
+                    if completion is not None
+                    and completion.status in {
+                        "awaiting_engineer_batch",
+                        "awaiting_verification",
+                    }
+                    else "awaiting_verification"
+                )
+                return GoalDecision(
+                    stop=True, status="paused", phase="verification",
+                    next_action="verify", reason=completion_reason,
+                    progress=turns > 0, verified=False,
+                    evidence_refs=(
+                        completion.evidence_refs
+                        if completion is not None else ()
+                    ),
+                    binary_grade=(
+                        completion.parent_grade
+                        if completion is not None else None
+                    ),
+                )
             if self.contract_bundle is not None and not callable(verifier):
                 batch_verdict = self._engineer_batch_verifier_verdict()
                 if batch_verdict is not None:
@@ -1167,46 +1614,9 @@ class WebGoalTaskAdapter:
                     progress=turns > 0, verified=False,
                     binary_grade=None,
                 )
-            verdict: Any = None
-            if callable(verifier):
-                try:
-                    verdict = verifier(result)
-                except Exception:
-                    verdict = None
-            verified = False
-            evidence_refs: tuple[str, ...] = ()
-            if isinstance(verdict, Mapping):
-                verified = verdict.get("verified") is True
-                raw_refs = verdict.get("evidence_refs")
-                if isinstance(raw_refs, (list, tuple)):
-                    evidence_refs = tuple(
-                        item for item in raw_refs
-                        if isinstance(item, str) and item.strip())
-            elif verdict is True:
-                verified = True
-            if verified and evidence_refs:
-                binary_grade = None
-                if self.contract_bundle is not None:
-                    envelope = self.contract_bundle.engineer_envelope
-                    available = set(evidence_refs)
-                    scores = []
-                    for rubric in envelope.acceptance_rubric:
-                        matching_set = {
-                            ref for ref in evidence_refs
-                            if ref in rubric.required_evidence
-                        }
-                        matching_set.update(
-                            required for required in rubric.required_evidence
-                            if evidence_ref_satisfies(required, available)
-                        )
-                        matching = tuple(sorted(matching_set))
-                        score = int(all(
-                            evidence_ref_satisfies(required, available)
-                            for required in rubric.required_evidence
-                        ))
-                        scores.append(BinaryScore(rubric.rubric_id, score, matching))
-                    binary_grade = BinaryGrade.from_envelope(
-                        envelope, tuple(scores), "automated_check")
+            binary_grade, evidence_refs = self._goal_verifier_evidence(
+                result, verifier)
+            if evidence_refs:
                 return GoalDecision(
                     stop=True, status="completed", phase="done",
                     next_action="", reason="verified", progress=turns > 0,
