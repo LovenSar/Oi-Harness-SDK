@@ -16832,6 +16832,32 @@ class GoalWebContractTests(unittest.TestCase):
                 completed.binary_grade.to_dict()["evidence_refs"],
             )
 
+    def test_batch_verifier_evidence_without_accepted_grade_cannot_complete_goal(self):
+        with TemporaryDirectory() as tmp:
+            bundle = self._bundle(
+                "batch-verifier-grade-gate",
+                required_evidence=("required-evidence",),
+            )
+            session = _GoalRoutingSession()
+            session.goal_verifier = None
+            adapter = WebGoalTaskAdapter(
+                session, goal_id=bundle.engineer_envelope.goal_id,
+                prompt="batch verifier grade gate", contract_bundle=bundle,
+            )
+            adapter._engineer_batch_verifier_verdict = lambda: (
+                True, ("unbound-evidence",))
+            result = RunResult(
+                status=RunStatus.COMPLETED,
+                messages=[{"role": "assistant", "content": "done"}],
+                turns=1, tool_calls=(), tool_results=(), run_id="run-grade-gate",
+            )
+
+            decision = adapter.handle_result(result)
+
+            self.assertEqual(decision.status, "paused")
+            self.assertFalse(decision.verified)
+            self.assertEqual(decision.reason, "awaiting_verification")
+
     def test_multi_bundle_historical_foreign_proposal_does_not_block_current_batch(self):
         for case in (
                 "old_proposal", "old_session", "old_proposal_and_session",

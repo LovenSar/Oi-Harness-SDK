@@ -1693,12 +1693,28 @@ class WebGoalTaskAdapter:
                 if batch_verdict is not None:
                     batch_verified, batch_evidence = batch_verdict
                     if batch_verified and batch_evidence:
-                        return GoalDecision(
-                            stop=True, status="completed", phase="done",
-                            next_action="", reason="verified", progress=turns > 0,
-                            verified=True, evidence_refs=batch_evidence,
-                            binary_grade=None,
-                        )
+                        grade_refs = set(batch_evidence)
+                        batches = _list_engineer_batches(self.session)
+                        validated = _validated_engineer_batch_evidence(
+                            self.session,
+                            goal_id=self.goal_id,
+                            contract_bundle=self.contract_bundle,
+                            batches=batches,
+                        ) if batches is not None else None
+                        if validated is not None:
+                            _safe_batches, _available_refs, evidence_by_task = validated
+                            grade_refs.update(evidence_by_task.get(
+                                self.contract_bundle.engineer_envelope.task_id, ()))
+                        batch_grade = _binary_grade_from_evidence(
+                            self.contract_bundle, tuple(sorted(grade_refs)))
+                        if (batch_grade is not None
+                                and batch_grade.status == "accepted"):
+                            return GoalDecision(
+                                stop=True, status="completed", phase="done",
+                                next_action="", reason="verified", progress=turns > 0,
+                                verified=True, evidence_refs=tuple(sorted(grade_refs)),
+                                binary_grade=batch_grade,
+                            )
                 binary_grade = self._automatic_binary_grade(result)
                 if binary_grade is not None and binary_grade.status == "accepted":
                     return GoalDecision(

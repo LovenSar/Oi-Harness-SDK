@@ -6604,3 +6604,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 真实SVIP单因素A/B：相同模型 `deepseek-v4.1-flash-1214`、上下文窗口5000、输出上限8192、预灌12000字符、最小上下文输出512。基线默认续作2次的 `_temp/longhaul-threshold512-current-calib/termination.json` 在29.257秒、4轮后以 `runtime_incomplete/length` 结束，4次工具调用均成功。续作4次的 `_temp/longhaul-threshold512-cont4-calib/termination.json` 运行154.929秒、8轮，5次有效压缩、4次有效压缩，SQLite完整性和序号连续均通过，但有2次工具失败、1次无效调用，校准红线仍未通过。该差异只说明提高续作上限允许运行更久，不能推出正确率或稳定性提升，也不能把工具失败归因于Provider容量，本批没有Provider容量错误。
 
 - 续作4次的真实SVIP五次复测：同一夹具、同一模型、上下文窗口5000、输出上限8192、预灌12000字符、最小上下文输出512。五次耗时分别为26.566、90.424、155.185、49.343、76.280秒，工具调用分别为5、30、8、6、22，失败调用分别为0、0、1、1、1，无效调用分别为0、0、1、0、0，有效压缩分别为2、12、3、5、9。5次均未通过红线，结果状态为3次`runtime_incomplete`和2次`calib_complete`。本批没有Provider容量错误，失败样本属于运行时工具或模型输出行为，不能据此断言续作上限提升了整体稳定性。
+
+## 2027-01-01：Engineer Batch 完成门补强
+
+- 原始问题：当父级 `goal_verifier` 不存在但 Engineer Batch verifier 返回通过时，旧分支只要拿到非空批次引用就可能直接完成Goal，且不产生 `BinaryGrade`。
+- 原有认识：批次Verifier的通过结果可作为阶段证据，但它不能替代当前父任务的Binary Grading。
+- 新增认识：父级完成必须同时满足批次Verifier通过、已验证父任务receipt证据可重建当前Contract的 `accepted` grade。批次引用本身不能让父任务越过验收门。
+- 设计决策：合并批次Verifier引用与 `_validated_engineer_batch_evidence` 返回的当前父任务证据，调用 `_binary_grade_from_evidence` 重建grade。只有grade状态为 `accepted` 才返回 `completed`，否则保持 `paused/awaiting_verification`。
+- 消融证据：新增“批次Verifier返回未绑定证据不得完成”回归。完整 `test_web_chat_goal_svip.py` 为353个测试、162个子测试通过，架构检查7项通过。
+- 适用边界：该门只约束Web Goal完成判定，不证明Provider缓存句柄复用，也不替代真实SVIP长程实验。
