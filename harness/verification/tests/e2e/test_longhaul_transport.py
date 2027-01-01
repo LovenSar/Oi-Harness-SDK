@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from email.message import Message
+import ast
+import inspect
 from io import BytesIO
 import json
 import sys
@@ -32,15 +34,42 @@ def test_context_window_argument_defaults_and_overrides():
     assert default_args.context_window_tokens == driver.CONTEXT_WINDOW_TOKENS
     assert default_args.model_output_tokens == 4096
     assert default_args.minimum_context_output_tokens is None
+    assert default_args.max_output_continuations == 2
 
     custom_args = driver._parse_args([
         "--run-dir", "unused", "--context-window-tokens", "4096",
         "--model-output-tokens", "8192",
         "--minimum-context-output-tokens", "256",
+        "--max-output-continuations", "4",
     ])
     assert custom_args.context_window_tokens == 4096
     assert custom_args.model_output_tokens == 8192
     assert custom_args.minimum_context_output_tokens == 256
+    assert custom_args.max_output_continuations == 4
+
+
+@pytest.mark.parametrize("value", ["-1", "not-an-int"])
+def test_max_output_continuations_rejects_invalid_values(value):
+    with pytest.raises(SystemExit):
+        driver._parse_args(["--run-dir", "unused",
+                            "--max-output-continuations", value])
+
+
+def test_run_driver_passes_continuations_to_parent_and_child_runtimes():
+    tree = ast.parse(inspect.getsource(driver.run_driver))
+    calls = [node for node in ast.walk(tree)
+             if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name)
+             and node.func.id == "AgentRuntime"]
+    assert len(calls) == 2
+    values = []
+    for call in calls:
+        keyword = next((item for item in call.keywords
+                        if item.arg == "max_output_continuations"), None)
+        assert keyword is not None
+        assert isinstance(keyword.value, ast.Name)
+        values.append(keyword.value.id)
+    assert values == ["max_output_continuations", "max_output_continuations"]
 
 
 def test_model_output_token_limit_is_sent_to_provider(monkeypatch):

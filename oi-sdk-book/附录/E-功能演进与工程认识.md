@@ -6591,3 +6591,14 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **终止分类**　运行最终以`runtime_incomplete`和`error=length`结束，`request_attempts=4`。该终止发生在模型输出长度收口，不是Provider容量、内容过滤或传输失败。红线汇总仍为`ok=false`，原因包括提示峰值4526低于长程标定下限以及 projected tool calls 为2953低于3000。
 - **新增认识**　当前压缩、工具执行、SQLite连续性和真实SVIP请求链路可以在短时校准中同时工作，但小上下文夹具会较快触发长度终止，不能把工具0失败写成长程Goal稳定性通过，也不能把校准投影外推为6小时结果。
 - **适用边界**　本次是单次校准，不构成五次完成率、Token效率或长时间稳定性统计。后续应继续分别调整输出预算、上下文窗口和任务负载，保持单因素对照，并将`length`、本地预算和Provider错误分开统计。
+
+## 2027-01-01：长程输出截断续作次数显式化
+
+- 原始问题：`longhaul_driver.py` 只能使用 `AgentRuntime` 的固定默认续作次数，无法在相同夹具下对输出截断后的续作上限做单因素对照。
+- 原有认识：内核已经提供并校验 `max_output_continuations`，驱动层缺少参数装配不影响普通运行，但会阻碍长程实验的可复现调参。
+- 新增认识：续作次数属于驱动实验参数，应在父运行时和子运行时保持同值，否则长程结果会混入父子策略差异。
+- 设计决策：新增 `--max-output-continuations`，默认保持2次。解析阶段拒绝负数和非整数，旧版手工构造的 `Namespace` 缺少该属性时回退到2。父、子 `AgentRuntime` 均显式接收同一值。
+- 消融证据：离线定向测试覆盖默认值、覆盖值、负数和非整数拒绝以及两个构造点透传，共19项通过。当前未把参数化本身宣称为性能收益。
+- 适用边界：真实SVIP长程结果仍受Provider容量、传输和模型输出行为影响。后续必须在相同夹具下比较默认2次与更高上限，Provider容量失败单独记录，不能作为OI能力结论。
+
+- 真实SVIP单因素A/B：相同模型 `deepseek-v4.1-flash-1214`、上下文窗口5000、输出上限8192、预灌12000字符、最小上下文输出512。基线默认续作2次的 `_temp/longhaul-threshold512-current-calib/termination.json` 在29.257秒、4轮后以 `runtime_incomplete/length` 结束，4次工具调用均成功。续作4次的 `_temp/longhaul-threshold512-cont4-calib/termination.json` 运行154.929秒、8轮，5次有效压缩、4次有效压缩，SQLite完整性和序号连续均通过，但有2次工具失败、1次无效调用，校准红线仍未通过。该差异只说明提高续作上限允许运行更久，不能推出正确率或稳定性提升，也不能把工具失败归因于Provider容量，本批没有Provider容量错误。
