@@ -7035,3 +7035,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **持久化证据**　`_temp/real-plan-batch-1798846444/verification-summary.json`从SQLite运行账本提取。批次状态为`completed`，5/5子任务状态为`completed`，5/5 BinaryGrade为`accepted`，每项证据同时包含`path_allowlist`、`tool_success`和对应`verifier:marker_returned_N`。
 - **新增认识**　Web批次本身已经能在真实SVIP上完成并持久化逐子任务BinaryGrade，批次证据没有依赖模型自述。父Goal仍为`paused/awaiting_engineer_batch`，因为主任务`task-write-result-1`没有绑定`goal_verifier`，其`last_grade`为空。现有合并门拒绝在缺少父级grade时把子批次成功冒充整个Goal完成，这是正确的安全闭锁。
 - **取舍与后续**　本轮不放宽合并门，也不把子批次grade复制成父级grade。若要让完整Goal进入`completed/verified`，必须在提案阶段为主任务绑定与Rubric一致的确定性`goal_verifier`，再用同一Web夹具复测。Provider容量失败和夹具缺少父验证器都不能写成OI能力失败。
+
+### 2027-01-02：完整Web多Bundle只读批次与父级恢复合并边界
+
+- **夹具与口径**　使用真实SVIP环境，DeepSeek顾问先生成4个只读Bundle，Astra v6工程师只读取各自授权的`read-1.txt`至`read-4.txt`。父任务先通过Web `start`运行，剩余3个任务只提交一次`start_engineer_batch`，等待批次和父线程落终态后再调用`reconcile_engineer_batch`与`recover`。没有重复排队，也没有把Provider容量错误混入样本。
+- **真实证据**　原始运行目录为`_temp/real-read-plan-recover-1798847006/`。顾问计划接受并持久化4个Bundle，批次为`completed`，3/3子工程师状态为`completed`，3/3 BinaryGrade为`accepted`，每项均含`path_allowlist`、`tool_success`和`tool_output_sha256`。父任务首代也产生了`accepted` grade。
+- **结果**　`reconcile_engineer_batch`成功完成SQLite批次元数据对账，但父Goal仍为`paused/verification/awaiting_engineer_batch`。随后`recover`返回`engineer_batch_verification_incomplete`，没有伪造`completed`。这次结果把问题定位到多Bundle父级grade、代次和恢复合并条件，而不是子工程师执行或批次账本。
+- **取舍与后续**　本轮不复制子级grade、不放宽父级代次校验，也不把手工对账当作Goal完成。下一步应只审计父任务在批次完成后的代次绑定和自动合并入口，设计一个父级grade保持不变的最小回归，再做真实SVIP复测。
+- **适用边界**　这是一次只读真实SVIP探针，证明批次持久化与安全闭锁，尚未证明多Bundle父Goal可以在恢复后进入`completed/verified`，也未覆盖写入副作用、跨进程恢复或Provider缓存句柄迁移。
