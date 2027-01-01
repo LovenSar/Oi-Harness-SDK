@@ -7003,3 +7003,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　`test_web_chat_files.py::test_event_hub_sse_poll_imports_event_committed_by_other_process`通过。B无需重建EventHub，在100ms外部轮询窗口内收到`cross_process_probe`，事件序号为1，游标推进到当前代次的`1`。同文件原有跨进程文件写入回归也通过。
 - **设计决策**　保留当前“SQLite是序号源、内存deque是投递缓存、读取失败继续保留store并重试”的语义。轮询只负责跨进程可见性，不宣称跨文件原子事务，也不改变同进程通知路径。
 - **未验证范围**　本条是双进程离线回归，不是远程SVIP能力结论，尚未覆盖进程强杀后SSE重连、事件窗口溢出和高并发压力。
+
+### 2027-01-02：Astra Prompt v6已有文件条件写入真实SVIP复跑
+
+- **原始问题**　上一轮v6真实批次已经证明可选版本标记能支持已有文件条件写入，但需要在SVIP恢复后按同一夹具重新完成5次独立运行，避免把Provider短时容量问题混入OI能力判断。
+- **固定口径**　模型为`deepseek-v4.1-flash-1214`，工程师profile为`model_prompt.astra.authorization_first`版本6。每次预置`result.txt=OLD_CONTENT`，只授权`read_file`和`write_file`访问该文件，验收要求是先以`include_version=true`读取，再用当前版本条件写入`NEW_CONTENT`。
+- **真实证据**　`_temp/real-existing-write-v6-5x.json`及5个对应运行目录。5/5状态为`completed`，5/5`content_ok=true`，每次回执记录2次工具使用，Token分别为3640、3641、3623、3620、3618，墙钟耗时分别为8.617、8.171、12.470、7.971、11.519秒。没有Provider容量错误、传输错误或超时样本。
+- **结论**　在当前固定夹具和profile版本下，真实SVIP五次都完成了版本读取与条件写入，OI的文件编辑前置条件闭环可复现。该结果只证明此任务链路，不外推到其他工具、模型或长程Goal恢复。
+- **证据边界**　本批摘要中的`tool_uses=2`来自运行回执，单独的工具调用列表未被该临时夹具按run_id展开，因此不把摘要当作逐字段工具参数审计。文件结果、回执状态和Token/耗时可复算；若需要逐调用参数审计，应修正夹具的run_id采集后另跑，不改变本批能力结论。
