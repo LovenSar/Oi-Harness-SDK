@@ -6657,3 +6657,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　在`test_web_chat.py`新增独立Python子进程写入SQLite UI事件的夹具。读进程在2秒上限内收到序号1且标记正确，相关EventHub筛选测试3项通过。`test_web_chat_goal_svip.py -k engineer_prompt_profile`的4项契约测试通过，覆盖模板首消息、哈希绑定、模型不匹配和上下文交接目标不匹配。
 - **新增认识**　当前代码可证明独立进程提交事件后，存活的SSE读取端通过轮询取得事件并保持序号单调。工程师Prompt profile在运行创建前完成模板、模型和Envelope哈希校验。
 - **适用边界**　本次没有真实浏览器断线重连、Provider缓存句柄迁移或跨文件原子事务验证。轮询间隔仍为100毫秒，事件账本不可用时只保留已有内存降级语义。
+
+### 2027-01-01：当前HEAD真实SVIP Astra文件编辑五次复跑
+
+- **夹具与口径**　重新使用同一DeepSeek顾问、`model_prompt.astra.authorization_first`工程师profile、`write_file`唯一工具、`result.txt`授权路径、固定内容标记和自动BinaryGrade。每次使用短且唯一的session ID，避免超过运行时128字符请求ID上限。
+- **结果**　原始目录为`_temp/real-astra-write-current-valid-0101233335/`。5次均真实发起SVIP请求，5/5写入文件，5/5文件标记正确，5/5 Goal为`completed/done`，5/5 `last_grade.status=accepted`，5/5证据为`tool_success:result.txt`，文件SHA-256一致。
+- **消融与失败分类**　第一次尝试的夹具因脚本重复拼接session ID导致请求ID超过128字符，5次均在模型请求前失败。该失败归类为夹具输入错误，不计入Provider或OI能力结论。修正ID长度后重新完成5次，未观察到Provider容量、内容过滤或传输错误。
+- **新增认识**　当前HEAD的真实SVIP顾问→Astra工程师→受限写工具→自动BinaryGrade闭环在固定单文件任务上重复可达。请求ID长度约束属于实验夹具契约，必须在真实运行前校验。
+- **适用边界**　本批次只覆盖单工程师、单文件、单次写入和当前SVIP配置，不外推到多工程师批次、同路径冲突、强杀恢复、Provider内部缓存句柄或长时间Goal稳定性。
