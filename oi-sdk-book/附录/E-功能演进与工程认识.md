@@ -6752,3 +6752,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5次均返回`ok=false`、`error_code=engineer_batch_recovery_required`，错误为需要权威receipt；5/5次Goal状态为`needs_reconciliation`，工程师批次状态为`recovery_required`。没有自动重放工具调用，也没有改变目标文件。
 - **新增认识**　Goal控制面已经把“恢复卡片可见”和“Goal可继续执行”分成两道门。缺少新代次权威receipt时，真实恢复动作会确定性阻断，不能依靠旧审批卡片或模型自述继续。
 - **适用边界**　本次仍未实现新代次合同重注入、重新规划和显式批准后的继续执行；Provider内部缓存迁移和远程浏览器恢复不在本夹具范围内。
+
+### 2027-01-02：原生Web重启路径的真实SVIP Goal恢复复核
+
+- **夹具与口径**　不在新进程中覆盖proposal或Goal文件，直接用真实Web `ChatSession` 构造路径从既有SQLite和Goal投影恢复5个上一批工作区，再调用Goal `recover`。
+- **结果**　5/5次自动恢复1或2张审批卡片，5/5次返回`engineer_batch_recovery_required`，Goal为`needs_reconciliation/reconciliation`，下一步为`reconcile_engineer_batch`，批次为`recovery_required`。这排除了临时夹具手工重写proposal造成的偏差。
+- **新增认识**　生产构造路径能够从持久proposal恢复Prompt profile和工程师合同边界，但仍会在没有权威receipt时阻断Goal继续，符合安全恢复契约。
+- **适用边界**　本次验证了真实SVIP请求、父进程退出、原生Web重建和Goal阻断的连续链路，没有验证提交新代次receipt后的自动重规划和继续执行。
