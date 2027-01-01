@@ -6429,3 +6429,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/real-browser-sse-burst-20270101-2010/record.json`。
 - **结果**：单个真实Chromium页面在同一SSE连接中连续接收1000个事件，实际收到1000个，索引1到1000连续，事件ID全部唯一。
 - **结论**：在千事件短时压力下没有观察到丢失、重复或乱序。该结果仍不覆盖长时间网络故障和多小时Goal运行。
+
+### 2027-01-01：补充审计既有真实强杀恢复五次批次
+
+- **原始证据**：`_temp/real-svip-parallel-force-kill-recovery-fixed-5x-20261231-summary.json`及其列出的五组`summary.json`。
+- **结果**：四个真实工程师子进程每次均为4/4 accepted。五次强杀后Goal均先进入`needs_reconciliation`，随后`recover_ok=true`并恢复到`completed`。汇总为5/5恢复成功，Provider容量、过滤和传输失败均为0。
+- **文档纠偏**：此前条目只描述早期单次强杀样本，保留其历史边界，但当前结论应更新为“已有五次真实强杀恢复证据”。这仍不覆盖多小时运行、不同模型组合和Provider缓存句柄复用。
