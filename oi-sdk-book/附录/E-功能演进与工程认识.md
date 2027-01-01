@@ -6884,3 +6884,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　第一代`read_file`状态为`failed`，第二代同一路径状态为`completed`并返回文件内容。`replan`、审批和`resume`均为200。最终Goal快照为`completed/done`，代次为2，自动Binary Grade为`accepted`，证据包含`tool_success`、`tool_output_sha256`和`path_allowlist`。
 - **结论**　真实SVIP已经证明工具失败分类、预算累计、重规划审批、代际接管、工程师执行和确定性验收可以串成一个完成闭环。
 - **适用边界**　这是单次成功探针，不代表5次稳定完成率。夹具汇总中的顶部`final_status`是在恢复前采集的旧值，最终判断以`final_goal_snapshot_before_close.goal`为准。
+
+
+### 2027-01-02：五次真实SVIP第二代Goal恢复稳定性
+
+- **批次**　固定同一缺失文件→补齐文件夹具、`deepseek-v4.1-flash-1214`、授权路径、预算和验收规则。原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-041618/summary.json`。
+- **结果**　5/5最终Goal快照均为`completed/verified`，代次均为2。每次都记录了首代`read_file=failed`、第二代同路径`read_file=completed`，并且`replan`、审批、`resume`均成功。5次均生成了不同于父代的第二代任务ID，没有`replan_task_identity_reused`。
+- **预算**　每次顾问预算投影都显示`attempts_used=2`，没有通过重规划重置累计预算。
+- **结论**　当前工具失败分类、预算累计、任务身份约束、审批、代际接管、工程师执行和Binary Grade验收在该真实夹具下达到5/5稳定成功。
+- **适用边界**　该批只覆盖一个读取恢复场景，不能代表复杂多工具长任务的稳定性。脚本顶层`completed`统计仍读取恢复前字段，最终统计以每次`final_goal_snapshot_before_close.goal`为权威。
