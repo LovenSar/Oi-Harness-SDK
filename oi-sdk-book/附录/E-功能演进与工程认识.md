@@ -6306,3 +6306,17 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始证据位于`_temp/profile-real-20270101-172347/summary.json`。五次请求均完成传输并写出`runtime_config`四字段，实际工具闭环为1/5。一次成功读取授权文件，四次模型返回规划JSON而没有调用工具，属于模型行为/Prompt适配失败，不是Provider容量失败。
 - **消融证据**　本次没有改变运行时字段投影，只验证真实请求可观察性。离线测试证明不带投影时事件缺少profile身份，真实复测证明保留投影后五次原始事件都能复算profile版本、模型ID和模板哈希。
 - **适用边界**　该批次不能宣称工程师任务五次稳定成功，也不能把DeepSeek结构化顾问profile等同于Astra工程师profile。四次未调用工具的原始响应已保留，后续应使用与实际执行模型匹配的工程师profile再做对照。
+
+### 2027-01-01　为同一DeepSeek端点补充执行工程师profile
+
+- **原始问题**　真实SVIP五次夹具使用顾问型`model_prompt.deepseek.structured`作为系统模板时只有1/5调用工具，4次输出了规划JSON。原因是该profile的任务类型是`goal_advisor`，且模板明确要求“不调用工具”，不能把该结果解释为Provider容量失败。
+- **复用与位置取舍**　复用现有`PromptProfile`注册表和`goal_engineer`契约，新增同一DeepSeek模型的`model_prompt.deepseek.execution` profile。模板只改变执行角色指令，明确立即执行最小授权工具动作，禁止规划JSON和越权探索，不改变拒答安全边界。
+- **消融证据**　移除执行profile时，DeepSeek顾问模板的真实工具闭环为1/5。保留后先通过注册表哈希校验和8项Prompt profile回归，真实SVIP验证仍需单独运行五次，不能把离线通过当成执行成功率提升。
+- **适用边界**　该profile是同一模型在工程师角色下的受控兜底，不能替代Astra或Fable强模型，也不能隐藏任务真实目的或绕过Provider过滤。真实效果以固定夹具的工具调用、验收证据和原始日志为准。
+
+### 2027-01-01　DeepSeek顾问与执行profile单因素真实A/B
+
+- **实验设计**　固定同一SVIP端点、同一授权`secret.txt`任务、同一工具白名单、同一验收判据和五次重复。A组使用`model_prompt.deepseek.structured`顾问模板，B组只替换为`model_prompt.deepseek.execution`执行模板。
+- **结果**　A组原始证据`_temp/profile-real-20270101-172347/summary.json`为1/5工具闭环。B组原始证据`_temp/profile-execution-real-20270101-172854/summary.json`为5/5，五次均完成2次模型请求、1次授权文件读取，且四项profile元数据一致可复算。
+- **结论**　在这个固定夹具上，失败主要来自角色模板错配。执行profile明确要求立即执行最小授权工具动作后，工具调用成功率从20%升到100%。这是单任务、单模型、五次重复的实测结果，不能外推为所有任务或其他模型的普遍提升。
+- **适用边界**　该profile是DeepSeek端点的受控执行兜底，默认顾问profile和Astra/Fable profile没有被替换。Provider过滤、明确拒答、长程恢复和多工程师并行仍需独立验证。

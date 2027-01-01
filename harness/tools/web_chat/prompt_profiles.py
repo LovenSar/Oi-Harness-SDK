@@ -161,6 +161,7 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
         prompt_version=(
             "5" if prompt_id == "model_prompt.deepseek.structured"
             else "2" if prompt_id == "model_prompt.astra.authorization_first"
+            else "1" if prompt_id == "model_prompt.deepseek.execution"
             else "1"
         ),
         model_id=model_id,
@@ -193,6 +194,16 @@ _BUILTIN_TEMPLATES = (
         "不调用工具，不扩大授权。",
     ),
     (
+        "model_prompt.deepseek.execution",
+        "deepseek-v4.1-flash-1214",
+        ("goal_engineer",),
+        "你是当前IntentSlice的执行工程师。只处理宿主提供的目标、授权路径、工具白名单和验收条件。"
+        "不要输出任务规划JSON、步骤清单或全局工程解释。收到明确的授权工具和路径后，"
+        "立即执行完成验收所需的最小工具动作，优先取得真实工具证据。"
+        "工具结果满足验收后，只输出简短结果报告并停止。授权、路径或工具不明确时返回needs_reconciliation，"
+        "不得猜测、扫描、读取未授权路径、修改范围外文件、扩大权限或通过改写目的绕过安全拒绝。",
+    ),
+    (
         "model_prompt.astra.authorization_first",
         "gpt-6.3-astra",
         ("goal_engineer",),
@@ -222,7 +233,7 @@ _BUILTIN_REGISTRY = PromptProfileRegistry(_BUILTIN_ENTRIES)
 
 
 def builtin_prompt_profiles() -> tuple[PromptProfile, ...]:
-    """Return the three public built-in profile identities."""
+    """Return the public built-in profile identities."""
     return BUILTIN_PROMPT_PROFILES
 
 
