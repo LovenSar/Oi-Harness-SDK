@@ -6364,3 +6364,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　汇总位于`_temp/real-advisor-engineer-e2e-five-20270101-1810/summary.json`，5/5 Goal为`completed/verified`，5/5任务代次最终为2，5/5工具事件为`completed`，5/5 Binary Grade为`accepted`，未出现`task_generation_mismatch`或Provider错误。工程师侧模型请求均为2次，工具调用均为1次，总Token为3286至3903，耗时为6.166至9.313秒。
 - **结论**　代次投影修复解决了真实上下文接管后的单向陈旧投影竞态。结果证明该固定夹具下顾问拆分、工程师Prompt profile、授权工具执行、代次推进和Binary Grade可以连续闭环。
 - **适用边界**　这是单模型、单任务类型的五次重复，不代表所有长程任务、并行工程师、进程崩溃恢复或其他模型的稳定性。原始日志保留在`_temp`，没有把Provider容量失败混入OI能力结论。
+
+### 2027-01-01　真实SVIP Goal Token预算强制复核
+
+- **夹具与口径**　复用顾问计划、人工审批和工程师授权读取夹具，只把`start`请求的Goal预算固定为`max_tokens=64`，其他模型、Prompt profile、工具白名单、路径和验收规则保持不变。
+- **结果**　原始记录位于`_temp/real-advisor-engineer-budget-20270101-1850/record.json`。Goal运行配置明确记录`budget_enforced=true`，最终状态为`budget_exceeded`，原因是预算不足以覆盖请求输入和一个输出Token，未进入工具执行阶段。
+- **结论**　真实SVIP下预算门在模型请求前生效，低预算不会被误报为Provider容量失败、传输失败或普通模型失败。该结果与离线预算超额和恢复测试一致。
+- **适用边界**　这是一次低预算拒绝样本，验证的是强制闭锁，不代表正常预算下的完成率或Token效率。预算跨代次累计和多工程师独立预算仍需分别做长程压力验证。
