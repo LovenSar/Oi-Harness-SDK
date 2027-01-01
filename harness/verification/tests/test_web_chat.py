@@ -2293,7 +2293,7 @@ class EventHubTests(unittest.TestCase):
             )
             env = dict(os.environ)
             env["PYTHONPATH"] = os.pathsep.join(
-                [str(Path(__file__).parents[1] / "src"),
+                [str(Path(__file__).parents[2] / "src"),
                  env.get("PYTHONPATH", "")]
             ).rstrip(os.pathsep)
             writer = None
