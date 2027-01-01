@@ -6326,3 +6326,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **夹具与口径**　固定DeepSeek顾问profile、DeepSeek执行profile、授权文件`a.txt`、`read_file`白名单和验收要求，五次独立启动Web`ChatSession.goal_action(plan)`。每次只允许生成一个工程师闭环，保留原始计划JSON、SQLite账本和事件日志。
 - **结果**　证据位于`_temp/real-advisor-plan-five-20270101-1734/summary.json`。5/5返回`ok=true`、`classification=accepted`、单一bundle、正确路径与工具白名单、Binary rubric、执行profile身份和`sparse_projection` handoff。状态均为`needs_review`，没有绕过人工批准直接执行。
 - **结论边界**　该批次证明真实DeepSeek顾问可以稳定完成意图稀疏和工程师合同生成。它没有证明工程师批次已经在同一五次中自动执行，也没有证明多工程师并行、崩溃恢复或Provider缓存迁移。
+
+### 2027-01-01　真实顾问到Goal执行链路的代次闭锁反例
+
+- **夹具与操作**　真实DeepSeek顾问生成计划并审批后，使用同一会话启动已绑定`model_prompt.deepseek.execution`的Goal，工具只允许读取`a.txt`，验收器要求文件标记证据。
+- **结果**　计划和审批成功，真实模型运行完成并写入模型耗时、Token和Prompt profile。模型没有提交有效工具证据，Goal随后进入自动接管路径，最终安全停在`needs_reconciliation/binary_grade_rejected`，伴随`task_generation_mismatch`边界，未伪造完成状态。
+- **结论**　顾问拆分、合同绑定和执行路由已经串通，但当前真实端到端样本尚不能证明一个工程师闭环在多代次接管后稳定完成。这个反例说明长程Goal必须在接管时重新绑定代次与合同，或者明确停止在当前代次，不应静默沿用旧Envelope。
+- **适用边界**　原始记录位于`_temp/real-advisor-engineer-e2e-20270101-1739/record.json`。该样本不是Provider容量失败，未把它计入成功率，也没有据此修改代次语义。
