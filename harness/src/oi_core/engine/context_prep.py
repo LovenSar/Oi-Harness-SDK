@@ -572,8 +572,6 @@ class ContextPrepMixin:
                 continue
             if fitted.get("stopped_status") is not None:
                 return fitted
-            if fitted.get("stopped_status") is not None:
-                return fitted
             if fitted["output_limit"] < 1:
                 return {
                     "stopped_status": RunStatus.BUDGET_EXCEEDED,

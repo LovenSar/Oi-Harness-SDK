@@ -674,6 +674,21 @@ def _runtime(**overrides):
     return runtime_mod.AgentRuntime(**kwargs)
 
 
+def test_constructor_minimum_context_output_tokens_defaults_to_none_and_accepts_positive_int():
+    assert _runtime().minimum_context_output_tokens is None
+    assert _runtime(minimum_context_output_tokens=8).minimum_context_output_tokens == 8
+
+
+@pytest.mark.parametrize("value", [True, False, 0, -1, 1.5, "8"])
+def test_constructor_rejects_invalid_minimum_context_output_tokens(value):
+    _expect(
+        ValueError,
+        "minimum_context_output_tokens must be a positive integer or None",
+        _runtime,
+        minimum_context_output_tokens=value,
+    )
+
+
 def test_constructor_assigns_normalized_compact_values(monkeypatch):
     monkeypatch.setenv("OI_MICRO_COMPACT_KEEP_RECENT", "6")
     runtime = _runtime(model=_FullModel(),
