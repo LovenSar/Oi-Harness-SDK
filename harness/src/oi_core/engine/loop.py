@@ -1190,6 +1190,7 @@ class RunLoopMixin:
                 if remaining <= input_reservation:
                     totals.status = RunStatus.BUDGET_EXCEEDED
                     totals.error = "model token budget cannot cover the request input and one output token"
+                    totals.error_kind = "budget"
                     self._emit("budget_exceeded", budget="model_tokens",
                                limit=self.request_budget.max_tokens,
                                used=self.request_budget.tokens_used)

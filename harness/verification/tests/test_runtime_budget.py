@@ -207,6 +207,30 @@ class ModelTokenBudgetTests(unittest.TestCase):
         self.assertEqual(result.accounted_model_tokens, 11)
         self.assertEqual(result.max_model_tokens, 10)
 
+    def test_input_budget_exhaustion_is_classified_as_budget(self):
+        class InputTooLargeModel:
+            output_token_limit = 128
+
+            @staticmethod
+            def estimate_request_tokens(_messages, max_output_tokens):
+                return 100 + max_output_tokens
+
+            @staticmethod
+            def complete_with_context(_messages, _request_context):
+                raise AssertionError("model must not run when input consumes the budget")
+
+            @staticmethod
+            def format_tool_results(_results):
+                return ()
+
+        result = AgentRuntime(
+            InputTooLargeModel(), EmptyTools(), [], max_model_tokens=100,
+        ).run()
+
+        self.assertEqual(result.status, RunStatus.BUDGET_EXCEEDED)
+        self.assertEqual(result.error_kind, "budget")
+        self.assertIn("cannot cover the request input", result.error)
+
     def test_provider_usage_exactly_at_limit_can_finish_as_completed(self):
         class ExactLimitModel:
             output_token_limit = 128
