@@ -6238,3 +6238,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始证据位于`_temp/smoke-v6-20270101-170048`。3/3运行通过S1至S10，均为`completed`，每次2轮模型请求，输入Token为834至837，输出Token为62至75，工具调用均为`result_committed`。
 - **证据解释**　该批次证明当前SVIP连接、工具结果落账、事件顺序和重复运行夹具可用。它不是长程Goal稳定性、拒答分类完整性或跨模型能力比较的证据，也没有把Provider容量失败混入OI能力结论。
 - **适用边界**　后续仍需在同一真实服务上补做Goal恢复、上下文接管和多进程SSE的长程夹具。跨进程SSE已有离线子进程回归，但尚未以真实SVIP模型作为上游完成联合验证。
+
+### 2027-01-01　真实SVIP Goal最小闭环
+
+- **夹具与口径**　使用临时工作区`_temp/real-goal-smoke-20270101-170318`，通过`ChatSession.goal_action(start)`启动单步无副作用任务，模型为`deepseek-v4.1-flash-1214`，目标是返回固定标记，限制为2轮。
+- **结果**　真实请求完成，`journal/events.jsonl`记录29个事件，包含`model_started`、`model_completed`、`model_text_delta`、`checkpoint_saved`和`budget_snapshot`。Goal检查点保存为revision3，beat_count为1。
+- **重要边界**　最终Goal状态为`paused`、reason为`awaiting_verification`，不是`completed`。本次没有注入确定性Goal verifier，系统正确拒绝把模型文本自述直接当验收通过。
+- **下一步**　补一个不依赖模型自述的确定性verifier真实夹具，验证同一Goal从模型完成到`completed`的证据门，以及中断后从检查点恢复的状态连续性。
