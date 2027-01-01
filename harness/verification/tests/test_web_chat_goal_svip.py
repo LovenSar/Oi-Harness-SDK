@@ -6590,6 +6590,46 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_reconcile_repairs_projection_behind_durable_task_generation(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(Path(tmp), adapter=_FakeModel(),
+                                  executor=_FakeExecutor())
+            try:
+                task_id = "task-generation-projection"
+                request_id = f"web-goal-request:{session.session_id}:goal-generation-projection"
+                session.store.create_task(
+                    session.session_id, task_id, request_id, {},
+                    status="completed", checkpoint_ref="cp-generation")
+                session.store.renew_task_generation(task_id, allow_finished=True)
+                durable = GoalState(
+                    status="completed", goal_id="goal-generation-projection",
+                    objective="objective", acceptance="acceptance", phase="done",
+                    task_id=task_id, task_generation=2,
+                    checkpoint_ref="cp-generation", reason="verified")
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps(durable.to_dict()), encoding="utf-8")
+                session._goal = {
+                    "goal_id": durable.goal_id, "objective": durable.objective,
+                    "acceptance": durable.acceptance, "status": "completed",
+                    "phase": "done", "next_action": "", "reason": "verified",
+                    "can_resume": False, "beat_count": 1, "generation": 1,
+                    "checkpoint_ref": "cp-generation", "evidence_refs": [],
+                    "owner": "model", "run_id": "", "task_id": task_id,
+                    "task_status": "completed", "task_generation": 1,
+                    "contract_bound": False, "intent_hash": "",
+                    "envelope_hash": "", "handoff_id": "", "last_grade": None,
+                }
+                session._persist_goal_locked()
+
+                session._reconcile_goal_projection()
+
+                goal = session.goal_snapshot()["goal"]
+                self.assertEqual(goal["status"], "completed")
+                self.assertEqual(goal["task_generation"], 2)
+                self.assertEqual(goal["reason"], "verified")
+            finally:
+                session.close()
+
     def test_goal_actions_and_regular_chat_are_observable_over_http(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(Path(tmp), adapter=_FakeModel("pong"),

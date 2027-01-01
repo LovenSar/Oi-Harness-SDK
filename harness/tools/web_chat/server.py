@@ -1977,6 +1977,13 @@ class ChatSession:
         durable_generation_value = normalize_generation(durable_generation_raw)
         task_generation_raw = task.get("generation") if task is not None else None
         task_generation = normalize_generation(task_generation_raw)
+        projection_is_stale_generation = (
+            projection_generation is not None
+            and durable_generation_value is not None
+            and task_generation is not None
+            and projection_generation < durable_generation_value
+            and durable_generation_value == task_generation
+        )
 
         def normalize_checkpoint_ref(value: Any) -> tuple[str, bool]:
             if value is None:
@@ -2019,7 +2026,8 @@ class ChatSession:
             reconciliation_reason = "task_generation_invalid"
         elif (projection_generation_raw is not None
               or durable_generation_raw is not None):
-            if projection_generation != durable_generation_value:
+            if (projection_generation != durable_generation_value
+                    and not projection_is_stale_generation):
                 reconciliation_reason = "task_generation_mismatch"
 
         task_id_values = []
@@ -2051,8 +2059,9 @@ class ChatSession:
                     or durable_generation_raw is None
                     or task_generation is None):
                 reconciliation_reason = reconciliation_reason or "task_generation_unbound"
-            elif (projection_generation != task_generation
-                  or durable_generation_value != task_generation):
+            elif ((projection_generation != task_generation
+                   or durable_generation_value != task_generation)
+                  and not projection_is_stale_generation):
                 reconciliation_reason = reconciliation_reason or "task_generation_mismatch"
             if (expected_task_status is not None
                     and task.get("status") != expected_task_status):

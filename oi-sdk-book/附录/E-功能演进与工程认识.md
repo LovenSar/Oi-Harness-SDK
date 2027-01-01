@@ -6349,3 +6349,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP复核**　隔离会话`_temp/real-advisor-engineer-e2e-20270101-1752/record.json`显示真实模型调用`read_file`并收到完成结果，`run_summary`记录1次工具调用、2次模型请求、输入3082、输出186、耗时约9.468秒，运行事件含`tool_completed`。Goal仍因现有`task_generation_mismatch`停在`needs_reconciliation`，没有把工具成功冒充合同完成，也没有把该失败归因于Provider容量。
 - **设计决策**　保留严格代次闭锁和Binary Grade证据门。账本恢复只解决收据缺失，不修复任务代次绑定；后者需独立消融，不能在本功能提交中扩大语义。
 - **适用边界**　当前验证证明了离线收据恢复和真实工具执行可观察性，未证明多代次Goal自动完成、崩溃恢复或Provider缓存迁移。真实SVIP原始日志仅保存在`_temp`，不进入提交。
+
+### 2027-01-01　修复上下文接管后的Web Goal代次投影竞态
+
+- **原始问题**　上下文接管会合法推进SQLite任务和Goal快照的运行代次。真实SVIP顾问→工程师闭环中，SQLite任务与耐久快照已经是第2代，但Web`goal.json`在收尾时仍短暂保留第1代，投影校验把这个单向滞后误判为`task_generation_mismatch`。
+- **复用与位置取舍**　复用现有`_reconcile_goal_projection`和SQLite任务记录，只增加有界的“投影落后”判定。仅当投影代次小于耐久代次、且耐久代次与SQLite任务代次相等时允许修复。投影领先、代次缺失、SQLite与耐久快照不一致仍进入对账，不改变TaskDriver的条件写入或旧代次闭锁。
+- **消融证据**　新增离线夹具覆盖第1代Web投影对第2代SQLite/Goal快照的修复，既有旧代次不一致测试仍通过。定向Goal测试2项通过，完整Web Goal测试待本次提交前复跑。
+- **真实SVIP复核**　原始证据位于`_temp/real-advisor-engineer-e2e-20270101-1840/record.json`。同一顾问计划、审批、工程师Prompt profile和授权`read_file`任务最终为`completed/verified`，Goal代次为2，工程师合同Grade为`accepted`，事件账本记录真实工具完成、两次模型请求和缓存读取。此前同口径样本停在`needs_reconciliation/task_generation_mismatch`，该差异已在新夹具中消失。
+- **适用边界**　本修复只处理Web投影落后于同一耐久事务结果的竞态，不允许跳过代次校验，也不证明跨进程崩溃后的自动恢复或Provider缓存跨模型迁移。真实SVIP本次是单次闭环验证，不外推为五次稳定性统计。
