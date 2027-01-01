@@ -6936,3 +6936,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **新增认识**　提高批次入口的请求上限不能单独消除父Goal的预算闭锁，当前真实HTTP路径中顾问计划、第一工程师父运行和剩余工程师批次之间仍有预算生命周期耦合。该现象不是Provider容量失败，也不能用一次批次启动成功冒充多工程师完成。
 - **取舍**　本轮不修改生产预算逻辑，先审计`RequestAttemptBudget`在顾问计划、`_start_durable_goal`和`start_engineer_batch`之间的所有权与初始计数，再设计单因素修复。后续必须证明顾问预算、每个工程师独立预算和Goal级累计预算三者可观察且互不意外耗尽。
 - **适用边界**　已证明多bundle持久化和批次启动可达，尚未证明固定预算下三个子工程师都能完成并通过合并验收。
+
+### 2027-01-02：显式子预算下的多工程师批次复测
+
+- **夹具调整**　将父Goal预算提高到`max_tokens=50000,max_attempts=20`，等待父工程师启动后，为剩余三个工程师分别传入`max_tokens=8000,max_request_attempts=4`，其余任务、模型和路径不变。原始汇总为`_temp/real-web-goal-svip-advisor-budget-20270102-053854/summary.json`。
+- **结果**　父工程师成功完成第一个`read_file`并停在`awaiting_engineer_batch`，不再出现父任务立即`request_attempts`耗尽。随后批次入口返回`batch_start_failed`，没有启动剩余子任务。该结果把问题从预算抢占进一步缩小到真实SVIP下的子预算批次启动校验，不能算并行能力失败。
+- **新增认识**　显式`child_budgets`是批次预算契约的必要输入，默认按剩余父预算均分会让父任务没有额度。预算修正后父任务可完成，但批次启动仍需保存底层异常分类和失败证据，避免只暴露泛化的`batch_start_failed`。
+- **适用边界**　本批证明父预算抢占可通过显式子预算规避，未证明剩余三个工程师能全部启动和合并验收。Provider响应错误与批次装配错误仍须分开记录。
