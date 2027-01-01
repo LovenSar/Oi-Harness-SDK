@@ -6357,3 +6357,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　新增离线夹具覆盖第1代Web投影对第2代SQLite/Goal快照的修复，既有旧代次不一致测试仍通过。定向Goal测试2项通过，完整Web Goal测试待本次提交前复跑。
 - **真实SVIP复核**　原始证据位于`_temp/real-advisor-engineer-e2e-20270101-1840/record.json`。同一顾问计划、审批、工程师Prompt profile和授权`read_file`任务最终为`completed/verified`，Goal代次为2，工程师合同Grade为`accepted`，事件账本记录真实工具完成、两次模型请求和缓存读取。此前同口径样本停在`needs_reconciliation/task_generation_mismatch`，该差异已在新夹具中消失。
 - **适用边界**　本修复只处理Web投影落后于同一耐久事务结果的竞态，不允许跳过代次校验，也不证明跨进程崩溃后的自动恢复或Provider缓存跨模型迁移。真实SVIP本次是单次闭环验证，不外推为五次稳定性统计。
+
+### 2027-01-01　代次投影修复后的真实SVIP五次复测
+
+- **夹具与口径**　沿用顾问`plan`、人工`approve_plan`、工程师`start`的同一授权只读夹具，模型固定为`deepseek-v4.1-flash-1214`，工程师profile固定为`model_prompt.deepseek.execution`，每次使用独立会话、工作区和SQLite账本。verifier先读取顾问实际生成的Rubric，再返回匹配的受控证据引用。
+- **结果**　汇总位于`_temp/real-advisor-engineer-e2e-five-20270101-1810/summary.json`，5/5 Goal为`completed/verified`，5/5任务代次最终为2，5/5工具事件为`completed`，5/5 Binary Grade为`accepted`，未出现`task_generation_mismatch`或Provider错误。工程师侧模型请求均为2次，工具调用均为1次，总Token为3286至3903，耗时为6.166至9.313秒。
+- **结论**　代次投影修复解决了真实上下文接管后的单向陈旧投影竞态。结果证明该固定夹具下顾问拆分、工程师Prompt profile、授权工具执行、代次推进和Binary Grade可以连续闭环。
+- **适用边界**　这是单模型、单任务类型的五次重复，不代表所有长程任务、并行工程师、进程崩溃恢复或其他模型的稳定性。原始日志保留在`_temp`，没有把Provider容量失败混入OI能力结论。
