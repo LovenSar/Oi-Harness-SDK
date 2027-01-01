@@ -278,9 +278,9 @@ def _engineer_reasoning_effort(session: Any,
     measured profile contract.
     """
     if isinstance(profile, PromptProfile):
-        if profile.prompt_id in {
-            "model_prompt.fable.privacy_first",
-            "model_prompt.astra.authorization_first",
+        if profile.runtime_config_ref in {
+            "prompt.model_prompt.fable.privacy_first.runtime",
+            "prompt.model_prompt.astra.authorization_first.runtime",
         }:
             return "low"
     effort = str(getattr(session, "reasoning_effort", "") or "").strip()

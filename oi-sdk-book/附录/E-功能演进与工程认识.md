@@ -6063,3 +6063,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **A/B结果**　A为原有 Astra profile 继承 `max`，完成19/20。B只在工程师阶段把 Astra profile 设为 `low`，同一四文件夹具、模型、顾问、预算和验收规则下完成20/20，工具事件40条、错误0条，输出Token为107～318，耗时为6.437～11.187秒。
 - **设计决策**　复用现有 profile 到子进程 payload 的绑定逻辑，将 `model_prompt.astra.authorization_first` 与 Fable 一样绑定 `low`。顾问仍保持会话配置，其他未测 profile 不改变。
 - **边界**　A/B均为五批真实SVIP证据，结论只适用于当前模型、Provider和只读工具夹具。不能据此推断所有任务都应使用低推理档，也没有证明Provider缓存或长程压力收益。
+
+
+### 2027-01-01　运行档位绑定改用 Prompt profile 的 runtime_config_ref
+
+- **原始问题**　Astra 与 Fable 的工程师推理档位已经通过真实消融确定，但实现仍按 `prompt_id` 判断，运行配置引用没有真正参与调度。
+- **最小改动**　复用 `PromptProfile.runtime_config_ref` 这个既有、可序列化且已做注册表一致性校验的字段。工程师子进程根据两个已验证的 runtime reference 选择 `low`，顾问和其他 profile 保持原行为。没有新增字段、第二套配置表或新的状态机。
+- **验证**　Prompt profile 定向测试8项通过，代码编译和差异检查通过。此前 Astra、Fable 各5批真实SVIP结果作为运行档位证据继续有效。
+- **边界**　runtime reference 到具体参数的映射仍是内核内的受控白名单，尚未开放任意配置注入。新增 profile 必须先做独立真实消融，不能自动继承 `low`。
