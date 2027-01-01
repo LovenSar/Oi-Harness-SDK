@@ -53,6 +53,7 @@ _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
 _INT_FIELDS = frozenset({
     "message_count", "message_chars", "chars", "tool_result_count",
     "estimated_request_tokens", "context_window_tokens", "compact_budget_tokens",
+    "minimum_context_output_tokens",
     "output_token_limit", "tool_calls", "request_attempts", "total_request_attempts",
     "input_tokens", "output_tokens", "cache_read_tokens", "cache_miss_tokens",
     "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "cached_tokens",
@@ -179,7 +180,8 @@ _ENUMS: dict[str, frozenset[str]] = {
 _EVENT_FIELDS: dict[str, tuple[str, ...]] = {
     "runtime_config": (
         "max_turns", "max_request_attempts", "max_model_tokens",
-        "context_window_tokens", "compact_budget_tokens", "max_parallel_tools",
+        "context_window_tokens", "compact_budget_tokens",
+        "minimum_context_output_tokens", "max_parallel_tools",
         "max_output_continuations", "tool_registry_count", "policy_version",
         "model_capability_source", "model_supports_tools", "model_parallel_tool_calls",
         "model_supports_reasoning", "model_supports_streaming",

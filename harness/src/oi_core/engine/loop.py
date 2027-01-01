@@ -894,6 +894,8 @@ class RunLoopMixin:
                 "max_model_tokens": self.request_budget.max_tokens,
                 "context_window_tokens": self.context_window_tokens,
                 "compact_budget_tokens": self.compact_budget_tokens,
+                "minimum_context_output_tokens": (
+                    self.minimum_context_output_tokens),
                 "max_parallel_tools": self.max_parallel_tools,
                 "max_output_continuations": self._max_output_continuations,
                 "finalize_lead_seconds": self.finalize_lead_seconds,

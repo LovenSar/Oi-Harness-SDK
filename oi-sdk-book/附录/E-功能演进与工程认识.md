@@ -6169,3 +6169,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **请求空间证据**　5次`budget_snapshot.phase=request_prepared`中的最小请求输出上限分别为296、294、679、365、258，均不低于256。未启用阈值的同口径基线对应最小值为98、14、845、11、529，存在两次明显低空间请求。该证据证明阈值门禁在真实SVIP运行中生效。
 - **运行结果**　r1最终`runtime_budget_exceeded`，13轮、9次工具调用、工具失败0、5次压缩、5次有效压缩。r2最终`runtime_incomplete`，7轮、4次工具调用、工具失败1、5次压缩、1次有效压缩。r3最终`runtime_budget_exceeded`，13轮、10次工具调用、工具失败1、9次压缩、4次有效压缩。r4最终`runtime_budget_exceeded`，14轮、10次工具调用、工具失败1、10次压缩、4次有效压缩。r5最终`runtime_incomplete`，9轮、7次工具调用、工具失败0、8次压缩、3次有效压缩。
 - **结论边界**　真实证据支持“阈值策略能阻止低于256Token的请求发送”，不支持“长程完成率已经提升”或“长度终止已消失”。本批次仍有预算终止、长度终止和工具失败，且Provider容量失败没有计入OI能力结论。后续应把阈值作为可调实验变量继续做256、512等固定对照，而不是直接改生产默认值。
+
+### 2027-01-01　记录上下文输出阈值的运行时诊断配置
+
+- **缺口**　真实日志可以从`budget_snapshot`反推请求输出上限，但没有直接记录本次Runtime是否启用了`minimum_context_output_tokens`，审计时容易把阈值版和基线混淆。
+- **最小实现**　在`runtime_config`诊断事件及只读trace投影中加入`minimum_context_output_tokens`，允许`None`，不记录提示词正文、凭据或模型响应内容。
+- **验证**　运行时诊断、trace reader和AgentRuntime定向测试共97 passed、2 subtests passed，架构检查7/7通过。
+- **适用边界**　该字段只证明配置被装配，不证明每个请求都达到阈值。请求级结论仍须结合`budget_snapshot.phase=request_prepared`和原始事件复算。

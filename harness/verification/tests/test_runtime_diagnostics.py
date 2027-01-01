@@ -194,6 +194,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
             model_capabilities=capabilities,
             policy=SimpleNamespace(version="policy.v3"),
             deadline=time.monotonic() + 30,
+            minimum_context_output_tokens=8,
         )
 
         result = runtime.run()
@@ -211,6 +212,7 @@ class RuntimeDiagnosticsTests(unittest.TestCase):
         self.assertEqual(config["model_supports_streaming"], True)
         self.assertEqual(config["model_context_window_tokens"], 4096)
         self.assertEqual(config["model_max_output_tokens"], 64)
+        self.assertEqual(config["minimum_context_output_tokens"], 8)
         self.assertGreaterEqual(config["deadline_remaining_seconds"], 0)
         self.assertLessEqual(config["deadline_remaining_seconds"], 30)
         self.assertNotIn("private-prompt-marker", repr(config))

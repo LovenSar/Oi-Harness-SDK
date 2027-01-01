@@ -16,7 +16,8 @@ from ..errors import ModelErrorKind
 _EVENT_FIELDS = {
     "runtime_config": frozenset({
         "max_turns", "max_request_attempts", "max_model_tokens",
-        "context_window_tokens", "compact_budget_tokens", "max_parallel_tools",
+        "context_window_tokens", "compact_budget_tokens",
+        "minimum_context_output_tokens", "max_parallel_tools",
         "max_output_continuations", "tool_registry_count", "policy_version",
         "model_capability_source", "model_supports_tools",
         "model_parallel_tool_calls", "model_supports_reasoning",
@@ -177,7 +178,8 @@ _ENUM_FIELDS = {
 _INTEGER_FIELDS = {
     "runtime_config": frozenset({
         "max_turns", "max_request_attempts", "max_model_tokens",
-        "context_window_tokens", "compact_budget_tokens", "max_parallel_tools",
+        "context_window_tokens", "compact_budget_tokens",
+        "minimum_context_output_tokens", "max_parallel_tools",
         "max_output_continuations", "tool_registry_count",
         "model_context_window_tokens", "model_max_output_tokens",
         "finalize_lead_seconds",
@@ -203,7 +205,8 @@ _INTEGER_FIELDS = {
 _NULLABLE_INTEGER_FIELDS = {
     "runtime_config": frozenset({
         "max_request_attempts", "max_model_tokens", "context_window_tokens",
-        "compact_budget_tokens", "max_parallel_tools",
+        "compact_budget_tokens", "minimum_context_output_tokens",
+        "max_parallel_tools",
     }),
     "budget_snapshot": frozenset({
         "max_attempts", "attempts_remaining", "max_tokens", "tokens_remaining",
