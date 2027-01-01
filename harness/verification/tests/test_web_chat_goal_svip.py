@@ -7733,6 +7733,30 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_failed_tool_goal_can_resume_only_through_approved_replan(self):
+        with TemporaryDirectory() as tmp:
+            session, _parent_bundle, _proposal = self._approved_replan_session(
+                tmp, _ReplanAdvisorFakeModel())
+            try:
+                with session.lock:
+                    session._goal.update(
+                        status="failed", phase="error",
+                        next_action="recover", can_resume=True,
+                        failure_classification="TOOL_FAILURE")
+                    self.assertTrue(session._persist_goal_locked())
+                with patch.object(
+                        session, "_start_durable_goal",
+                        return_value=(True, "")) as starter:
+                    resumed = session.goal_action({
+                        "action": "resume", "message": "recover",
+                    })
+                self.assertTrue(resumed["ok"])
+                self.assertTrue(resumed["adopted"])
+                starter.assert_called_once_with(
+                    "recover", resume=False, adopted=True)
+            finally:
+                session.close()
+
     def test_goal_replan_resume_is_idempotent_repairs_projection_and_stops_terminal(self):
         with TemporaryDirectory() as tmp:
             session, _parent_bundle, proposal = self._approved_replan_session(

@@ -6851,3 +6851,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **宽预算探针**　批次`_temp/real-web-goal-svip-advisor-budget-20270102-034503/summary.json`使用`max_tokens=10000`做单次探针，但第二次顾问响应返回`INCOMPLETE_REASONING`并被安全阻断。
 - **当前证据**　前一批`_temp/real-web-goal-svip-advisor-budget-20270102-033436/summary.json`已有1次第二代`replan`提案返回200且`accepted`，证明跨代提案可达。当前尚无真实证据证明该提案经过审批后工程师第二代执行完成。
 - **取舍**　不因模型截断或预算门放宽安全条件，不把`INCOMPLETE_REASONING`、`BUDGET_EXCEEDED`写成OI工具调用失败。下一步应固定更短的顾问输出合同，先取得稳定的第二代提案，再验证审批和工程师启动。
+
+
+### 2027-01-02：允许工具失败Goal采用已审批重规划
+
+- **原始问题**　真实链路中`TOOL_FAILURE`可以生成并审批下一代提案，但`resume`入口把`failed`终态一律判为不可恢复，返回`invalid_goal_state`，导致工程师无法接管。
+- **最小修复**　仅当存在已审批replan且失败分类属于工具/传输/格式/未知错误或工程师批次恢复类时，允许复用既有`_prepare_approved_replan_resume`和`_start_adopted_replan_resume`。取消终态、模型拒答和Provider过滤仍拒绝自动恢复。
+- **离线证据**　新增失败工具Goal通过已审批replan恢复的回归，取消终态恢复拒绝保持通过。Web Goal测试358 passed、164个子测试，Goal持久化等相邻测试199 passed、45个子测试，`arch_guard` 7/7。
+- **真实SVIP证据**　`_temp/real-web-goal-svip-advisor-budget-20270102-035750/summary.json`显示`replan=200 accepted`、审批=200、`resume=200`，SSE出现`model_resume`和第二代`goal_runner_result`。第二代仍因同一缺失文件工具失败而结束，说明接管已发生但任务尚未完成。
+- **适用边界**　本修复不允许拒答或Provider过滤自动恢复，不改变预算累计和权限投影。第二代工程师完成率仍需更丰富的成功工具夹具验证。

@@ -314,6 +314,10 @@ _SAFE_GOAL_FAILURE_CLASSIFICATIONS = _SAFE_GOAL_CLASSIFICATIONS | frozenset({
     "TRANSPORT_ERROR", "FORMAT_ERROR", "BUDGET_EXCEEDED", "UNKNOWN_ERROR",
     "TOOL_FAILURE", ENGINEER_BATCH_RECOVERY_REQUIRED,
 })
+_REPLAN_RESUMABLE_FAILURES = frozenset({
+    "TRANSPORT_ERROR", "FORMAT_ERROR", "UNKNOWN_ERROR", "TOOL_FAILURE",
+    ENGINEER_BATCH_RECOVERY_REQUIRED,
+})
 _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
     "report_refusal", "report_provider_filter", "review_or_retry",
     "resolve_capability_gap", "request_authorization", "request_clarification",
@@ -7720,8 +7724,14 @@ class ChatSession:
             if (action == "resume" and not busy
                     and str(goal_before.get("status") or "")
                     in _GOAL_TERMINAL_STATUSES):
-                return self._goal_error(
-                    "terminal Goal cannot resume", "invalid_goal_state")
+                approved_replan, _blocked_replan = (
+                    self._approved_replan_record())
+                resumable_failure = (
+                    str(goal_before.get("failure_classification") or "")
+                    in _REPLAN_RESUMABLE_FAILURES)
+                if approved_replan is None or not resumable_failure:
+                    return self._goal_error(
+                        "terminal Goal cannot resume", "invalid_goal_state")
             prompt = message
             if action == "resume" and not busy:
                 prompt = message or str(self._goal.get("objective") or "").strip()
