@@ -6613,3 +6613,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：合并批次Verifier引用与 `_validated_engineer_batch_evidence` 返回的当前父任务证据，调用 `_binary_grade_from_evidence` 重建grade。只有grade状态为 `accepted` 才返回 `completed`，否则保持 `paused/awaiting_verification`。
 - 消融证据：新增“批次Verifier返回未绑定证据不得完成”回归。完整 `test_web_chat_goal_svip.py` 为353个测试、162个子测试通过，架构检查7项通过。
 - 适用边界：该门只约束Web Goal完成判定，不证明Provider缓存句柄复用，也不替代真实SVIP长程实验。
+
+### 2027-01-01：完成门修复后的真实SVIP重规划五次复测
+
+- **夹具与口径**　复用 `run_web_goal_replan_adoption_svip_5x_host_support.py`，固定DeepSeek顾问、Astra工程师profile、同一授权只读文件、同一审批和显式resume流程，共5次。
+- **结果**　原始汇总为 `_temp/real-web-goal-replan-adoption-svip-5x-20270101-231144/summary.json`。计划接受5/5、审批持久化5/5、采纳resume5/5、真实工程师工具执行5/5、最终`full_success`为5/5。总墙钟22.630～30.801秒，顾问输入Token均值1275.8，工程师输入Token均值4247，工程师输出Token均值380.4。
+- **机制证据**　5次均观察到Astra profile版本3、`read_file`工具调用、授权文件标记和完成回执。未观察到Provider过滤、阻塞或传输错误。
+- **消融证据**　此前同口径复测为2/5完成，失败原因是工程师回执缺少动态Rubric要求的完整证据。完成门修复后，已验证父任务receipt证据与Batch verifier引用可以重建`accepted` grade，5/5收敛。该结果支持完成门修复降低无效停滞，但不外推到写入任务、长时间运行或其他模型。
+- **适用边界**　本批次只验证固定单文件只读任务和当前SVIP配置。Provider缓存句柄迁移、多工程师写入冲突、跨进程执行恢复和多小时稳定性仍未验证。
