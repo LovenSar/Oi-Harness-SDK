@@ -359,6 +359,22 @@ class _CompactingRuntime:
         return "compacted"
 
 
+class _DoubleCompactingRuntime(_CompactingRuntime):
+    def __init__(self, first_payload, second_payload) -> None:
+        super().__init__(first_payload)
+        self.second_payload = second_payload
+
+    def run(self) -> str:
+        super().run()
+        digest_text = str(self.second_payload.get("context_digest_text") or "")
+        self.messages.append({"role": "user", "content": digest_text})
+        second_event = SimpleNamespace(
+            kind="context_compacted", payload=self.second_payload)
+        for listener in tuple(self.listeners):
+            listener(second_event)
+        return "double-compacted"
+
+
 class _NoListenerRuntime:
     pass
 
@@ -551,6 +567,26 @@ class _ConfirmThenCompactDurableAdapter(_CompactingDurableAdapter):
                 handoff_confirmation=self.confirmation,
             )
         return self.post_compaction_decisions.pop(0)
+
+
+class _ConfirmThenDoubleCompactDurableAdapter(
+        _ConfirmThenCompactDurableAdapter):
+    def __init__(self, confirmation, first_payload, second_payload) -> None:
+        super().__init__(confirmation, first_payload)
+        self.second_payload = second_payload
+
+    def build_runtime(self, *, cancel_event=None, goal_context=None,
+                      engineer_context=None, resume_plan=None,
+                      request_budget=None,
+                      handoff_confirmation_required=False):
+        self.build_count += 1
+        self.engineer_context = engineer_context
+        self.confirmation_flags.append(handoff_confirmation_required)
+        self.runtime = (
+            _Runtime() if handoff_confirmation_required
+            else _DoubleCompactingRuntime(self.payload, self.second_payload)
+        )
+        return self.runtime
 
 
 def _handoff_bundle() -> GoalContractBundle:
@@ -1192,6 +1228,51 @@ def test_durable_confirmed_runtime_compaction_does_not_spawn_new_handoff(
     assert later_state.handoff_id != initial_handoff_id
     assert later_state.context_handoff is not None
     assert later_state.context_handoff.context_digest_text == fresh_digest
+
+
+def test_durable_confirmed_runtime_second_compaction_spawns_new_handoff(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    first_digest = "[COMPACTED CONTEXT]\n确认拍内的压缩。"
+    second_digest = "[COMPACTED CONTEXT]\n同一runtime中的新压缩。"
+    first_payload = {
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": hashlib.sha256(
+            first_digest.encode("utf-8")).hexdigest(),
+        "context_digest_text": first_digest,
+    }
+    second_payload = {
+        **first_payload,
+        "summary_sha256": hashlib.sha256(
+            second_digest.encode("utf-8")).hexdigest(),
+        "context_digest_text": second_digest,
+    }
+    bundle = _handoff_bundle()
+    confirmation = HandoffConfirmation.for_contract(
+        bundle.context_handoff,
+        bundle.intent_slice,
+        bundle.engineer_envelope,
+    )
+    adapter = _ConfirmThenDoubleCompactDurableAdapter(
+        confirmation, first_payload, second_payload)
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=4, stagnation_limit=1, contract_bundle=bundle,
+        ),
+        adapter,
+    )
+
+    first = _runner(controller, runtime_store).run(resume=False)
+    assert first["status"] == "paused"
+    assert first["phase"] == "context_handoff"
+    assert adapter.build_count == 2
+    initial_handoff_id = bundle.context_handoff.handoff_id
+    state = controller.load_state()
+    assert state.handoff_id != initial_handoff_id
+    assert state.context_handoff is not None
+    assert state.context_handoff.context_digest_text == second_digest
 
 
 def test_durable_running_result_without_response_confirmation_fails_closed(

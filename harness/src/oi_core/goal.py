@@ -1442,8 +1442,11 @@ class GoalController:
         if self._handoff_confirmed_during_runtime:
             # The execution runtime immediately following a response-level
             # confirmation already acknowledged this handoff contract. Its own
-            # compaction belongs to that confirmed beat; cancelling it here
-            # would force a redundant confirmation loop for the same target.
+            # first compaction belongs to that confirmed beat. Consume this
+            # one-shot guard so a later fresh compaction in the same runtime
+            # can create the next handoff instead of running unboundedly on
+            # the confirmed generation.
+            self._handoff_confirmed_during_runtime = False
             return
         # context_window_tokens 始终表示模型物理上限；只有合法且不超过物理
         # 上限的压缩预算才可作为 auto/to_fit 的比例尺，旧事件继续按物理窗口算。
