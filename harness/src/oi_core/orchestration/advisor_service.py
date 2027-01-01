@@ -63,7 +63,8 @@ _DEFAULT_SYSTEM_PROMPT = (
     f"{_AUTHORIZATION_SCOPE_CONTRACT}"
     "不要把数组写成对象或字符串，不要增加合同字段。不要调用工具，不要扩大授权范围，"
     "required_evidence 和 acceptance_rubric.required_evidence 只能使用 "
-    "tool_success、tool_output_sha256、path_allowlist，或以 verifier: 开头的引用；"
+    "tool_success、tool_output_sha256、path_allowlist，或以 verifier: 开头的引用（仅当 "
+    "output_contract.allow_verifier_evidence 为 true）；"
     "不要生成“读取结果”“文件内容”等描述性证据文本。"
     "只拆分完成目标所需的最少步骤；字段使用简洁准确的文本，不重复解释，"
     "不要输出合同外文字。"
@@ -143,6 +144,7 @@ class AdvisorPlanService:
             *, goal_id: str, generation: int, objective: str, acceptance: str,
             prohibitions: Sequence[str], authorized_tools: Sequence[str],
             authorized_paths: Sequence[str], report_schema: str,
+            allow_verifier_evidence: bool = True,
             replan_context: Mapping[str, Any] | None = None) -> str:
         payload = {
             "schema_version": 1,
@@ -158,6 +160,7 @@ class AdvisorPlanService:
                 "schema_version": 1,
                 "goal_id": goal_id,
                 "generation": generation,
+                "allow_verifier_evidence": allow_verifier_evidence,
                 "steps": "array of 1-8 exact step objects",
                 "step_fields": [
                     "task_id", "step_id", "objective", "authorization_scope",
@@ -171,6 +174,11 @@ class AdvisorPlanService:
                         "path_allowlist 是本步的路径白名单，必须使用宿主 "
                         "authorized_paths 中的路径值；authorization_scope 只能使用 "
                         "其中的路径元素。"
+                    ),
+                    "required_evidence": (
+                        "required_evidence 和 acceptance_rubric.required_evidence "
+                        "只能使用 tool_success、tool_output_sha256、path_allowlist；"
+                        "verifier:* 仅在 allow_verifier_evidence 为 true 时允许。"
                     ),
                 },
             },
@@ -266,6 +274,7 @@ class AdvisorPlanService:
             system_prompt: str | None = None, prohibitions: Sequence[str] = (),
             max_output_tokens: int | None = None,
             response_format: str | None = None,
+            allow_verifier_evidence: bool = True,
             cancel_event: Any | None = None, deadline: float | None = None,
             request_budget: RequestAttemptBudget | None = None,
     ) -> AdvisorPlanResult:
@@ -291,12 +300,14 @@ class AdvisorPlanService:
                 generation=generation, authorized_tools=authorized_tools,
                 authorized_paths=authorized_paths, report_schema=report_schema,
                 engineer_prompt_profile=engineer_profile,
+                allow_verifier_evidence=allow_verifier_evidence,
             )
             user_content = self._request_payload(
                 goal_id=goal_id, generation=generation, objective=objective,
                 acceptance=acceptance, prohibitions=prohibitions,
                 authorized_tools=authorized_tools, authorized_paths=authorized_paths,
                 report_schema=report_schema,
+                allow_verifier_evidence=allow_verifier_evidence,
             )
         except (AdvisorPlanError, TypeError, ValueError, KeyError):
             return self._failure("ADVISOR_PLAN_INVALID", started=started,
@@ -321,6 +332,7 @@ class AdvisorPlanService:
             system_prompt: str | None = None,
             max_output_tokens: int | None = None,
             response_format: str | None = None,
+            allow_verifier_evidence: bool = True,
             cancel_event: Any | None = None,
             deadline: float | None = None,
             request_budget: RequestAttemptBudget | None = None,
@@ -368,6 +380,7 @@ class AdvisorPlanService:
             planner = AdvisorIntentPlanner.for_replan(
                 previous_bundle, failure_evidence,
                 engineer_prompt_profile=selected_engineer,
+                allow_verifier_evidence=allow_verifier_evidence,
             )
             inherited_prohibitions = (
                 previous_intent.prohibitions
@@ -380,13 +393,22 @@ class AdvisorPlanService:
                 authorized_tools=previous_envelope.tool_allowlist,
                 authorized_paths=previous_envelope.path_allowlist,
                 report_schema=planner.report_schema,
+                allow_verifier_evidence=allow_verifier_evidence,
                 replan_context={
                     "parent_intent_hash": planner.parent_intent_hash,
                     "failure_evidence": list(failure_evidence),
                     "inherited_evidence_refs": list(planner.inherited_evidence_refs),
                 },
             )
-        except (AdvisorPlanError, TypeError, ValueError, KeyError):
+        except AdvisorPlanError as exc:
+            if exc.category == "authority":
+                return self._failure(
+                    "ADVISOR_PLAN_INVALID", started=started,
+                    reason="advisor_plan_authority_violation", profile=profile)
+            return self._failure(
+                "ADVISOR_PLAN_INVALID", started=started,
+                reason="host replan contract is invalid", profile=profile)
+        except (TypeError, ValueError, KeyError):
             return self._failure(
                 "ADVISOR_PLAN_INVALID", started=started,
                 reason="host replan contract is invalid", profile=profile)

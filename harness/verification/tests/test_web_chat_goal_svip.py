@@ -8068,14 +8068,24 @@ class GoalWebContractTests(unittest.TestCase):
                 }
                 result = session.goal_action(request)
                 self.assertFalse(result["ok"])
-                self.assertEqual(result["error_code"], "verifier_required")
+                self.assertEqual(
+                    result["plan"]["classification"], "ADVISOR_PLAN_INVALID")
+                self.assertEqual(
+                    result["plan"]["reason"],
+                    "advisor_plan_authority_violation")
                 self.assertIsNone(session._goal_proposal)
                 self.assertIsNotNone(adapter.last_messages)
+                request_payload = json.loads(adapter.last_messages[1]["content"])
+                self.assertFalse(
+                    request_payload["output_contract"]["allow_verifier_evidence"])
                 session.engineer_batch_verifier = lambda *_args: ()
                 accepted = session.goal_action(request)
                 self.assertTrue(accepted["ok"])
                 self.assertEqual(
                     session._goal_proposal["status"], "pending")
+                request_payload = json.loads(adapter.last_messages[1]["content"])
+                self.assertTrue(
+                    request_payload["output_contract"]["allow_verifier_evidence"])
             finally:
                 session.close()
 
@@ -8090,7 +8100,11 @@ class GoalWebContractTests(unittest.TestCase):
                     session._goal_proposal, ensure_ascii=False, sort_keys=True)
                 result = session.goal_action({"action": "replan"})
                 self.assertFalse(result["ok"])
-                self.assertEqual(result["error_code"], "goal_verifier_required")
+                self.assertEqual(
+                    result["plan"]["classification"], "ADVISOR_PLAN_INVALID")
+                self.assertEqual(
+                    result["plan"]["reason"],
+                    "advisor_plan_authority_violation")
                 self.assertEqual(
                     json.dumps(session._goal_proposal, ensure_ascii=False,
                                sort_keys=True),

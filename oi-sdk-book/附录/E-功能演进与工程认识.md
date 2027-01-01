@@ -6528,3 +6528,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **新增认识**　审批、采纳、工具副作用和确定性验收是四个独立门。工具成功不能替代Rubric证据完整，也不能把`needs_reconciliation`强行提升为完成。顾问动态生成的验证器要求必须与宿主实际可提供的证据能力绑定，否则会产生真实工具成功但Goal不完成的无效往返。
 - **设计决策**　保留证据门和`replan_resume_required`安全边界，不在生产路径自动补写模型遗漏的证据，也不通过改写Rubric绕过拒绝。本轮不修改生产代码，后续应单独设计“顾问可用验证器能力声明→Rubric生成”的消融，验证是否能降低无效往返而不削弱证据约束。
 - **适用边界**　本批次验证了交接提案、重启、审批、显式采纳和真实Astra工具执行，不能宣称5/5 Goal完成率。Provider缓存句柄、多小时运行、跨进程执行恢复和复杂写入任务仍未验证。
+
+### 2027-01-01：顾问计划显式声明主机 verifier 能力
+
+- **原始问题**　Web Goal 在宿主没有可调用 verifier 时，顾问计划仍可能返回 `verifier:*` 证据引用。这样会把宿主无法提供的验证能力写进工程师合同，最终表现为工具已经成功但证据门无法完成，形成无效往返。此前的拒绝主要发生在后置执行阶段，顾问输出契约没有提前收到这项主机能力边界。
+- **复用与位置取舍**　复用 `AdvisorPlanService` 的 `output_contract`、`AdvisorIntentPlanner` 的证据引用校验、`ChatSession` 现有 Goal verifier 与 engineer batch verifier 绑定发现，以及既有 `authority` 错误分类和 Web `goal_plan`/`handoff_replan` 调用链。主机能力判断留在 Web 宿主入口，计划服务只接收显式布尔声明，解析器负责执行证据门；不把 Web 注册表、平台 verifier 细节或自动补证据逻辑引入 `oi_core`。
+- **消融证据**　A 组关闭主机 verifier 能力，顾问请求的 `output_contract.allow_verifier_evidence` 为 `false`，含 `verifier:*` 的计划被拒绝并返回 `ADVISOR_PLAN_INVALID / advisor_plan_authority_violation`。B 组注册可调用 verifier，声明为 `true` 后保留该证据引用并通过同一解析路径。离线回归结果为 `434 passed、162 subtests passed`。
+- **新增认识**　verifier 证据不是顾问可以单方面声明的字符串能力，而是由宿主实际可调用绑定决定的能力合同。把这一布尔声明随顾问请求显式记录，能够在计划生成阶段阻止超出宿主能力的证据要求，同时保留已有证据门、权限边界和错误分类。
+- **设计决策**　Web 层按当前 Goal 的 callable 绑定、注册表 descriptor 或已注册 factory 计算能力；无可调用提供者时传入 `false`，有提供者时传入 `true`。服务与解析器继续拒绝类型错误和未授权的 `verifier:*` 引用，不通过修改 Rubric、伪造工具结果或放宽终态来绕过拒绝。
+- **适用边界**　本轮只完成离线 A/B 验证，未做真实 SVIP，也未验证真实模型下的顾问生成、审批、工程师执行和长会话稳定性。本条目不含任何密钥或凭据。

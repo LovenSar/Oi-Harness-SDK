@@ -147,7 +147,9 @@ def test_advisor_service_returns_bounded_bundle_and_disables_tools():
     messages, context = adapter.calls[0]
     assert messages[0]["role"] == "system"
     assert messages[0]["content"] == "只输出计划JSON"
-    assert json.loads(messages[1]["content"])["authorized_paths"] == ["src/a.txt"]
+    request = json.loads(messages[1]["content"])
+    assert request["authorized_paths"] == ["src/a.txt"]
+    assert request["output_contract"]["allow_verifier_evidence"] is True
     assert context.allow_tool_calls is False
     assert context.cancel_event is cancel_event
     assert context.max_output_tokens == 512
@@ -271,6 +273,24 @@ def test_default_advisor_prompt_and_output_contract_require_literal_authorized_p
         assert fragment in prompt
         assert fragment in contract_text
     assert "authorization_scope 只能使用其中的路径元素" in contract_text
+
+
+def test_advisor_service_rejects_verifier_evidence_when_host_disallows_it():
+    plan = _plan()
+    plan["steps"][0]["required_evidence"] = ["verifier:content-marker-check"]
+    plan["steps"][0]["acceptance_rubric"][0]["required_evidence"] = [
+        "verifier:content-marker-check"
+    ]
+    adapter = _FakeAdapter(ModelResponse(
+        text=json.dumps(plan, ensure_ascii=False), finish_reason="stop"))
+
+    result = _run(_service(adapter), allow_verifier_evidence=False)
+
+    assert result.accepted is False
+    assert result.classification == "ADVISOR_PLAN_INVALID"
+    assert result.reason == "advisor_plan_authority_violation"
+    request = json.loads(adapter.calls[0][0][1]["content"])
+    assert request["output_contract"]["allow_verifier_evidence"] is False
 
 
 @pytest.mark.parametrize(("error_kind", "expected"), [

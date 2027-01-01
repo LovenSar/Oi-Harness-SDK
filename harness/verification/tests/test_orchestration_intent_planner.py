@@ -9,13 +9,14 @@ from oi_core.goal import GoalContractBundle
 from oi_core.orchestration.intent_planner import AdvisorIntentPlanner, AdvisorPlanError
 
 
-def _planner() -> AdvisorIntentPlanner:
+def _planner(*, allow_verifier_evidence: bool = True) -> AdvisorIntentPlanner:
     return AdvisorIntentPlanner(
         goal_id="goal-1",
         parent_intent_hash="a" * 64,
         generation=2,
         authorized_tools=("read_file", "write_file"),
         authorized_paths=("src/a.txt", "src/b.txt"),
+        allow_verifier_evidence=allow_verifier_evidence,
     )
 
 
@@ -261,6 +262,25 @@ def test_advisor_plan_accepts_canonical_evidence_references(evidence):
 
     assert bundle.engineer_envelope.required_evidence == (evidence,)
     assert bundle.engineer_envelope.acceptance_rubric[0].required_evidence == (evidence,)
+
+
+@pytest.mark.parametrize("field", ["required_evidence", "acceptance_rubric"])
+def test_advisor_plan_rejects_verifier_evidence_without_host_support(field):
+    evidence = "verifier:content-marker-check"
+    if field == "required_evidence":
+        step = _step(required_evidence=[evidence])
+    else:
+        step = _step(acceptance_rubric=[{
+            "rubric_id": "content",
+            "pass_condition": "工具成功返回文件内容",
+            "required_evidence": [evidence],
+            "rubric_version": 1,
+        }])
+
+    with pytest.raises(AdvisorPlanError) as error:
+        _planner(allow_verifier_evidence=False).parse(_plan(step))
+
+    assert error.value.category == "authority"
 
 
 def test_replan_increments_generation_binds_previous_intent_and_keeps_evidence():

@@ -50,6 +50,13 @@ _VERIFIER_PREFIX = "verifier:"
 _MAX_STEPS = 8
 
 
+def _validate_allow_verifier_evidence(value: Any) -> bool:
+    if type(value) is not bool:
+        raise AdvisorPlanError(
+            "allow_verifier_evidence must be a boolean", category="host")
+    return value
+
+
 def _replan_evidence(previous: Sequence[str], failure: Sequence[str]) -> tuple[str, ...]:
     """Keep prior evidence in order and append only new failure evidence."""
     if isinstance(failure, (str, bytes)) or not isinstance(failure, Sequence) or not failure:
@@ -124,9 +131,19 @@ def _supported_evidence_reference(item: str) -> bool:
             and bool(reference.strip()))
 
 
-def _evidence_items(name: str, value: Any) -> tuple[str, ...]:
+def _evidence_items(
+        name: str, value: Any, *, allow_verifier_evidence: bool = True,
+) -> tuple[str, ...]:
+    allow_verifier_evidence = _validate_allow_verifier_evidence(
+        allow_verifier_evidence)
     if isinstance(value, (list, tuple)):
         for item in value:
+            if (isinstance(item, str) and item.strip()
+                    and not allow_verifier_evidence
+                    and item.strip().startswith(_VERIFIER_PREFIX)):
+                raise AdvisorPlanError(
+                    f"{name} contains verifier evidence without host support",
+                    category="authority")
             if (isinstance(item, str) and item.strip()
                     and not _supported_evidence_reference(item)):
                 raise AdvisorPlanError(
@@ -164,7 +181,8 @@ class AdvisorIntentPlanner:
     def __init__(self, *, goal_id: str, parent_intent_hash: str, generation: int,
                  authorized_tools: Sequence[str], authorized_paths: Sequence[str],
                  report_schema: str = "oi.engineer.report.v1",
-                 engineer_prompt_profile: PromptProfile | None = None) -> None:
+                 engineer_prompt_profile: PromptProfile | None = None,
+                 allow_verifier_evidence: bool = True) -> None:
         self.goal_id = _text("goal_id", goal_id, category="host")
         self.parent_intent_hash = _text(
             "parent_intent_hash", parent_intent_hash, category="host")
@@ -182,6 +200,8 @@ class AdvisorIntentPlanner:
         self.authorized_paths = frozenset(_ordered_items(
             "authorized_paths", authorized_paths, required=True, category="host"))
         self.report_schema = _text("report_schema", report_schema, category="host")
+        self.allow_verifier_evidence = _validate_allow_verifier_evidence(
+            allow_verifier_evidence)
         self.inherited_evidence_refs: tuple[str, ...] = ()
         if (engineer_prompt_profile is not None
                 and not isinstance(engineer_prompt_profile, PromptProfile)):
@@ -200,6 +220,7 @@ class AdvisorIntentPlanner:
             cls, previous_bundle: GoalContractBundle,
             failure_evidence: Sequence[str],
             *, engineer_prompt_profile: PromptProfile | None = None,
+            allow_verifier_evidence: bool = True,
     ) -> "AdvisorIntentPlanner":
         """Create a next-generation planner from one failed engineer bundle.
 
@@ -222,6 +243,7 @@ class AdvisorIntentPlanner:
             engineer_prompt_profile=(
                 envelope.prompt_profile
                 if engineer_prompt_profile is None else engineer_prompt_profile),
+            allow_verifier_evidence=allow_verifier_evidence,
         )
         planner.inherited_evidence_refs = inherited
         return planner
@@ -257,7 +279,9 @@ class AdvisorIntentPlanner:
             rubric.append(BinaryRubric(
                 _text("rubric_id", item["rubric_id"]),
                 _text("pass_condition", item["pass_condition"]),
-                _evidence_items("required_evidence", item["required_evidence"]),
+                _evidence_items(
+                    "required_evidence", item["required_evidence"],
+                    allow_verifier_evidence=self.allow_verifier_evidence),
                 1,
             ))
         rubric_ids = tuple(item.rubric_id for item in rubric)
@@ -283,7 +307,8 @@ class AdvisorIntentPlanner:
                 intent_slice=intent, tool_allowlist=tools, path_allowlist=paths,
                 acceptance_rubric=tuple(rubric),
                 required_evidence=_evidence_items(
-                    "required_evidence", step["required_evidence"]),
+                    "required_evidence", step["required_evidence"],
+                    allow_verifier_evidence=self.allow_verifier_evidence),
                 report_schema=step_report_schema,
                 prompt_profile=self.engineer_prompt_profile,
             )

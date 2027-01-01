@@ -3126,6 +3126,38 @@ class ChatSession:
             code,
         )
 
+    def _goal_allows_verifier_evidence(self) -> bool:
+        """Report whether the current Goal has a callable verifier provider."""
+        bundles = self._goal_capability_bundles()
+        candidates = bundles if bundles else (None,)
+        for bundle in candidates:
+            goal_verifier, _ = self._goal_verifier_binding_for_bundle(bundle)
+            batch_verifier, _ = self._engineer_batch_verifier_binding_for_bundle(
+                bundle)
+            if callable(goal_verifier) or callable(batch_verifier):
+                return True
+        # A registered descriptor or factory is the host's deferred callable
+        # path for a bundle that has not been materialized yet.
+        for descriptor_name, registry_name, factory_name in (
+                ("_goal_verifier_explicit_descriptor",
+                 "goal_verifier_registry", "goal_verifier_factories"),
+                ("_engineer_batch_verifier_explicit_descriptor",
+                 "engineer_batch_verifier_registry", None)):
+            descriptor = getattr(self, descriptor_name, None)
+            registry = getattr(self, registry_name, None)
+            resolve = getattr(registry, "resolve", None)
+            if (descriptor is not None and callable(resolve)):
+                try:
+                    if callable(resolve(descriptor)):
+                        return True
+                except Exception:
+                    pass
+            if (factory_name is not None
+                    and callable(getattr(
+                        getattr(self, factory_name, None), "build", None))):
+                return True
+        return False
+
     def _goal_plan(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Propose an advisor plan without starting an engineer runtime."""
         if self._proposal_persistence_broken:
@@ -3186,6 +3218,7 @@ class ChatSession:
                 engineer_prompt_profile=engineer_profile,
                 prompt_profile_resolver=self.prompt_profile_resolver,
             )
+            allow_verifier_evidence = self._goal_allows_verifier_evidence()
             advisor_budget, request_budget, requested_max_output_tokens = (
                 self._goal_plan_budget(payload))
             result = service.plan(
@@ -3196,6 +3229,7 @@ class ChatSession:
                 prohibitions=prohibitions,
                 engineer_prompt_profile=engineer_profile,
                 max_output_tokens=requested_max_output_tokens,
+                allow_verifier_evidence=allow_verifier_evidence,
                 request_budget=request_budget,
             )
         except _GoalAdvisorBudgetError as exc:
@@ -3257,6 +3291,7 @@ class ChatSession:
                 prohibitions=prohibitions,
                 engineer_prompt_profile=engineer_profile,
                 max_output_tokens=retry_max_output_tokens,
+                allow_verifier_evidence=allow_verifier_evidence,
                 request_budget=request_budget,
             )
             retry_input_tokens = result.input_tokens
@@ -4235,6 +4270,7 @@ class ChatSession:
             engineer_prompt_profile=engineer_profile,
             prompt_profile_resolver=self.prompt_profile_resolver,
         )
+        allow_verifier_evidence = self._goal_allows_verifier_evidence()
         with self.lock:
             if (self.busy or self._goal is not goal_ref
                     or self._goal != goal
@@ -4250,6 +4286,7 @@ class ChatSession:
             prohibitions=previous_intent.prohibitions,
             engineer_prompt_profile=engineer_profile,
             max_output_tokens=requested_max_output_tokens,
+            allow_verifier_evidence=allow_verifier_evidence,
             request_budget=request_budget,
         )
         planned_bundles: tuple[GoalContractBundle, ...] = ()
