@@ -309,9 +309,10 @@ _SAFE_GOAL_CLASSIFICATIONS = frozenset({
     "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING",
     "CAPABILITY_GAP", "MISSING_AUTHORIZATION", "AMBIGUOUS_REQUEST",
 })
+ENGINEER_BATCH_RECOVERY_REQUIRED = "ENGINEER_BATCH_RECOVERY_REQUIRED"
 _SAFE_GOAL_FAILURE_CLASSIFICATIONS = _SAFE_GOAL_CLASSIFICATIONS | frozenset({
     "TRANSPORT_ERROR", "FORMAT_ERROR", "BUDGET_EXCEEDED", "UNKNOWN_ERROR",
-    "TOOL_FAILURE",
+    "TOOL_FAILURE", ENGINEER_BATCH_RECOVERY_REQUIRED,
 })
 _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
     "report_refusal", "report_provider_filter", "review_or_retry",
@@ -406,6 +407,7 @@ _GOAL_FAILURE_PRIORITY = {
     "CAPABILITY_GAP": 70,
     "BUDGET_EXCEEDED": 60,
     "INCOMPLETE_REASONING": 50,
+    ENGINEER_BATCH_RECOVERY_REQUIRED: 35,
     "TOOL_FAILURE": 40,
     "UNKNOWN_ERROR": 30,
     "FORMAT_ERROR": 20,
@@ -2370,13 +2372,17 @@ class ChatSession:
         with self.lock:
             if self._goal is None:
                 return self._goal_error("no active Goal", "no_goal")
-            self._goal.update(
-                status="needs_reconciliation",
-                phase="reconciliation",
-                next_action="reconcile_engineer_batch",
-                can_resume=False,
-                reason=error,
-            )
+            updates = {
+                "status": "needs_reconciliation",
+                "phase": "reconciliation",
+                "next_action": "reconcile_engineer_batch",
+                "can_resume": False,
+                "reason": error,
+            }
+            if recovery_blocked == "engineer_batch_recovery_required":
+                updates["failure_classification"] = (
+                    ENGINEER_BATCH_RECOVERY_REQUIRED)
+            self._goal.update(**updates)
             self._persist_goal_locked()
             goal = self._goal_copy_locked()
         self._publish_goal_state()
@@ -4251,15 +4257,20 @@ class ChatSession:
             return self._goal_error(str(exc), "invalid_advisor_budget")
         except (TypeError, ValueError) as exc:
             return self._goal_error(str(exc), "invalid_replan_request")
-        failure_evidence = tuple(sorted({
+        failure_evidence_set = {
             item.strip()
             for item in (goal.get("evidence_refs") or ())
             if isinstance(item, str) and item.strip() and len(item.strip()) <= 512
-        } | ({
-            f"handoff_advance:{previous.context_handoff.context_digest_sha256}"
-        } if handoff_advance and previous.context_handoff is not None else {
-            f"failure_classification:{failure_classification}"
-        })))
+        }
+        if handoff_advance and previous.context_handoff is not None:
+            failure_evidence_set.add(
+                f"handoff_advance:{previous.context_handoff.context_digest_sha256}")
+        else:
+            failure_evidence_set.add(
+                f"failure_classification:{failure_classification}")
+            if failure_classification == ENGINEER_BATCH_RECOVERY_REQUIRED:
+                failure_evidence_set.add("engineer_batch_recovery_required")
+        failure_evidence = tuple(sorted(failure_evidence_set))
         parent_binding, error = self._goal_replan_parent_binding(
             goal, previous)
         if error is not None:

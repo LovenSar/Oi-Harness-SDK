@@ -55,7 +55,8 @@ from harness.tools.web_chat.prompt_profiles import (
     sha256_utf8,
 )
 from harness.tools.web_chat.server import (
-    GOAL_EVENT_KINDS, ChatSession, EventHub, WEB_TOOL_SPECS, serve,
+    ENGINEER_BATCH_RECOVERY_REQUIRED, GOAL_EVENT_KINDS, ChatSession, EventHub,
+    WEB_TOOL_SPECS, serve,
 )
 from harness.tools.web_chat.sessions import SessionManager
 from harness.tools.web_chat.verifier_registry import (
@@ -8161,6 +8162,48 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_engineer_batch_recovery_required_allows_reviewed_replan(self):
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel()
+            session, bundle, _proposal = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                with session.lock:
+                    session._goal.update(
+                        status="needs_reconciliation",
+                        phase="reconciliation",
+                        next_action="reconcile_engineer_batch",
+                        can_resume=False,
+                        failure_classification=ENGINEER_BATCH_RECOVERY_REQUIRED,
+                        reason="engineer batch recovery requires an authoritative receipt",
+                    )
+                    self.assertTrue(session._persist_goal_locked())
+
+                with patch.object(
+                        session, "_goal_start_engineer_batch",
+                        side_effect=AssertionError("replan auto-started")) as start:
+                    result = session.goal_action({"action": "replan"})
+
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["status"], "needs_review")
+                self.assertTrue(result["review_required"])
+                self.assertFalse(result["execution_started"])
+                self.assertEqual(
+                    result["replan"]["failure_classification"],
+                    ENGINEER_BATCH_RECOVERY_REQUIRED)
+                self.assertEqual(adapter.calls, 1)
+                request = json.loads(adapter.last_messages[1]["content"])
+                evidence = request["replan_context"]["failure_evidence"]
+                self.assertIn("engineer_batch_recovery_required", evidence)
+                self.assertIn(
+                    "failure_classification:ENGINEER_BATCH_RECOVERY_REQUIRED",
+                    evidence)
+                start.assert_not_called()
+                self.assertEqual(
+                    session._goal_proposal["status"], "pending")
+            finally:
+                session.close()
+
     def test_goal_plan_rejects_verifier_evidence_without_host_verifier(self):
         with TemporaryDirectory() as tmp:
             adapter = _AdvisorFakeModel(
@@ -12008,6 +12051,9 @@ class GoalWebContractTests(unittest.TestCase):
                     self.assertEqual(goal["phase"], "reconciliation")
                     self.assertEqual(goal["next_action"], "reconcile_engineer_batch")
                     self.assertFalse(goal["can_resume"])
+                    self.assertEqual(
+                        goal["failure_classification"],
+                        ENGINEER_BATCH_RECOVERY_REQUIRED)
                     self.assertEqual(
                         goal["reason"],
                         "engineer batch recovery requires an authoritative receipt",

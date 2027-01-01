@@ -6759,3 +6759,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5次自动恢复1或2张审批卡片，5/5次返回`engineer_batch_recovery_required`，Goal为`needs_reconciliation/reconciliation`，下一步为`reconcile_engineer_batch`，批次为`recovery_required`。这排除了临时夹具手工重写proposal造成的偏差。
 - **新增认识**　生产构造路径能够从持久proposal恢复Prompt profile和工程师合同边界，但仍会在没有权威receipt时阻断Goal继续，符合安全恢复契约。
 - **适用边界**　本次验证了真实SVIP请求、父进程退出、原生Web重建和Goal阻断的连续链路，没有验证提交新代次receipt后的自动重规划和继续执行。
+
+### 2027-01-02：真实SVIP验证恢复阻断后的顾问重规划
+
+- **夹具与口径**　使用同一DeepSeek顾问、Astra工程师Prompt profile、双工程师审批夹具和真实SVIP。父进程运行到审批等待后退出，新进程按原生Web构造路径恢复，随后只调用Goal `recover`和显式`replan`，不批准、不启动新工程师批次。每个场景重复5次。
+- **结果**　5/5次恢复返回`engineer_batch_recovery_required`并持久化`ENGINEER_BATCH_RECOVERY_REQUIRED`。5/5次真实顾问请求都生成`needs_review`提案，`review_required=true`、`execution_started=false`、proposal为`pending`；请求证据同时包含`engineer_batch_recovery_required`和`failure_classification:ENGINEER_BATCH_RECOVERY_REQUIRED`。旧批次5/5保持`recovery_required`，两个目标文件均未写入。
+- **新增认识**　OI现在能把旧执行器不可恢复状态交给顾问做受控下一代规划，但顾问提案仍必须经过显式审批，审批前不会触碰工程师工具或旧批次。
+- **适用边界**　本批次没有批准新提案或执行新代次，因此没有证明新代次工具成功率；Provider内部缓存迁移、跨设备审批和长任务连续执行仍需单独验证。
