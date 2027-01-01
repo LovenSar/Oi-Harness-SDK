@@ -6080,3 +6080,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **A/B消融证据**　A为原路径，同一多Bundle夹具清空父结果工具回执，并让 `goal_verifier` 返回 `tool_success`，会得到 `completed/verified` 和 accepted 父 Grade。B只改父 Grade 来源，同一输入返回 `paused/awaiting_verification`、`verified=false`、`binary_grade=None`。定向回归同时保留 foreign `proposal_id` 的适配器和恢复阻断。
 - **验证结果**　`test_web_chat_goal_svip.py -k "sibling_tool_success_cannot_synthesize_parent_grade or foreign_proposal_blocks_adapter_and_recovery or parent_verifier_cannot_skip_sibling_evidence or batch_verifier_can_close_parent_verifier_obligation"` 为4 passed。完整多Bundle回归与架构检查待本轮收尾后运行。
 - **适用边界**　本修复只收紧多Bundle父级即时 Grade 的证据来源，不改变真实工程师批次的 accepted receipt、批次 Verifier 或单Bundle完成语义。它不证明跨进程 Goal JSON 与 SQLite 的物理原子性，也不涉及 Provider 缓存迁移。
+
+### 2027-01-01　多Bundle批量验证器必须绑定父任务
+
+- **原始问题**　上一项修复阻断了父运行结果通过 `goal_verifier` 借用 sibling 工具回执完成父级 Grade，但 `_evaluate_multi_bundle_completion` 仍允许批量 Verifier 返回一个与 sibling 重叠的 `verifier:*` 引用。在没有父 Bundle 回执或既有父 Grade 时，这个引用可以让父任务得到 `completed/verified`，证据作用域仍然不清晰。
+- **原有认识与新增认识**　原先认为批量 Verifier 的 allowlist 已足以约束证据。新增认识是 allowlist 只能证明引用来自本批次，不能证明引用属于当前父任务。父任务没有自己的回执或已持久化 Grade 时，验证器必须显式声明并匹配当前父 `task_id`，否则不能合成父级 Grade。
+- **复用与最小改动**　复用 `_invoke_engineer_batch_verifier`、现有 `available_refs` allowlist 和 `_evaluate_multi_bundle_completion`，将辅助函数扩展为返回 `parent_bound`，仅在多Bundle且没有父级输入证据时传入 `parent_task_id` 并校验验证器返回值。单Bundle恢复及已有父 Grade 的路径不增加绑定要求，避免改变原有合法回退契约。
+- **A/B消融证据**　A为旧路径，同一多Bundle夹具中父 Bundle 无工具回执，sibling 与父任务共享 `verifier:parent-check`，批量 Verifier 返回该引用，结果为 `completed/verified`。B只增加父任务绑定，未返回匹配 `parent_task_id` 时结果为 `paused/awaiting_verification`，`verified=false` 且无 Grade。补充的合法样本显式返回匹配 `parent_task_id` 后仍可完成父级验证，说明修复没有删除验证器闭环。
+- **验证结果**　定向多Bundle回归 `4 passed`，全部多Bundle回归 `25 passed, 33 subtests passed`，完整 `test_web_chat_goal_svip.py` 为 `340 passed, 159 subtests passed`。`arch_guard.py` 为 `7/7`，代码编译和 `git diff --check` 通过。
+- **适用边界**　本项只约束多Bundle父级批量验证器的证据归属，不改变工程师执行、并行调度、Prompt、Token预算或 Provider 行为。没有在本轮重跑真实 SVIP，已有五次真实工程师批次证据继续有效。Provider KV Cache 跨模型迁移、连续多代次 Goal 收敛和跨文件原子事务仍未验证。

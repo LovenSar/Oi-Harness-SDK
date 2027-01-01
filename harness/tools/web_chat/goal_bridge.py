@@ -416,22 +416,26 @@ def _validated_engineer_batch_evidence(
 def _invoke_engineer_batch_verifier(
         verifier: Any, projection: Mapping[str, Any],
         available_refs: frozenset[str],
-) -> tuple[bool, tuple[str, ...]]:
+        *, parent_task_id: str | None = None,
+) -> tuple[bool, tuple[str, ...], bool]:
     try:
         verdict = verifier(projection)
     except Exception:
-        return False, ()
+        return False, (), False
     if not isinstance(verdict, Mapping) or verdict.get("verified") is not True:
-        return False, ()
+        return False, (), False
+    if (parent_task_id is not None
+            and verdict.get("parent_task_id") != parent_task_id):
+        return False, (), False
     refs = verdict.get("evidence_refs")
     if (not isinstance(refs, (list, tuple))
             or not refs
             or any(not isinstance(ref, str) or not ref.strip() for ref in refs)):
-        return False, ()
+        return False, (), False
     verified_refs = tuple(sorted(set(refs)))
     if not set(verified_refs).issubset(available_refs):
-        return False, ()
-    return True, verified_refs
+        return False, (), False
+    return True, verified_refs, parent_task_id is not None
 
 
 def _binary_grade_from_evidence(
@@ -543,15 +547,21 @@ def _evaluate_multi_bundle_completion(
             "awaiting_engineer_batch", final_refs, valid_parent)
     if callable(verifier):
         projection = {"goal_id": goal_id, "batches": safe_batches}
-        verified, verifier_refs = _invoke_engineer_batch_verifier(
-            verifier, projection, available_refs)
+        verified, verifier_refs, parent_bound = _invoke_engineer_batch_verifier(
+            verifier, projection, available_refs,
+            parent_task_id=(parent_task_id
+                            if not parent_grade_input_refs else None),
+        )
         if not verified:
             return _multi_bundle_completion(
                 "awaiting_verification",
                 final_refs | set(verifier_refs), valid_parent)
         if valid_parent is None:
-            if (not parent_grade_input_refs
-                    and not required_verifier_refs.intersection(verifier_refs)):
+            # Batch verifier references are scoped to the completed batch, not
+            # to the parent task.  Without a parent receipt or an existing
+            # parent grade, a sibling reference can satisfy the same rubric.
+            # Keep the parent open until its own evidence is present.
+            if not parent_grade_input_refs and not parent_bound:
                 return _multi_bundle_completion(
                     "awaiting_verification",
                     final_refs | set(verifier_refs), None)
@@ -1384,8 +1394,9 @@ class WebGoalTaskAdapter:
             "goal_id": self.goal_id,
             "batches": safe_batches,
         }
-        return _invoke_engineer_batch_verifier(
+        verified, refs, _parent_bound = _invoke_engineer_batch_verifier(
             verifier, projection, available_refs)
+        return verified, refs
 
     @staticmethod
     def _final_assistant_text(result: Any) -> str:

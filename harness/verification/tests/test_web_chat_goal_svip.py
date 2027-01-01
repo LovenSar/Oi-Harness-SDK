@@ -16558,6 +16558,7 @@ class GoalWebContractTests(unittest.TestCase):
             session.engineer_batch_verifier = lambda _projection: {
                 "verified": True,
                 "evidence_refs": ["verifier:parent-check"],
+                "parent_task_id": bundles[0].engineer_envelope.task_id,
             }
             completed = adapter.handle_result(result)
 
@@ -16678,6 +16679,30 @@ class GoalWebContractTests(unittest.TestCase):
             self.assertIsNone(decision.binary_grade)
             self.assertNotEqual(
                 getattr(decision.binary_grade, "status", None), "accepted")
+
+    def test_multi_bundle_sibling_verifier_ref_cannot_synthesize_parent_grade(self):
+        with TemporaryDirectory() as tmp:
+            (session, _bundles, _bundle_set, adapter,
+             result, _batches, _accepted_batch) = (
+                self._multi_bundle_adapter_fixture(
+                    tmp,
+                    parent_required=("verifier:parent-check",),
+                    sibling_required=(
+                        "verifier:parent-check", "bundle-evidence-2",
+                    ),
+                ))
+            result = replace(result, tool_calls=(), tool_results=())
+            session.engineer_batch_verifier = lambda _projection: {
+                "verified": True,
+                "evidence_refs": ["verifier:parent-check"],
+            }
+
+            decision = adapter.handle_result(result)
+
+            self.assertEqual(decision.status, "paused")
+            self.assertEqual(decision.reason, "awaiting_verification")
+            self.assertFalse(decision.verified)
+            self.assertIsNone(decision.binary_grade)
 
     def test_multi_bundle_foreign_proposal_blocks_adapter_and_recovery(self):
         with TemporaryDirectory() as tmp:

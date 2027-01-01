@@ -5442,7 +5442,7 @@ class ChatSession:
                                 "goal_id": bundle.engineer_envelope.goal_id,
                                 "batches": safe_batches,
                             }
-                            verified, verifier_refs = (
+                            verified, verifier_refs, _parent_bound = (
                                 _invoke_engineer_batch_verifier(
                                     batch_verifier, projection, available_refs))
                             if verified is True:
