@@ -6977,3 +6977,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实A/B**　改用真正的新建文件夹具。v3基线有3次有效批次、15/15通过，另2次因启动时序未形成有效样本。v5连续5次有效批次、25/25通过，全部Binary Grade为`accepted`，Goal均保持`paused/awaiting_engineer_batch`。原始输出为`_temp/write-new-v3-run-*.txt`和`_temp/write-new-v5-run-*.txt`。
 - **结论**　v5在新建文件场景下没有降低工具成功率，并补齐了已有文件的版本前置条件。由于v3有效样本较少，不能宣称统计显著提升。证据门和失败闭锁保持不变。
 - **适用边界**　只覆盖新建文件和单次写入，不覆盖已有文件的真实版本读取A/B、并发写冲突、跨代恢复或长时间压力运行。
+
+### 2027-01-02：已有文件版本前置条件真实SVIP复测
+
+- **原始问题**　v5已规定已有文件必须先取得当前版本再条件写入，但此前只有新建文件证据，未验证真实模型面对已有文件且工具没有返回SHA-256时是否会错误猜测版本。
+- **夹具与口径**　固定DeepSeek/Astra、`model_prompt.astra.authorization_first`版本5、同一`result.txt`授权路径、文件初始内容`OLD_CONTENT`、只允许`read_file`与`write_file`、同一Binary Rubric。每次启动前记录文件SHA-256，工程师必须先读后写。
+- **真实证据**　`_temp/real-existing-write-v5-5x.json`及其5个运行目录的`summary.json`。5/5运行均正常完成子进程，5/5先执行`read_file`后判定`needs_reconciliation`，均未调用`write_file`，文件内容5/5保持`OLD_CONTENT`不变。模型明确说明工具结果没有当前SHA-256，拒绝猜测`expected_sha256`。
+- **新增认识**　Prompt版本5的文件版本安全边界在真实SVIP上稳定生效，工具调用成功与工程目标完成被正确区分。当前缺口位于`read_file`工具结果没有提供版本哈希，因而无法在已有文件上形成成功的条件写入闭环，这不是Provider容量失败，也不能归咎于模型误拒答。
+- **取舍与后续**　本轮不修改Prompt或证据门，避免用放宽条件写入掩盖版本契约缺口。下一步若要支持已有文件写入，应单独评估由工具返回内容SHA-256的最小改动，并用冲突/成功两组夹具验证，不能让模型自行计算或猜测版本。
+- **适用边界**　只覆盖单文件、单工程师、单次真实SVIP运行链路，尚未验证新增SHA-256工具字段后的兼容性、并发冲突、跨代恢复或压力场景。
