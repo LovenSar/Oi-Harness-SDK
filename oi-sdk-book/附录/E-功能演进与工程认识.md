@@ -6503,3 +6503,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **安全条件**　入口只接受`paused/context_handoff`且`handoff_confirmed=true`的Goal，拒绝`context_handoff_repeated_digest`，新提案沿用已有generation+1、父Intent哈希、权限收窄和旧代次CAS校验。推进动作使用`handoff_advance:<digest>`证据标记，不写入Goal失败分类。
 - **消融证据**　未确认交接和重复摘要路径均被拒绝。确认交接的正例验证进入`handoff_advance=True`分支且`failure_classification`保持为空。Web Goal回归`350 passed, 162 subtests passed`，`test_goal_durable.py`为`144 passed`，架构检查通过。
 - **适用边界**　本轮没有把顾问真实SVIP响应自动接入工程师执行，也没有宣称新提案已被自动批准。完整AdvisorPlanService真实提案持久化和真实SVIP的“顾问生成下一阶段→审批→工程师执行”仍需单独验证。
+
+### 2027-01-01：真实SVIP顾问上下文交接重规划五次复核
+
+- **夹具与口径**　复用既有AdvisorPlanService真实SVIP夹具，将重规划触发证据改为`handoff_advance:<digest>`，模型固定为`deepseek-v4.1-flash-1214`，顾问Prompt profile固定为`model_prompt.deepseek.structured`，工程师profile固定为`model_prompt.astra.authorization_first`，工具和路径范围只允许`read_file/allowed-1.txt`。
+- **结果**　原始汇总位于`_temp/real-svip-handoff-replan-5x-20270101-202247/summary.json`，5/5请求均被AdvisorPlanService接受，均生成generation=3的新IntentSlice和EngineerTaskEnvelope。5/5继承`handoff_advance:<digest>`证据，5/5工具与路径白名单没有扩大，Provider、过滤和传输错误均为0。输入Token均为1225，输出Token为649～875，耗时为4.815～8.896秒。
+- **结论**　真实DeepSeek顾问可以在受控交接证据下生成下一代最小闭环，且权限继承与证据绑定保持有效。这验证了`handoff_replan`复用的顾问提案层，不把正常交接伪装成失败。
+- **适用边界**　本批次直接验证AdvisorPlanService，不是Web API完整提案持久化、人工审批、采用或Astra工程师执行。不能据此宣称端到端Goal已完成，后续仍需把同一批次接入Web `handoff_replan -> approve_plan -> start`真实闭环。
