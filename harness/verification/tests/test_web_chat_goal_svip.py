@@ -1102,6 +1102,74 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_handoff_replan_requires_confirmed_paused_handoff(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            bundle = self._bundle_with_pending_handoff()
+            session.goal_contract_bundle = bundle
+            session._goal = {
+                "goal_id": bundle.intent_slice.parent_goal_id,
+                "objective": bundle.intent_slice.objective,
+                "acceptance": bundle.intent_slice.acceptance,
+                "status": "paused", "phase": "context_handoff",
+                "next_action": "takeover", "generation": 1,
+                "can_resume": True, "contract_bound": True,
+                "handoff_confirmed": False,
+                "intent_hash": bundle.intent_hash,
+                "envelope_hash": bundle.envelope_hash,
+                "handoff_id": bundle.handoff_id,
+            }
+            try:
+                result = session.goal_action({"action": "handoff_replan"})
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "handoff_replan_not_available")
+                session._goal.update(
+                    handoff_confirmed=True,
+                    reason="context_handoff_repeated_digest")
+                repeated = session.goal_action({"action": "handoff_replan"})
+                self.assertFalse(repeated["ok"])
+                self.assertEqual(
+                    repeated["error_code"], "handoff_replan_not_available")
+            finally:
+                session.close()
+
+    def test_handoff_replan_uses_non_failure_advance_path(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            bundle = self._bundle_with_pending_handoff()
+            session.goal_contract_bundle = bundle
+            session._goal = {
+                "goal_id": bundle.intent_slice.parent_goal_id,
+                "objective": bundle.intent_slice.objective,
+                "acceptance": bundle.intent_slice.acceptance,
+                "status": "paused", "phase": "context_handoff",
+                "next_action": "takeover", "generation": 1,
+                "can_resume": True, "contract_bound": True,
+                "handoff_confirmed": True,
+                "reason": "handoff_confirmed",
+                "failure_classification": "",
+                "intent_hash": bundle.intent_hash,
+                "envelope_hash": bundle.envelope_hash,
+                "handoff_id": bundle.handoff_id,
+            }
+            try:
+                with patch.object(
+                        session, "_goal_replan_impl",
+                        return_value={"ok": True, "proposal": {}}) as impl:
+                    result = session.goal_action({"action": "handoff_replan"})
+                self.assertTrue(result["ok"])
+                impl.assert_called_once()
+                self.assertTrue(impl.call_args.kwargs["handoff_advance"])
+                self.assertEqual(
+                    session._goal.get("failure_classification"), "")
+            finally:
+                session.close()
+
     def test_confirmation_beat_defers_subagent_bind_and_engineer_batch_until_execution(self):
         with TemporaryDirectory() as tmp:
             session = ChatSession(

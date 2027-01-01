@@ -6495,3 +6495,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP五次复跑**　原始Journal位于`_temp/real-multi-handoff-after-fix-5x-20270101/`，五次均观察到确认后的后续压缩进入下一次交接判断，并在摘要哈希相同后进入`context_handoff_repeated_digest`闭锁。五次没有Provider容量、过滤或传输错误。
 - **新增认识**　“确认拍”只能保护紧邻的首个压缩事件，不能覆盖整个runtime。相同摘要仍必须闭锁，避免在没有新证据时无限重启。该证据证明了后续事件不再被静默吞掉，但不证明不同摘要下已经连续完成两次以上真实交接。
 - **适用边界**　本次修改覆盖确认拍内事件消费和重复摘要安全边界，尚未验证摘要变化后的真实多代次完成、跨进程交接和Provider缓存复用。
+
+### 2027-01-01：正常上下文交接后的顾问推进入口
+
+- **原始问题**　自动`_resume_context_handoff()`只发送固定接管提示，`IntentSlice.next_action`和工程师授权范围不会随新阶段改变。模型重复旧阶段时，系统只能依靠重复摘要闭锁，缺少由顾问生成下一代IntentSlice的受控入口。
+- **复用与位置取舍**　新增Web `goal_action({"action":"handoff_replan"})`，复用已有`AdvisorPlanService.replan()`、父任务快照绑定、提案持久化、显式审批和采用流程。不把压缩摘要正文直接塞进工程师上下文，也不把正常交接伪装成`MODEL_REFUSAL`或`INCOMPLETE_REASONING`。
+- **安全条件**　入口只接受`paused/context_handoff`且`handoff_confirmed=true`的Goal，拒绝`context_handoff_repeated_digest`，新提案沿用已有generation+1、父Intent哈希、权限收窄和旧代次CAS校验。推进动作使用`handoff_advance:<digest>`证据标记，不写入Goal失败分类。
+- **消融证据**　未确认交接和重复摘要路径均被拒绝。确认交接的正例验证进入`handoff_advance=True`分支且`failure_classification`保持为空。Web Goal回归`350 passed, 162 subtests passed`，`test_goal_durable.py`为`144 passed`，架构检查通过。
+- **适用边界**　本轮没有把顾问真实SVIP响应自动接入工程师执行，也没有宣称新提案已被自动批准。完整AdvisorPlanService真实提案持久化和真实SVIP的“顾问生成下一阶段→审批→工程师执行”仍需单独验证。

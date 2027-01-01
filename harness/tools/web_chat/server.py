@@ -4094,8 +4094,39 @@ class ChatSession:
             with self.lock:
                 self._goal_replan_active = False
 
-    def _goal_replan_impl(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Implement one reserved replan request."""
+    def _goal_handoff_replan(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Propose the next IntentSlice after a confirmed context handoff."""
+        with self.lock:
+            goal = self._goal if isinstance(self._goal, dict) else None
+            bundle = self.goal_contract_bundle
+            proposal = self._goal_proposal
+            busy = bool(self.busy)
+        if busy:
+            return self._goal_error("a run is active", "busy")
+        if goal is None or not isinstance(bundle, GoalContractBundle):
+            return self._goal_error("a bound Goal contract is required",
+                                    "goal_contract_required")
+        if (str(goal.get("status") or "") != "paused"
+                or str(goal.get("phase") or "") != "context_handoff"
+                or not bool(goal.get("handoff_confirmed"))
+                or str(goal.get("reason") or "")
+                == "context_handoff_repeated_digest"):
+            return self._goal_error(
+                "handoff replan requires a confirmed paused context handoff",
+                "handoff_replan_not_available")
+        if isinstance(proposal, Mapping) and proposal.get("status") == "pending":
+            return self._goal_error(
+                "an existing proposal must be approved or resolved first",
+                "proposal_state_invalid")
+        # Reuse the normal proposal pipeline. The internal marker is not a
+        # model failure and is never written to Goal.failure_classification.
+        internal = dict(payload)
+        internal["action"] = "handoff_replan"
+        return self._goal_replan_impl(internal, handoff_advance=True)
+
+    def _goal_replan_impl(self, payload: dict[str, Any], *,
+                          handoff_advance: bool = False) -> dict[str, Any]:
+        """Implement one reserved failure or handoff-advance proposal."""
         if self._proposal_persistence_broken:
             return self._goal_error("proposal persistence is unavailable",
                                     "proposal_unavailable")
@@ -4145,7 +4176,9 @@ class ChatSession:
                     "proposal_state_invalid")
         failure_classification = _safe_goal_failure_classification(
             goal.get("failure_classification"))
-        if not failure_classification:
+        if handoff_advance:
+            failure_classification = "CONTEXT_HANDOFF"
+        elif not failure_classification:
             return self._goal_error(
                 "Goal failure_classification is required for replanning",
                 "replan_not_available")
@@ -4187,7 +4220,11 @@ class ChatSession:
             item.strip()
             for item in (goal.get("evidence_refs") or ())
             if isinstance(item, str) and item.strip() and len(item.strip()) <= 512
-        } | {f"failure_classification:{failure_classification}"}))
+        } | ({
+            f"handoff_advance:{previous.context_handoff.context_digest_sha256}"
+        } if handoff_advance and previous.context_handoff is not None else {
+            f"failure_classification:{failure_classification}"
+        })))
         parent_binding, error = self._goal_replan_parent_binding(
             goal, previous)
         if error is not None:
@@ -8644,6 +8681,8 @@ class ChatSession:
             return self._goal_plan(body)
         if action == "replan":
             return self._goal_replan(body)
+        if action == "handoff_replan":
+            return self._goal_handoff_replan(body)
         if action == "approve_plan":
             return self._goal_approve_plan(body)
         if action == "start_engineer_batch":
