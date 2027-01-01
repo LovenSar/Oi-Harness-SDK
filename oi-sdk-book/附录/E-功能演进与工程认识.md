@@ -6918,3 +6918,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实A/B证据**　基线夹具为`_temp/real-web-goal-svip-advisor-budget-20270102-044313/summary.json`，5次中2次计划接受，接受样本均只产生1次`read_file`并停在`awaiting_engineer_batch`。Prompt修复后为`_temp/real-web-goal-svip-advisor-budget-20270102-045112/summary.json`，5次中3次计划接受，接受样本仍只产生1次`read_file`并停在`awaiting_engineer_batch`，另2次为`FORMAT_ERROR`或`INCOMPLETE_REASONING`。
 - **结论**　该Prompt约束改善了合同表述和安全边界，但在本组真实SVIP样本中没有证明多路径完成率提升，因此不能宣称复杂多工具能力已解决。保留约束是因为它能阻止顾问明确提交部分计划，下一步应做确定性的完整性校验或可控重试，避免继续依赖模型自觉分解。
 - **适用边界**　A/B只覆盖三个读取文件加一个汇总写入的固定夹具，Provider响应质量单独统计；没有把格式错误算成OI能力失败，也没有验证其他模型或更长任务。
+
+### 2027-01-02：多路径计划确定性覆盖与批次入口复核
+
+- **原始问题**　Prompt要求多路径拆分，但模型可能提交只覆盖第一条路径的部分计划。此前真实夹具还错误地只调用`start`，没有区分“proposal含多个bundle”和“批次入口是否启动剩余工程师”。
+- **最小实现**　`intent_planner.py`从`objective`与`acceptance`中识别明确出现的授权路径。当明确出现至少两个路径时，所有step的`path_allowlist`并集必须覆盖这些路径，缺失即整批`AdvisorPlanError(category="schema")`。单路径或未明确列出路径保持兼容。初次计划与replan均传入目标和验收文本。
+- **离线验证**　`test_orchestration_intent_planner.py`与`test_orchestration_advisor_service.py`共86 passed，`arch_guard`通过。
+- **真实证据**　批次`_temp/real-web-goal-svip-advisor-budget-20270102-050201/summary.json`的5次请求均SSE连接成功且序号单调。接受样本的proposal内部均为4个bundle。单次探针`_temp/real-web-goal-svip-advisor-budget-20270102-050932/summary.json`明确记录了`rt1-task-read-1`、`rt1-task-read-2`、`rt1-task-read-3`和`rt1-task-write-summary`四个任务身份。
+- **批次入口证据**　使用`start`启动第一任务，再调用`start_engineer_batch`提交剩余3个task_id。批次`_temp/real-web-goal-svip-advisor-budget-20270102-051704/summary.json`记录`start_engineer_batch=202`、3个child、SQLite批次终态和终端收据。父运行先因`BUDGET_EXCEEDED/request_attempts`结束，子任务随后被预算闭锁，因此本批不能给并行完成率打分，也不能把Provider/预算闭锁写成OI并行能力失败。
+- **新增认识**　“顾问生成多bundle”“start_engineer_batch启动子任务”“父Goal预算与批次监控”是三个独立验收面。真实验证必须固定父运行预算、子工程师预算和启动时序后再测完成率，不能只看`start`后的第一个工具调用。
+- **适用边界**　当前证据证明路径完整性拒绝和批次账本可观察性，尚未证明多工程师在固定预算下全部完成并合并为`completed/verified`。
