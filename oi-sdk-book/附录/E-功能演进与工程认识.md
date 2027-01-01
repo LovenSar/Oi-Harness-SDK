@@ -6371,3 +6371,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始记录位于`_temp/real-advisor-engineer-budget-20270101-1850/record.json`。Goal运行配置明确记录`budget_enforced=true`，最终状态为`budget_exceeded`，原因是预算不足以覆盖请求输入和一个输出Token，未进入工具执行阶段。
 - **结论**　真实SVIP下预算门在模型请求前生效，低预算不会被误报为Provider容量失败、传输失败或普通模型失败。该结果与离线预算超额和恢复测试一致。
 - **适用边界**　这是一次低预算拒绝样本，验证的是强制闭锁，不代表正常预算下的完成率或Token效率。预算跨代次累计和多工程师独立预算仍需分别做长程压力验证。
+
+### 2027-01-01：真实SVIP双工程师并行与证据闭环复核
+
+- **原始问题**：直接调用 `WebSubagentBridge.start_engineers` 可以启动两个隔离工程师，但若绕过正式 `start_engineer_batch` 持久化入口，子进程没有合法的批次标记，父进程无法从SQLite复算终态证据。
+- **原有认识**：并行启动、路径和工具投影已经具备，工程师Prompt profile也由 `model_prompt.deepseek.execution` 绑定。
+- **新增认识**：正式批次入口会为每个子进程生成独立的终端标记。真实SVIP夹具 `_temp/real-engineer-parallel-20270101-1910/record.json` 中两个子进程均为 `completed`，各自只读取 `a.txt` 或 `b.txt`。SQLite `engineer_terminal_markers` 中分别记录 `path_allowlist:a.txt`、`path_allowlist:b.txt` 和 `tool_success:read_file`，说明工具证据能跨进程落到账本。
+- **设计决策**：不新增第二套事件账本或并行循环。生产路径继续复用 `start_engineer_batch`、`ProcessWorkerRuntime`、`ParentSubagentBroker` 和现有SQLite终端标记。跨进程SSE继续由 `EventHub._hydrate_external_locked` 以100ms轮询读取同一UI事件账本。
+- **消融证据**：绕过批次持久化的直接夹具得到两个模型摘要，但父账本为空，不能作为机制证据。接入正式批次标记后，两个子进程均产生可复算的终端标记和工具证据。该对照只证明证据落盘路径的必要性，不证明性能收益。
+- **适用边界**：本次夹具没有提供独立验证器引用，故两个终态标记的 `needs_reconciliation` 为 `true`，不能据此宣称Goal已自动验收。Provider缓存句柄复用、跨模型KV迁移和真实Web浏览器SSE仍未在本夹具中验证。
