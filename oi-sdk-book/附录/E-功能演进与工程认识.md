@@ -6103,3 +6103,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **拒答与Provider分类**　原始诊断未出现`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`INCOMPLETE_REASONING`、`TRANSPORT_ERROR`、`budget_exceeded`或`output_truncated`。这组结果没有把Provider容量失败算作OI能力结论。
 - **成本与耗时**　每个四工程师批次合计墙钟为28.607至32.077秒，输入Token为6704至6882，输出Token为621至805。该统计是当前固定夹具的五次范围，不代表一般任务的性能分布，也没有与Claude Code或其他产品做同口径对照。
 - **结论边界**　这组证据支持“父任务证据绑定修复后，真实SVIP的顾问拆分、并行工程师执行、accepted receipt聚合和父Goal收尾可以连续闭环”。它没有验证上下文80%接管、Provider KV Cache迁移、多代次重规划或长时间强杀恢复，也不能替代这些路径的独立五次实验。
+
+### 2027-01-01　真实SVIP长程驱动的短时压缩校准
+
+- **校准目的**　用已有`longhaul_driver.py`验证真实模型、工具调用、SQLite事件账本和上下文压缩能否在同一驱动中连续工作。短时校准只验证机制，不把30秒结果外推成6小时稳定性。
+- **预算夹具边界**　第一组`_temp/longhaul-calib-20270101-1527`使用`context_window_tokens=16000`和`max_model_tokens=5000`，尚未发起模型请求就因本地预算无法覆盖已有输入而结束，`termination.reason=runtime_budget_exceeded`。该样本归类为Harness预算夹具配置失败，不计入Provider或模型能力结论。
+- **真实压缩结果**　第二组`_temp/longhaul-compact-calib-20270101-1529`使用同一SVIP模型、30秒校准、`context_window_tokens=5000`和12000字符授权内容预灌。真实运行5轮、5次工具调用，工具失败0次，事件账本`ordinal_continuous=true`、重复调用0次。触发3次压缩，其中`auto`和`overflow`各产生有效压缩，`micro`因没有可删除内容而保持原样。`prompt_last_first_ratio=2.1`，相较未触发压缩的第一组5.24明显收敛。
+- **终止分类**　第二组最终`termination.reason=runtime_incomplete`、`error_kind=output_truncated`，由`beat_max_turns=2`的短时夹具触发，不是Provider容量失败，也没有工具错误或内容过滤。该批次的红线总验收仍为false，因为短时窗口无法达到长期测试要求的提示词峰值和持续时间。
+- **结论边界**　证据支持“真实SVIP可以触发OI的80%附近压缩并保持SQLite事件序号连续”，不支持6小时稳定性、连续多代接管、长任务完成率或性能收益结论。后续需要独立的更长时限和多次真实批次，并继续区分预算门禁、输出截断、Provider容量和Harness恢复错误。
