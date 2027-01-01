@@ -7027,3 +7027,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　`_temp/real-parallel-write-v6-new-5x.json`及5个运行目录。5/5批次状态为`completed`，15/15工程师状态为`completed`，15/15各调用1次`write_file`，15/15文件内容由宿主读取并与固定值比较通过。每批3次工具调用，耗时分别为9.355、8.223、8.546、8.284、9.908秒。
 - **新增认识**　在互不冲突的新建文件场景中，OI可以并行执行多个工程师副作用，且路径隔离和工具成功证据同时成立。该证据不能替代批次级自动BinaryGrade合并，也不能外推到同一路径冲突或跨进程执行恢复。
 - **适用边界**　本批没有人工审批、同路径竞争、父Goal自动终态推进或Provider缓存迁移；文件结果是宿主确定性校验，模型摘要不作为唯一成功依据。
+
+### 2027-01-02：Web多Bundle批次真实SVIP与父Goal验收边界
+
+- **原始问题**　并行写入直连桥接已经5/5通过，但还需要验证完整Web链路`plan → approve_plan → start → start_engineer_batch → engineer_batch_verifier`能否持久化每个子任务的BinaryGrade。
+- **真实夹具**　复用`_temp/probe_write_batch_newfiles_v5.py`，由DeepSeek顾问生成6个独立写入Bundle，Astra v6工程师执行其中5个批次任务，宿主验证器检查每个文件的标记。模型、SVIP环境、授权路径和预算均由夹具固定。
+- **持久化证据**　`_temp/real-plan-batch-1798846444/verification-summary.json`从SQLite运行账本提取。批次状态为`completed`，5/5子任务状态为`completed`，5/5 BinaryGrade为`accepted`，每项证据同时包含`path_allowlist`、`tool_success`和对应`verifier:marker_returned_N`。
+- **新增认识**　Web批次本身已经能在真实SVIP上完成并持久化逐子任务BinaryGrade，批次证据没有依赖模型自述。父Goal仍为`paused/awaiting_engineer_batch`，因为主任务`task-write-result-1`没有绑定`goal_verifier`，其`last_grade`为空。现有合并门拒绝在缺少父级grade时把子批次成功冒充整个Goal完成，这是正确的安全闭锁。
+- **取舍与后续**　本轮不放宽合并门，也不把子批次grade复制成父级grade。若要让完整Goal进入`completed/verified`，必须在提案阶段为主任务绑定与Rubric一致的确定性`goal_verifier`，再用同一Web夹具复测。Provider容量失败和夹具缺少父验证器都不能写成OI能力失败。
