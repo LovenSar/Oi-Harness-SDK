@@ -6725,3 +6725,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始日志为`_temp/real-web-batch-astra-approval-5x-20270102/run-1.jsonl`至`run-5.jsonl`。5/5批次为`completed`，10/10审批批准，10/10子任务为`completed/accepted`，5/5聚合Grade为`accepted`，10个文件内容标记全部正确。
 - **新增认识**　审批桥接在固定真实任务上已经从单次机制证据提升为5次重复证据，未观察到审批卡片丢失、重复执行或Grade缺失。审批批准仍是父进程内存事件，不把这组结果外推为跨重启自动恢复。
 - **适用边界**　本批次只覆盖两个互不重叠写入路径、当前SVIP配置和人工批准动作，不覆盖同路径冲突后的审批、拒绝后重规划、父进程在审批等待期间强杀或远程浏览器断线。
+### 2027-01-02：真实SVIP工程师审批拒绝五次复跑
+
+- **夹具与口径**　沿用双工程师Web `start_engineer_batch`夹具、DeepSeek顾问、Astra工程师Prompt profile、两个互不重叠的`write_file`路径和同一Binary Rubric。每次只拒绝一个待审批调用，另一个待审批调用按原流程批准。
+- **结果**　原始日志为`_temp/real-web-batch-astra-rejection-5x-20270102/run-1.jsonl`至`run-5.jsonl`。5/5次都观察到一次拒绝和一次批准。被拒调用对应文件5/5未产生写入，获批调用对应文件5/5写入正确，未观察到重复工具执行。批次均进入`recovery_required`，被拒子任务为`needs_reconciliation`，获批子任务为`completed/accepted`。
+- **新增认识**　审批拒绝已经能阻断被拒工具的副作用，同时允许兄弟工程师按各自授权继续。当前批次在缺少被拒子任务的成功证据时选择安全收敛到`recovery_required`，没有把部分成功伪装成整体完成。
+- **适用边界**　本批次只覆盖一次拒绝加一次批准、两个互不重叠路径和当前SVIP配置，不覆盖拒绝后的自动重规划、跨重启审批恢复、同路径冲突或浏览器断线。日志未出现Provider容量错误，因此本批次不把环境容量作为OI能力结论。
