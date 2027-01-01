@@ -29,11 +29,36 @@ def _set_svip_env(monkeypatch) -> None:
 def test_context_window_argument_defaults_and_overrides():
     default_args = driver._parse_args(["--run-dir", "unused"])
     assert default_args.context_window_tokens == driver.CONTEXT_WINDOW_TOKENS
+    assert default_args.model_output_tokens == 4096
 
     custom_args = driver._parse_args([
         "--run-dir", "unused", "--context-window-tokens", "4096",
+        "--model-output-tokens", "8192",
     ])
     assert custom_args.context_window_tokens == 4096
+    assert custom_args.model_output_tokens == 8192
+
+
+def test_model_output_token_limit_is_sent_to_provider(monkeypatch):
+    requests = _install_responses(monkeypatch, [
+        {"choices": [{"message": {"content": "done"}}]},
+    ])
+    adapter = driver.LonghaulModelAdapter(
+        "http://offline.invalid", "fixture", TEST_API_KEY,
+        output_token_limit=8192)
+
+    response = adapter.complete_with_context(
+        MESSAGES, ModelRequestContext(_Cancellation(), None))
+
+    assert response.text == "done"
+    assert json.loads(requests[0][1])["max_tokens"] == 8192
+
+
+def test_model_output_token_limit_rejects_non_positive():
+    with pytest.raises(ValueError, match="positive integer"):
+        driver.LonghaulModelAdapter(
+            "http://offline.invalid", "fixture", TEST_API_KEY,
+            output_token_limit=0)
 
 
 def test_context_window_argument_rejects_non_positive(monkeypatch, tmp_path):

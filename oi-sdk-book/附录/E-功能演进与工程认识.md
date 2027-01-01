@@ -6125,3 +6125,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　运行实际持续44.117秒，完成7轮和7次工具调用，工具失败0次，分类为`completed=7`。期间触发6次压缩，其中4次产生有效压缩，提示词首尾比为1.66。SQLite账本完整性为`ok`，主会话序号连续，无重复调用或阻塞中的工具调用。原始证据位于`_temp/longhaul-compact-120s-20270101-1532/termination.json`与同目录`calibration.json`。
 - **终止分类**　终止原因为`runtime_incomplete`，错误文本为`length`，请求尝试3次。该样本是模型长度终止后的短时运行结束，不是Provider容量错误、内容过滤或工具失败。
 - **消融含义与边界**　相较30秒校准，延长时长让压缩重复触发且事件账本保持一致，支持压缩控制链的连续性。红线总验收仍为false，原因是短窗口峰值低于长期目标且仍出现长度终止。下一步应单独改变输出上限或续作预算，不能把本样本解释为长程完成率或性能收益。
+
+### 2027-01-01　长程驱动增加受限的单次输出上限参数
+
+- **缺口**　`longhaul_driver.py`的真实适配器把单次响应输出上限固定为4096，无法在不改代码的情况下做输出上限消融。120秒真实夹具在`beat_max_turns=8`下仍以`length`结束，需要把输出上限作为明确、可复现的实验变量。
+- **最小实现**　给`LonghaulModelAdapter`增加受限的`output_token_limit`构造参数，并在命令行增加`--model-output-tokens`。默认值仍为4096，参数必须是1到50000000之间的整数，父模型和子模型共用同一个显式上限。没有新增预算账本或第二套请求路径。
+- **确定性验证**　新增构造参数、命令行默认与覆盖、Provider请求体`max_tokens`以及非正数拒绝测试。`test_longhaul_transport.py`为15 passed，代码编译和差异检查通过。
+- **真实A/B**　A为上一组`beat_max_turns=8`、输出上限4096，运行76.595秒、12次工具调用、9次压缩、4次有效压缩，最终`runtime_incomplete/error=length`。B只改`--model-output-tokens=8192`，运行26.818秒、8次工具调用、4次压缩、3次有效压缩，同样以`runtime_incomplete/error=length`结束。两组工具失败均为0，B没有证明长度终止或长程完成率改善。原始B证据在`_temp/longhaul-compact-120s-output8192-20270101-1536/termination.json`与`calibration.json`。
+- **保留理由与边界**　该参数保留为可审计的实验控制量，默认语义和成本口径不变。当前A/B不支持把提高输出上限作为已验证优化，后续需要固定更长任务、检查具体截断响应和续作策略，再决定是否调整默认值。

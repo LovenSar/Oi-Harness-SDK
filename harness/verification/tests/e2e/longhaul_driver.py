@@ -443,10 +443,14 @@ class LonghaulModelAdapter:
 
     output_token_limit = 4096
 
-    def __init__(self, base_url: str, model: str, api_key: str = "") -> None:
+    def __init__(self, base_url: str, model: str, api_key: str = "",
+                 *, output_token_limit: int = 4096) -> None:
+        if type(output_token_limit) is not int or output_token_limit < 1:
+            raise ValueError("output_token_limit must be a positive integer")
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._api_key = api_key
+        self.output_token_limit = output_token_limit
         self._call_index = 0
 
     def complete(self, messages: Sequence[Mapping[str, Any]]) -> ModelResponse:
@@ -1449,8 +1453,11 @@ def run_driver(args: argparse.Namespace) -> int:
     try:
         endpoint, model_name, api_key = _resolve_svip_config(args)
         context_window_tokens = int(args.context_window_tokens)
+        model_output_tokens = int(args.model_output_tokens)
         if context_window_tokens < 1:
             raise RuntimeError("--context-window-tokens must be positive")
+        if model_output_tokens < 1 or model_output_tokens > MAX_MODEL_TOKENS:
+            raise RuntimeError("--model-output-tokens must be within 1..50000000")
     except RuntimeError as exc:
         print(f"[LONGHAUL] {exc}", file=sys.stderr)
         return 2
@@ -1506,7 +1513,8 @@ def run_driver(args: argparse.Namespace) -> int:
     collector.store = store
     collector.session_id = session_id
     scheduler = ProbeScheduler(args.probe_interval)
-    model = LonghaulModelAdapter(endpoint, model_name, api_key)
+    model = LonghaulModelAdapter(
+        endpoint, model_name, api_key, output_token_limit=model_output_tokens)
     parent_budget = RequestAttemptBudget(None, args.max_model_tokens)
 
     def build_child(budget: Any, child_id: str, request: SubagentRequest) -> ChildRuntime:
@@ -1518,7 +1526,9 @@ def run_driver(args: argparse.Namespace) -> int:
                 {"role": "system", "content": CHILD_SYSTEM_MESSAGE},
                 {"role": "user", "content": request.task},
             ])
-        child_model = LonghaulModelAdapter(endpoint, model_name, api_key)
+        child_model = LonghaulModelAdapter(
+            endpoint, model_name, api_key,
+            output_token_limit=model_output_tokens)
         child_tool = LonghaulToolExecutor(run_dir, None, collector)
         child_messages = store.load_messages_for_resume(child_sid)
         child_runtime = AgentRuntime(
@@ -1720,6 +1730,8 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
                         help="单个 beat 内的最大轮数；调大可在同一 runtime 内跑完长压测")
     parser.add_argument("--max-model-tokens", type=int, default=MAX_MODEL_TOKENS,
                         help="父运行时模型 token 总预算；长压测需按轮数×上下文规模放大")
+    parser.add_argument("--model-output-tokens", type=int, default=4096,
+                        help="单次模型响应输出上限；默认保持历史值4096")
     parser.add_argument("--context-window-tokens", type=int,
                         default=CONTEXT_WINDOW_TOKENS,
                         help="校准用上下文窗口；默认保持模型物理窗口")
