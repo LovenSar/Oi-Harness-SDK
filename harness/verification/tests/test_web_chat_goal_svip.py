@@ -10040,6 +10040,63 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_goal_replan_carries_advisor_budget_across_generations(self):
+        """A Goal-level advisor quota cannot reset at the next replan."""
+        with TemporaryDirectory() as tmp:
+            adapter = _ReplanAdvisorFakeModel()
+            session, _bundle, _previous = self._bound_failed_goal_session(
+                tmp, adapter)
+            try:
+                first = session.goal_action({
+                    "action": "replan",
+                    "advisor_budget": {"max_attempts": 2},
+                })
+                self.assertTrue(first["ok"])
+                self.assertEqual(
+                    first["plan"]["advisor_budget"]["attempts_used"], 1)
+                approved = session.goal_action({
+                    "action": "approve_plan", **first["proposal"]})
+                self.assertTrue(approved["ok"])
+                resumed = session.goal_action({
+                    "action": "resume", "message": "continue"})
+                self.assertTrue(resumed["ok"])
+                _wait_idle(session)
+                adapter.plan_generation = 3
+                second = session.goal_action({
+                    "action": "replan",
+                    "advisor_budget": {"max_attempts": 2},
+                })
+                self.assertTrue(second["ok"])
+                self.assertEqual(
+                    second["plan"]["advisor_budget"]["max_attempts"], 2)
+                self.assertEqual(
+                    second["plan"]["advisor_budget"]["attempts_used"], 2)
+                self.assertEqual(adapter.calls, 2)
+            finally:
+                session.close()
+
+    def test_goal_replan_rejects_budget_reset_or_corrupt_prior_projection(self):
+        prior = {
+            "max_attempts": 2,
+            "attempts_used": 1,
+            "tokens_used": 0,
+            "enforced": True,
+        }
+        with self.assertRaises(ValueError):
+            ChatSession._goal_plan_budget(
+                {"advisor_budget": {"max_attempts": 3}}, prior)
+        with self.assertRaises(ValueError):
+            ChatSession._goal_plan_budget(
+                {"advisor_budget": {"max_attempts": 2, "max_tokens": 100}},
+                prior)
+        with self.assertRaises(ValueError):
+            ChatSession._goal_plan_budget(
+                {}, {"max_attempts": 2, "tokens_used": 0, "enforced": True})
+        _limits, exhausted, _cap = ChatSession._goal_plan_budget(
+            {}, {"max_attempts": 2, "attempts_used": 2,
+                 "tokens_used": 0, "enforced": True})
+        self.assertFalse(exhausted.reserve_attempt())
+
     def test_goal_replan_rejects_concurrent_request_before_second_model_call(self):
         class _BlockingReplanAdvisor(_ReplanAdvisorFakeModel):
             def __init__(self):

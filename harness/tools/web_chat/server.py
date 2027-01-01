@@ -3016,11 +3016,52 @@ class ChatSession:
         return items
 
     @staticmethod
-    def _goal_plan_budget(payload: Mapping[str, Any]) -> tuple[
+    def _goal_plan_budget(
+            payload: Mapping[str, Any],
+            prior_projection: Mapping[str, Any] | None = None,
+    ) -> tuple[
             dict[str, int] | None, RequestAttemptBudget | None, int | None]:
-        """Parse one bounded advisor budget shared by plan and replan."""
+        """Parse a bounded advisor budget and carry Goal usage forward.
+
+        A replan is another advisor request in the same Goal.  When a prior
+        proposal has a budget projection, its limits and consumed counters are
+        the starting point for the next generation.  A caller cannot replace
+        those limits during replan, which prevents resetting the Goal quota by
+        submitting the same request with a fresh budget object.
+        """
         raw_advisor_budget = payload.get("advisor_budget")
         advisor_budget: dict[str, int] | None = None
+        prior_limits: dict[str, int] = {}
+        prior_attempts = 0
+        prior_tokens = 0
+        if prior_projection is not None:
+            if not isinstance(prior_projection, Mapping):
+                raise _GoalAdvisorBudgetError(
+                    "persisted advisor_budget is invalid")
+            for key in ("max_tokens", "max_attempts"):
+                value = prior_projection.get(key)
+                if value is not None:
+                    if type(value) is not int or value < 0:
+                        raise _GoalAdvisorBudgetError(
+                            f"persisted advisor_budget.{key} is invalid")
+                    prior_limits[key] = value
+            if not prior_limits:
+                raise _GoalAdvisorBudgetError(
+                    "persisted advisor_budget has no limit")
+            for key in ("attempts_used", "tokens_used"):
+                value = prior_projection.get(key)
+                if type(value) is not int or value < 0:
+                    raise _GoalAdvisorBudgetError(
+                        f"persisted advisor_budget.{key} is invalid")
+                if key == "attempts_used":
+                    prior_attempts = value
+                else:
+                    prior_tokens = value
+            for key, value in prior_limits.items():
+                if ((key == "max_attempts" and prior_attempts > value)
+                        or (key == "max_tokens" and prior_tokens > value)):
+                    raise _GoalAdvisorBudgetError(
+                        "persisted advisor_budget is already exhausted")
         if raw_advisor_budget is not None:
             if not isinstance(raw_advisor_budget, Mapping):
                 raise ValueError("advisor_budget must be an object")
@@ -3040,8 +3081,21 @@ class ChatSession:
             if not advisor_budget:
                 raise ValueError(
                     "advisor_budget must include max_tokens or max_attempts")
+            if prior_limits:
+                if set(advisor_budget) != set(prior_limits):
+                    raise _GoalAdvisorBudgetError(
+                        "advisor_budget limits cannot change during a Goal")
+                if advisor_budget != prior_limits:
+                    raise _GoalAdvisorBudgetError(
+                        "advisor_budget limits cannot change during a Goal")
+        elif prior_limits:
+            advisor_budget = dict(prior_limits)
         request_budget = (
-            RequestAttemptBudget(**advisor_budget)
+            RequestAttemptBudget(
+                **advisor_budget,
+                initial_attempts=prior_attempts,
+                initial_tokens_used=prior_tokens,
+            )
             if advisor_budget is not None else None)
         requested_max_output_tokens = (
             payload.get("max_output_tokens")
@@ -4250,9 +4304,12 @@ class ChatSession:
             return self._goal_error(
                 "engineer prompt_profile task_types must include goal_engineer",
                 "invalid_engineer_prompt_profile")
+        prior_advisor_budget = None
+        if isinstance(proposal_ref, Mapping):
+            prior_advisor_budget = proposal_ref.get("advisor_budget")
         try:
             advisor_budget, request_budget, requested_max_output_tokens = (
-                self._goal_plan_budget(payload))
+                self._goal_plan_budget(payload, prior_advisor_budget))
         except _GoalAdvisorBudgetError as exc:
             return self._goal_error(str(exc), "invalid_advisor_budget")
         except (TypeError, ValueError) as exc:

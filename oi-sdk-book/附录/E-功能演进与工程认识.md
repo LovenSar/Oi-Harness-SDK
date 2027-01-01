@@ -6804,3 +6804,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　新增真实子进程夹具，进程A独立打开同一SQLite并延迟写入，进程B保持SSE读取端存活。`test_local_chat_web.py` 15项通过，事件在2秒窗口内收到，序号为单调的`[1]`且无重复，架构检查7项通过。
 - **新增认识**　Condition只负责进程内低延迟通知，跨进程实时性必须以SQLite轮询作为唤醒兜底。轮询只保证有限延迟和游标单调，不宣称跨文件原子事务或无限断线保留。
 - **适用边界**　本次验证为本机双进程SQLite WAL夹具，未覆盖网络代理断链、移动端连接迁移和极端数据库锁竞争；轮询间隔固定为0.25秒，SSE连接仍由客户端重连负责。
+
+### 2027-01-02：Goal级顾问预算跨代次累计
+
+- **原始问题**　工程师预算已有父子账本，但顾问`advisor_budget`此前在每次`plan/replan`都新建`RequestAttemptBudget`，旧proposal只保存本次用量，连续重规划可能重新获得完整`max_attempts`或`max_tokens`。
+- **最小决策**　复用已持久化的proposal预算投影，不新建账本或循环。重规划读取上一份已批准proposal的限制与`attempts_used/tokens_used`，以`initial_attempts/initial_tokens_used`构造下一代请求预算。重规划不能改变已有预算限额，缺失或损坏的旧计数直接返回`invalid_advisor_budget`。
+- **消融证据**　新增跨代次离线夹具。第一代顾问请求使用`max_attempts=2`并消耗1次，批准并恢复后第二代使用同一任务和同一限额，投影为`attempts_used=2`且模型调用总数为2；改写限额、增添新限额、缺少旧计数均被拒绝，已耗尽预算的`reserve_attempt`返回False。Web Goal全量回归此前为355项通过、162个子测试，新增定向测试通过。
+- **新增认识**　proposal是当前Goal顾问预算的持久边界，不能只把它当作单次请求遥测。预算累计只覆盖已持久化proposal之间的plan/replan代次，仍需真实SVIP五次验证累计耗尽时的终态和顾问输出Token账本。
+- **适用边界**　本次未修改模型Prompt、拒答路由、工程师预算或Provider缓存；未证明跨进程并发重规划的预算CAS，也未把离线预算闭锁写成真实完成率或性能收益。
