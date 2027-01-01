@@ -6162,3 +6162,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小实现**　`longhaul_driver.py`增加`--minimum-context-output-tokens`，同时传给父Runtime和工程师子Runtime，默认`None`保持历史夹具不变，非法非正数在启动前拒绝。没有新增模型请求路径或第二套预算账本。
 - **验证**　`test_longhaul_transport.py`与`test_agent_runtime_engine.py`合计73 passed、2 subtests passed，架构检查7/7通过。尚未把真实阈值A/B写成结论，接下来固定同一SVIP夹具各跑5次。
 - **边界**　该参数只约束OI在发请求前保留的上下文输出空间，不代表Provider一定按上限生成，也不替代长度终止、工具失败和本地预算分类。
+
+### 2027-01-01　最小上下文输出阈值真实SVIP五次复测
+
+- **同口径变量**　沿用上一批长程夹具，模型、输入预灌、上下文窗口5000、单次输出上限8192、Beat上限8、校准上限120秒均不变，只增加`--minimum-context-output-tokens=256`。原始日志位于`_temp/longhaul-threshold256-5x-20270101/r1`至`r5`。
+- **请求空间证据**　5次`budget_snapshot.phase=request_prepared`中的最小请求输出上限分别为296、294、679、365、258，均不低于256。未启用阈值的同口径基线对应最小值为98、14、845、11、529，存在两次明显低空间请求。该证据证明阈值门禁在真实SVIP运行中生效。
+- **运行结果**　r1最终`runtime_budget_exceeded`，13轮、9次工具调用、工具失败0、5次压缩、5次有效压缩。r2最终`runtime_incomplete`，7轮、4次工具调用、工具失败1、5次压缩、1次有效压缩。r3最终`runtime_budget_exceeded`，13轮、10次工具调用、工具失败1、9次压缩、4次有效压缩。r4最终`runtime_budget_exceeded`，14轮、10次工具调用、工具失败1、10次压缩、4次有效压缩。r5最终`runtime_incomplete`，9轮、7次工具调用、工具失败0、8次压缩、3次有效压缩。
+- **结论边界**　真实证据支持“阈值策略能阻止低于256Token的请求发送”，不支持“长程完成率已经提升”或“长度终止已消失”。本批次仍有预算终止、长度终止和工具失败，且Provider容量失败没有计入OI能力结论。后续应把阈值作为可调实验变量继续做256、512等固定对照，而不是直接改生产默认值。
