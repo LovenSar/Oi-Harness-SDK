@@ -62,6 +62,7 @@ from local_chat_tools import ChatToolExecutor
 
 MAX_TRACE = 8000
 MAX_IN_MEMORY_EVENTS = 2000
+CROSS_PROCESS_EVENT_POLL_SECONDS = 0.25
 DEFAULT_CONTEXT_WINDOW_TOKENS = 262_144
 DEFAULT_RESUME_MAX_INPUT_TOKENS = 20_000
 LOCAL_CAPABILITIES = frozenset({
@@ -1166,12 +1167,20 @@ class Chat(ChatInputMixin, ChatApprovalMixin, ChatReconciliationMixin):
     def wait_events(self, cursor: int, timeout: float = 15) -> tuple[list[dict], int]:
         with self._event_cond:
             if self.store:
-                page = self.store.ui_events_after(self.session_id, cursor, limit=500)
-                if page["events"]:
-                    return page["events"], page["cursor"]
-                self._event_cond.wait(timeout)
-                page = self.store.ui_events_after(self.session_id, page["cursor"], limit=500)
-                return page["events"], page["cursor"]
+                deadline = time.monotonic() + max(0.0, float(timeout))
+                while True:
+                    page = self.store.ui_events_after(self.session_id, cursor, limit=500)
+                    if page["events"]:
+                        return page["events"], page["cursor"]
+                    cursor = page["cursor"]
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return [], cursor
+                    # The condition wakes same-process writers.  A writer in a
+                    # different process cannot notify it, so bounded polling is
+                    # required to observe the committed SQLite event as well.
+                    self._event_cond.wait(min(
+                        remaining, CROSS_PROCESS_EVENT_POLL_SECONDS))
             latest = self._events[-1]["sequence"] if self._events else 0
             if cursor > latest:
                 cursor = 0

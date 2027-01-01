@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -186,6 +187,53 @@ class LocalChatWebTests(unittest.TestCase):
                 self.assertGreater(next_cursor, cursor)
             finally:
                 store.close()
+
+    def test_durable_ui_events_poll_across_processes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            work = root / "work"
+            work.mkdir()
+            database = root / "runtime.sqlite3"
+            writer_store = SQLiteRuntimeStore(database)
+            reader_store = None
+            process = None
+            try:
+                writer = local_chat.Chat(FakeAgent(), work, None, store=writer_store)
+                reader_store = SQLiteRuntimeStore(database)
+                reader = local_chat.Chat(
+                    FakeAgent(), work, None, store=reader_store,
+                    session_id=writer.session_id)
+                child_code = (
+                    "import sys,time; "
+                    "from pathlib import Path; "
+                    "sys.path.insert(0, str(Path(sys.argv[1]) / 'harness' / 'src')); "
+                    "from oi_core.storage import SQLiteRuntimeStore; "
+                    "time.sleep(0.35); "
+                    "s=SQLiteRuntimeStore(sys.argv[2]); "
+                    "s.append_ui_event(sys.argv[3], {'kind':'external_process','text':'from-process-a'}); "
+                    "s.close()"
+                )
+                process = subprocess.Popen(
+                    [sys.executable, "-c", child_code, str(Path.cwd()),
+                     str(database), writer.session_id],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                started = time.monotonic()
+                events, cursor = reader.wait_events(0, timeout=2.0)
+                elapsed = time.monotonic() - started
+                stdout, stderr = process.communicate(timeout=3)
+                self.assertEqual(process.returncode, 0, stderr or stdout)
+                self.assertLess(elapsed, 2.0)
+                self.assertEqual([event["kind"] for event in events],
+                                 ["external_process"])
+                self.assertEqual([event["sequence"] for event in events], [1])
+                self.assertEqual(cursor, 1)
+            finally:
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=3)
+                if reader_store is not None:
+                    reader_store.close()
+                writer_store.close()
 
     def test_web_run_request_replay_is_idempotent_and_status_is_queryable(self):
         class ContextualAgent(FakeAgent):

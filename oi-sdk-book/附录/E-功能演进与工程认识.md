@@ -6796,3 +6796,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小实现**　复用现有`build_resume_plan`、审批账本和`commit_task_turn_with_goal_snapshot`。只有检查点仍有审批引用、审批账明确为`consumed`、同一任务代次和绑定一致时，才通过SQLite CAS把Goal/task推进到`running/resume`。CAS成功后同步更新原GoalState对象，避免后续恢复门读取旧引用。
 - **消融证据**　无审批账、无检查点审批引用、未决审批和绑定/快照冲突都保持原有阻塞或`needs_reconciliation`。新增离线回归后`test_goal_durable.py`为146 passed。真实SVIP探针中首次审批5/5此前已成功写入文件，修复后单次继续执行越过旧审批门并产生下一步新的合法审批等待，证明进入了下一模型beat。
 - **适用边界**　本次证明的是审批消费后的同代次Goal继续和下一步调度，不宣称多步任务最终完成、Binary Grading收敛或多工程师批次自动合并。
+
+### 2027-01-02：跨进程UI事件轮询补齐
+
+- **原始问题**　SSE读取端的`Condition`只能被同一进程的`_emit`唤醒，另一进程提交SQLite `ui_events`后，存活读取端会一直等待到15秒超时，不能及时看到事件。
+- **最小决策**　复用现有`Chat.wait_events`、SQLite `ui_events_after`和SSE入口，仅在持久存储路径增加0.25秒有界轮询；同进程写入仍由Condition立即唤醒，不新增事件账本或线程。
+- **消融证据**　新增真实子进程夹具，进程A独立打开同一SQLite并延迟写入，进程B保持SSE读取端存活。`test_local_chat_web.py` 15项通过，事件在2秒窗口内收到，序号为单调的`[1]`且无重复，架构检查7项通过。
+- **新增认识**　Condition只负责进程内低延迟通知，跨进程实时性必须以SQLite轮询作为唤醒兜底。轮询只保证有限延迟和游标单调，不宣称跨文件原子事务或无限断线保留。
+- **适用边界**　本次验证为本机双进程SQLite WAL夹具，未覆盖网络代理断链、移动端连接迁移和极端数据库锁竞争；轮询间隔固定为0.25秒，SSE连接仍由客户端重连负责。
