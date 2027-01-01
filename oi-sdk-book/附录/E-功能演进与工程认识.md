@@ -6399,3 +6399,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/real-cross-process-sse-20270101-1931/record.json`，独立写进程与独立读进程共享同一SQLite运行账本。
 - **结果**：写进程发布`cross_process_probe`事件，序号为1。读进程通过新的`EventHub`实例在0.647秒内收到相同事件、序号1和标记`SSE-CROSS-PROCESS`，两个进程退出码均为0。
 - **结论**：现有`EventHub._hydrate_external_locked`的100ms轮询可以跨进程发现已提交UI事件，序号保持单调且没有重复。该结果验证了跨进程事件可见性，不宣称跨文件原子事务或浏览器网络层稳定性。
+
+### 2027-01-01：真实浏览器原生EventSource验证
+
+- **验证夹具**：`_temp/real-browser-sse-20270101-1940/record.json`，真实启动Web控制台并使用Playwright Chromium页面。
+- **结果**：浏览器原生`EventSource`连接`/api/events`后，服务端发布的`browser_sse_probe`事件被页面收到，事件ID为`aade9d0c1af244ebb1f746cd51ff0d15:1`，数据包含`BROWSER-SSE-CROSS-BOUNDARY`。页面标题为`Oi Kernel Console`。
+- **结论**：SQLite、EventHub、HTTP SSE和浏览器EventSource四层已完成一次真实贯通验证。该夹具尚未覆盖断网重连、浏览器多标签竞争和长会话压力。
