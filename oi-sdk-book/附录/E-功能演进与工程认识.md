@@ -7043,3 +7043,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　`reconcile_engineer_batch`成功完成SQLite批次元数据对账，但父Goal仍为`paused/verification/awaiting_engineer_batch`。随后`recover`返回`engineer_batch_verification_incomplete`，没有伪造`completed`。这次结果把问题定位到多Bundle父级grade、代次和恢复合并条件，而不是子工程师执行或批次账本。
 - **取舍与后续**　本轮不复制子级grade、不放宽父级代次校验，也不把手工对账当作Goal完成。下一步应只审计父任务在批次完成后的代次绑定和自动合并入口，设计一个父级grade保持不变的最小回归，再做真实SVIP复测。
 - **适用边界**　这是一次只读真实SVIP探针，证明批次持久化与安全闭锁，尚未证明多Bundle父Goal可以在恢复后进入`completed/verified`，也未覆盖写入副作用、跨进程恢复或Provider缓存句柄迁移。
+
+### 2027-01-02：多Bundle只读Goal闭环的正确终态复测
+
+- **对照修正**　前两次探针在`recover`返回后立即关闭会话，最后一个父线程仍可能在后台写入终态，因此只能看到`engineer_batch_verification_incomplete`或代次变化。该时序样本不作为能力失败结论。
+- **固定夹具**　复用同一四Bundle只读任务、DeepSeek顾问、Astra v6工程师、SVIP入口和授权路径。仅增加一个等待条件，`recover`调用后持续等待`session.busy=false`再读取Goal快照，等待上限120秒。
+- **真实证据**　`_temp/real-read-plan-direct-wait-1798847268/`。顾问计划接受，父任务与3个子任务均完成，3/3子任务BinaryGrade为`accepted`，父级Grade也为`accepted`。最终Goal快照为`completed/done/verified`，generation保持1，批次为`completed`。
+- **新增认识**　完整Web链路`plan → approve_plan → start → start_engineer_batch → recover`在只读多Bundle夹具上可以完成最终合并，子级证据没有被模型自述替代。`recover`的即时HTTP响应可能早于后台父线程最终落账，调用方必须等待终态事件或再次读取状态，不能只用单次响应判断最终Goal。
+- **适用边界**　这是一次真实SVIP只读闭环，不代表写入批次自动合并、跨进程恢复或Provider缓存句柄迁移已经完成。恢复响应与最终状态的一致性仍应单独增加离线回归和接口修复。
