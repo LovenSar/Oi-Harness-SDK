@@ -6673,6 +6673,14 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **设计决策**　暂不放宽失败门、不把批次失败改写为完成，也不把底层并行成功替代Web批次证据。下一步应取得worker启动异常的安全错误类型，定位`build_engineer_worker`之前的失败点，再做单因素修复。
 - **适用边界**　本条是失败边界记录，不构成多工程师Web批次成功结论。真实SVIP单工程师5/5和底层并行4/4不能外推为Web批次可用。
 
+### 2027-01-02：真实多工程师Web批次五次复跑收敛
+
+- **根因修正**　前一轮失败来自临时SVIP夹具没有使用Windows `multiprocessing.spawn`要求的标准`if __name__ == '__main__': main()`入口。父脚本被worker重新导入后在worker目标函数前退出，生产代码没有改动。
+- **夹具与口径**　修正夹具入口后，固定两个互不重叠的Astra `EngineerTaskEnvelope`、两个`write_file`工具调用、同一SVIP模型、同一Prompt profile和同一Binary Rubric，连续运行5次。
+- **结果**　原始目录为`_temp/real-web-batch-astra-5x-20270102/`。5/5批次为`completed`，10/10 child为`completed`，10/10 child grade为`accepted`，5/5 aggregate grade为`accepted`。每批`tool_success:a-result.txt`和`tool_success:b-result.txt`均存在，两个文件内容标记均正确。
+- **新增认识**　Web `start_engineer_batch`、spawn worker、SQLite terminal marker、子任务BinaryGrade和aggregate grade在真实SVIP下已经形成可重复闭环。Windows多进程夹具必须把业务代码放入标准主函数入口，否则会把脚本导入退出误判为worker启动缺陷。
+- **适用边界**　本批次覆盖两个互不重叠写入路径和5次重复，不覆盖同一路径冲突、审批开启、强杀恢复、长时间运行或Provider内部缓存句柄迁移。上一条失败记录保留为历史夹具边界，不再作为当前生产缺陷结论。
+
 ### 2027-01-01：当前HEAD真实SVIP Astra文件编辑五次复跑
 
 - **夹具与口径**　重新使用同一DeepSeek顾问、`model_prompt.astra.authorization_first`工程师profile、`write_file`唯一工具、`result.txt`授权路径、固定内容标记和自动BinaryGrade。每次使用短且唯一的session ID，避免超过运行时128字符请求ID上限。
