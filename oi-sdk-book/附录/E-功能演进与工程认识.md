@@ -6642,3 +6642,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　同一任务窗口1200的单次基线在首轮输出截断，未执行写入；仅把窗口提高到6000后成功。该结果说明文件编辑前置条件至少需要为交接确认和结构化工程师报告留出足够上下文，不能把小窗口下的截断误判为工具或模型拒绝。
 - **新增认识**　当前Astra文件编辑路径已经有真实工具事件、版本化写入和确定性Binary Grade证据。窗口阈值是夹具敏感参数，尚未证明所有写入任务都适合6000，也未验证并行写同一文件冲突。
 - **适用边界**　本批次只覆盖单工程师、单文件、单次写入和同一模型配置，不外推到多工程师写冲突、强杀恢复、跨Provider缓存或长任务。
+
+### 2027-01-01：真实Astra双工程师并行文件编辑验证
+
+- **夹具与口径**　使用两个互不重叠的EngineerTaskEnvelope，分别只允许`write_file`到`a-result.txt`和`b-result.txt`，要求写入`A_WRITE_MARKER`与`B_WRITE_MARKER`。两者使用同一Astra profile、同一SVIP模型和独立ContextHandoff，未共享授权路径。
+- **结果**　原始运行目录为 `_temp/real-astra-parallel-write-manual-20270101/`。两个工程师均返回`completed`，两个文件均真实存在且内容分别为指定标记，工具摘要分别记录`tool_success:a-result.txt`和`tool_success:b-result.txt`。
+- **新增认识**　当前并行调度可以在互不重叠的授权文件上同时完成真实写入，文件内容和Envelope路径隔离成立。实验使用`approval=False`只验证执行与隔离，不证明生产审批卡片下的并行写入体验。
+- **边界**　本批次没有同一路径冲突、没有强杀和没有父Goal自动合并BinaryGrade。工程师回执对象的`evidence_refs`为空而摘要包含证据，说明直接调用底层并行桥接不能替代完整Goal批次收尾，后续必须通过Web `start_engineer_batch`和确定性对账验证最终grade。
