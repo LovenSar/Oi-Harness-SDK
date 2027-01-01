@@ -22,7 +22,7 @@ from harness.tools.web_chat.process_subagent import _validate_engineer_prompt_pa
 from harness.tools.web_chat.prompt_profiles import sha256_utf8
 from harness.tools.web_chat.tools import WebToolExecutor
 from oi_core.budget import RequestAttemptBudget
-from oi_core.contracts import PromptProfile, RunResult, RunStatus, ToolCall
+from oi_core.contracts import PromptProfile, RunResult, RunStatus, RuntimeEvent, ToolCall
 from oi_core.context_handoff import ContextHandoff
 from oi_core.engineer_envelope import (
     BinaryRubric, EngineerEnvelopeError, EngineerTaskEnvelope,
@@ -1192,6 +1192,89 @@ def test_engineer_failure_event_projects_transport_kind_without_raw_exception():
     assert record["classification"] == "TRANSPORT_ERROR"
     assert record["error_code"] == ModelErrorKind.CONNECTION.value
     assert "transport secret" not in json.dumps(record)
+
+
+def test_engineer_diagnostic_events_keep_safe_fields_and_drop_content():
+    session = _Session()
+    session.hub = _RecordingHub()
+    bridge = WebSubagentBridge(session, tool_specs={}, executor=object())
+    child_id = "engineer-truncation"
+    bridge.records[child_id] = {
+        "child_id": child_id, "role": "engineer",
+        "engineer_envelope": True,
+    }
+    payloads = (
+        ("model_completed", {
+            "turn": 2, "finish_reason": "length", "incomplete": True,
+            "input_tokens": 931, "output_tokens": 2315,
+            "request_attempts": 1, "duration_seconds": 47.647,
+            "metrics": {
+                "requested_output_tokens": 2315,
+                "effective_output_tokens": 2315,
+                "output_limit_clamped": False,
+                "model": "gpt-6.3-astra",
+                "secret_metric": "METRIC_SECRET",
+            },
+            "tool_names": ["SECRET_TOOL"],
+            "text": "MODEL_SECRET", "reasoning": "REASONING_SECRET",
+        }),
+        ("output_truncated", {
+            "stage": "continuation", "finish_reason": "length",
+            "continuation": 1, "text": "PARTIAL_SECRET",
+            "error": "ERROR_SECRET",
+        }),
+        ("run_summary", {
+            "status": "incomplete", "error_kind": "output_truncated",
+            "turns": 2, "request_attempts": 2, "input_tokens": 1766,
+            "output_tokens": 2479, "usage_complete": True,
+            "duration_seconds": 53.148, "model_seconds": 53.119,
+            "tool_seconds": 0.013, "model_calls": 2, "tool_calls": 1,
+            "stop_reason": "STOP_REASON_SECRET", "secret": "RUN_SECRET",
+        }),
+        ("runtime_error", {
+            "category": "model", "error_kind": "output_truncated",
+            "retryable": False, "error": "ERROR_SECRET",
+        }),
+    )
+    for sequence, (kind, payload) in enumerate(payloads, start=1):
+        bridge._relay_child_event(child_id, RuntimeEvent(
+            event_id=f"diagnostic-{sequence}", session_id="child",
+            run_id="child-run", turn_id="turn-2", sequence=sequence,
+            kind=kind, payload=payload,
+        ))
+
+    events = {
+        item["event_kind"]: item["payload"]
+        for item in session.hub.events
+        if item["kind"] == "subagent_event"
+    }
+    completed = events["model_completed"]
+    assert completed["finish_reason"] == "length"
+    assert completed["incomplete"] is True
+    assert completed["output_tokens"] == 2315
+    assert completed["metrics"] == {
+        "requested_output_tokens": 2315,
+        "effective_output_tokens": 2315,
+        "output_limit_clamped": False,
+    }
+    assert events["output_truncated"] == {
+        "stage": "continuation", "finish_reason": "length",
+        "continuation": 1, "redacted": True,
+    }
+    summary = events["run_summary"]
+    assert summary["error_kind"] == "output_truncated"
+    assert summary["usage_complete"] is True
+    assert "stop_reason" not in summary
+    assert events["runtime_error"] == {
+        "category": "model", "error_kind": "output_truncated",
+        "retryable": False, "redacted": True,
+    }
+    serialized = json.dumps(session.hub.events, ensure_ascii=False)
+    for secret in (
+            "MODEL_SECRET", "REASONING_SECRET", "PARTIAL_SECRET",
+            "ERROR_SECRET", "STOP_REASON_SECRET", "RUN_SECRET",
+            "METRIC_SECRET", "SECRET_TOOL"):
+        assert secret not in serialized
 
 
 def test_engineer_failure_event_projects_unknown_exception_safely():

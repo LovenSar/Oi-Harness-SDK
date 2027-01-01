@@ -9,6 +9,7 @@ run-scoped handle. Child events are relayed to the parent SSE stream with a
 from __future__ import annotations
 
 import json
+import math
 import threading
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
@@ -19,6 +20,7 @@ from oi_core.engineer_envelope import (
     evidence_ref_satisfies, tool_evidence_refs,
 )
 from oi_core.errors import ModelErrorKind
+from oi_core.observability.diagnostics import safe_diagnostic_identifier
 from oi_core.tasks.process_worker import ProcessWorkerRuntime, ProcessWorkerSpec
 from oi_core.tasks.process_worker_api import from_wire, to_wire, tool_specs_to_wire
 from oi_core.tasks.kernel import RoleProfile, filter_tools_for_profile
@@ -283,6 +285,54 @@ SUBAGENT_RESULT_TOOL_SPEC = ToolSpec(
 SUBAGENT_CANCEL_TOOL_SPEC = ToolSpec(
     "subagent_cancel", ("child_id",), effect=ToolEffect.WRITE,
     capabilities=("subagent.dispatch",), max_output_chars=1000)
+
+_ENGINEER_DIAGNOSTIC_FIELDS: dict[str, tuple[str, ...]] = {
+    "model_completed": (
+        "turn", "finish_reason", "incomplete", "input_tokens", "output_tokens",
+        "request_attempts", "total_request_attempts", "duration_seconds",
+        "ttft_seconds", "tool_calls", "blocked",
+    ),
+    "output_truncated": (
+        "turn", "stage", "finish_reason", "continuation", "output_limit",
+    ),
+    "run_summary": (
+        "status", "error_kind", "turns", "request_attempts", "input_tokens",
+        "output_tokens", "usage_complete", "duration_seconds", "model_seconds",
+        "tool_seconds", "model_calls", "compactions", "tool_calls",
+        "cache_read_tokens", "cache_hit_rate",
+    ),
+    "runtime_error": ("category", "error_kind", "retryable", "status_code"),
+    "budget_exceeded": ("budget", "limit", "used"),
+    "budget_warn": ("level", "occupancy", "remaining", "dimension", "hint"),
+    "budget_snapshot": (
+        "phase", "max_attempts", "attempts_used", "attempts_remaining",
+        "max_tokens", "tokens_used", "tokens_reserved", "tokens_remaining",
+        "output_tokens", "token_reservation", "settled_tokens",
+    ),
+}
+_ENGINEER_DIAGNOSTIC_ENUMS = frozenset({
+    "finish_reason", "error_kind", "category", "stage", "phase",
+    "budget", "dimension", "hint", "level",
+})
+_ENGINEER_DIAGNOSTIC_METRICS = (
+    "requested_output_tokens", "effective_output_tokens",
+    "output_limit_clamped", "elapsed_seconds", "attempt_prepare_seconds",
+    "attempt_send_seconds", "attempt_wait_headers_seconds",
+    "attempt_headers_seconds", "attempt_request_bytes", "cache_read_tokens",
+    "usage_covered_attempts", "last_request_input_tokens", "ttft_seconds",
+    "stream",
+)
+
+
+def _engineer_diagnostic_value(key: str, value: Any) -> Any:
+    """Project one scalar to a bounded, non-content diagnostic value."""
+    if key in _ENGINEER_DIAGNOSTIC_ENUMS:
+        return safe_diagnostic_identifier(value) or None
+    if isinstance(value, bool) or (type(value) is int and value >= 0):
+        return value
+    if type(value) is float and math.isfinite(value) and value >= 0:
+        return value
+    return None
 
 
 def subagent_receipt_text(receipt: SubagentReceipt) -> str:
@@ -1287,6 +1337,23 @@ class WebSubagentBridge:
         if engineer:
             compact = {key: payload[key] for key in
                        ("turn", "status", "budget") if key in payload}
+            for key in _ENGINEER_DIAGNOSTIC_FIELDS.get(kind, ()):
+                if key not in payload:
+                    continue
+                value = _engineer_diagnostic_value(key, payload[key])
+                if value is not None:
+                    compact[key] = value
+            if kind == "model_completed" and isinstance(
+                    payload.get("metrics"), Mapping):
+                metrics = {}
+                for key in _ENGINEER_DIAGNOSTIC_METRICS:
+                    if key not in payload["metrics"]:
+                        continue
+                    value = _engineer_diagnostic_value(key, payload["metrics"][key])
+                    if value is not None:
+                        metrics[key] = value
+                if metrics:
+                    compact["metrics"] = metrics
             compact["redacted"] = True
         else:
             compact = {key: payload[key] for key in
