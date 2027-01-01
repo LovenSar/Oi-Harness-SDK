@@ -6252,3 +6252,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始证据位于`_temp/real-goal-verified-20270101-170454`。真实模型请求完成后，Goal状态为`completed`，reason为`verified`，证据引用为`host:real-goal-smoke`，事件日志包含模型开始、完成、文本增量、检查点和运行摘要事件。
 - **消融证据**　不注入verifier时，同口径样本停在`paused/awaiting_verification`。注入确定性verifier后进入`completed`，说明完成状态由证据门控制，而不是由模型文本自述控制。
 - **适用边界**　verifier本身是固定测试夹具，不能代表领域验收器已经完备。Goal中断恢复、上下文接管和真实工具任务仍需单独验证，上一轮把verifier放入请求payload的失败样本保留在`_temp/real-goal-verified-20270101-170431`。
+
+### 2027-01-01　真实SVIP Goal停止与恢复边界
+
+- **夹具与操作**　真实SVIP最小Goal启动后立即调用Web Goal `stop`，等待后台线程退出，再调用`resume`。原始证据位于`_temp/real-goal-recovery-20270101-170606`。
+- **结果**　停止后状态为`cancelled/stopped`，generation为1，`can_resume=true`。随后`resume`返回可接受，但最终状态仍为`cancelled`，generation变为2，未重新进入模型执行，事件日志记录了两个检查点和控制决策。
+- **结论**　当前实现把用户主动取消视为终态，不能把该路径算作可恢复中断。`can_resume`投影与终态语义存在表面不一致，后续应单独设计“可恢复中断”状态或在恢复入口拒绝终态恢复，不能静默声称已完成长程恢复。
+- **适用边界**　该样本不涉及进程崩溃或上下文80%接管，不能替代这两类恢复测试。此次没有修改生产代码，先保留真实反例作为后续消融基线。
