@@ -7051,3 +7051,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　`_temp/real-read-plan-direct-wait-1798847268/`。顾问计划接受，父任务与3个子任务均完成，3/3子任务BinaryGrade为`accepted`，父级Grade也为`accepted`。最终Goal快照为`completed/done/verified`，generation保持1，批次为`completed`。
 - **新增认识**　完整Web链路`plan → approve_plan → start → start_engineer_batch → recover`在只读多Bundle夹具上可以完成最终合并，子级证据没有被模型自述替代。`recover`的即时HTTP响应可能早于后台父线程最终落账，调用方必须等待终态事件或再次读取状态，不能只用单次响应判断最终Goal。
 - **适用边界**　这是一次真实SVIP只读闭环，不代表写入批次自动合并、跨进程恢复或Provider缓存句柄迁移已经完成。恢复响应与最终状态的一致性仍应单独增加离线回归和接口修复。
+
+### 2027-01-02：recover响应与后台多Bundle终态竞态收口
+
+- **原始问题**　真实只读多Bundle任务中，父线程可能在`recover`读取期间刚好提交`completed/verified`。如果只按一次中间投影返回，客户端会看到`ok=false`，但同一响应里的Goal或随后SQLite状态已经是完成，形成控制面语义矛盾。
+- **最小修复**　沿用现有`_goal_recover`路径，只在内存投影为`completed/verified`且SQLite任务为当前会话的`completed`、持久`GoalState`为`completed/done/verified`、代次一致并有`accepted BinaryGrade`时，把竞态响应投影为成功。没有这些持久证据仍返回原有失败，不放宽合并门。
+- **离线验证**　新增`test_recover_reports_visible_completed_multi_bundle_state_after_finalize_race`。该测试先落盘完整成功状态，再模拟finalizer竞态失败，确认响应只在持久证据齐全时返回成功。完整`test_web_chat_goal_svip.py`为359 passed、164个子测试，定向恢复测试3 passed，`arch_guard` 7/7，`git diff --check`通过。
+- **真实边界**　`_temp/real-read-plan-direct-wait-1798847268/`证明后台最终状态可以完成。此次修复只收口响应一致性，不改变等待、重试、Token预算、子任务权限或Provider缓存语义。

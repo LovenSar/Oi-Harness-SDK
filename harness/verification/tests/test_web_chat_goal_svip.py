@@ -18445,6 +18445,33 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 reopened.close()
 
+    def test_recover_reports_visible_completed_multi_bundle_state_after_finalize_race(self):
+        with TemporaryDirectory() as tmp:
+            session, _parent_task_id, _parent_grade = (
+                self._completed_multi_bundle_goal_fixture(tmp))
+            try:
+                self.assertTrue(session._finalize_verified_engineer_goal())
+                with session.lock:
+                    session._goal.update(
+                        status="completed", phase="done", reason="verified",
+                        can_resume=False)
+                with patch.object(
+                        session, "_recover_completed_goal_snapshot",
+                        return_value=None), patch.object(
+                        session, "_finalize_verified_engineer_goal",
+                        return_value=False):
+                    recovered = session.goal_action({
+                        "action": "recover", "owner": "race-probe",
+                    })
+                self.assertTrue(recovered["ok"])
+                self.assertEqual(
+                    recovered["recovery"], {
+                        "kind": "engineer_batch_verifier",
+                        "status": "completed",
+                    })
+            finally:
+                session.close()
+
     def test_multi_bundle_completion_matches_sqlite_and_json_revision(self):
         with TemporaryDirectory() as tmp:
             session, parent_task_id, _parent_grade = (

@@ -8385,6 +8385,49 @@ class ChatSession:
                 )
                 self._publish_goal_recovery_result(result)
                 return result
+            # The parent runner may commit the verified multi-bundle snapshot
+            # concurrently with this recovery read. If that commit is already
+            # visible in the session projection, do not return a contradictory
+            # failure response to the caller.
+            with self.lock:
+                visible_goal = self._goal_copy_locked()
+            durable_completed = False
+            if (isinstance(visible_goal, Mapping)
+                    and visible_goal.get("status") == "completed"
+                    and visible_goal.get("reason") == "verified"
+                    and self.store is not None):
+                try:
+                    visible_task_id = str(visible_goal.get("task_id") or "")
+                    visible_task = self.store.get_task(visible_task_id)
+                    visible_snapshot = self.store.get_goal_snapshot(visible_task_id)
+                    visible_state = (
+                        GoalState.from_dict(visible_snapshot["state"])
+                        if isinstance(visible_snapshot, Mapping)
+                        and isinstance(visible_snapshot.get("state"), Mapping)
+                        else None)
+                    durable_completed = (
+                        isinstance(visible_task, Mapping)
+                        and visible_task.get("status") == "completed"
+                        and isinstance(visible_state, GoalState)
+                        and visible_state.status == "completed"
+                        and visible_state.phase == "done"
+                        and visible_state.reason == "verified"
+                        and visible_state.goal_id == visible_goal.get("goal_id")
+                        and visible_task.get("session_id") == self.session_id
+                        and visible_state.task_id == visible_task_id
+                        and visible_state.task_generation == visible_task.get("generation")
+                        and visible_state.last_grade is not None
+                        and visible_state.last_grade.status == "accepted")
+                except (KeyError, TypeError, ValueError, RuntimeError):
+                    durable_completed = False
+            if durable_completed:
+                result = self._goal_result(
+                    True, resumed=False, reconciled=True,
+                    recovery={"kind": "engineer_batch_verifier",
+                              "status": "completed"},
+                )
+                self._publish_goal_recovery_result(result)
+                return result
             result = self._goal_result(
                 False,
                 error="multi-bundle Goal evidence is not complete",
