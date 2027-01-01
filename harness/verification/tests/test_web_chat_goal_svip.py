@@ -989,6 +989,53 @@ class GoalWebContractTests(unittest.TestCase):
         )
         return GoalContractBundle(intent, envelope)
 
+    def test_automatic_binary_grade_rebuilds_completed_receipts_from_journal(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / "a.txt").write_text("ok", encoding="utf-8")
+            bundle = self._bundle(
+                task_id="journal-task", path="a.txt",
+                required_evidence=("path_allowlist", "tool_success"),
+            )
+
+            class _Store:
+                def __init__(self, rows):
+                    self.rows = rows
+
+                def list_tool_invocations(self, run_id):
+                    return [row for row in self.rows if row.get("run_id") == run_id]
+
+            row = {
+                "run_id": "run-1", "call_id": "call-1", "ordinal": 0,
+                "name": "read_file", "arguments": {"path": "a.txt"},
+                "state": "completed",
+                "result": {
+                    "call_id": "call-1", "name": "read_file", "output": "ok",
+                    "status": "completed", "error": "",
+                    "side_effect_unknown": False, "exit_code": None,
+                },
+            }
+            session = SimpleNamespace(
+                session_id="web-chat", workspace=workspace,
+                store=_Store([row]), _runtime_tool_specs=WEB_TOOL_SPECS,
+            )
+            bridge = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="read", contract_bundle=bundle)
+            bridge._last_run_id = "run-1"
+            result = RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=2,
+                tool_calls=(), tool_results=(), run_id="run-1",
+            )
+
+            grade = bridge._automatic_binary_grade(result)
+
+            self.assertIsNotNone(grade)
+            self.assertEqual(grade.status, "accepted")
+            self.assertEqual(grade.evidence_refs, ("path_allowlist", "tool_success"))
+
+            row["state"] = "running"
+            self.assertIsNone(bridge._automatic_binary_grade(result))
+
     def _bundle_with_pending_handoff(
             self, prompt_profile: PromptProfile | None = None,
             ) -> GoalContractBundle:

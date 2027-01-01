@@ -1244,6 +1244,65 @@ class WebGoalTaskAdapter:
                     pass
             raise
 
+    def _journal_tool_receipts(
+            self, result: Any,
+    ) -> tuple[tuple[ToolCall, ...], tuple[ToolResult, ...]] | None:
+        """Rebuild completed tool receipts from the current run journal only."""
+        store = getattr(self.session, "store", None)
+        list_invocations = getattr(store, "list_tool_invocations", None)
+        run_id = str(self._last_run_id or getattr(result, "run_id", "") or "")
+        if not callable(list_invocations) or not run_id:
+            return None
+        try:
+            rows = list_invocations(run_id)
+        except Exception:
+            return None
+        if not isinstance(rows, (list, tuple)) or not rows:
+            return None
+        calls: list[ToolCall] = []
+        results: list[ToolResult] = []
+        seen: set[str] = set()
+        for ordinal, row in enumerate(rows):
+            if not isinstance(row, Mapping) or row.get("run_id", run_id) != run_id:
+                return None
+            if row.get("state") != "completed":
+                return None
+            call_id = row.get("call_id")
+            name = row.get("name")
+            arguments = row.get("arguments")
+            payload = row.get("result")
+            if (not isinstance(call_id, str) or not call_id.strip()
+                    or call_id in seen or not isinstance(name, str)
+                    or not name.strip() or not isinstance(arguments, Mapping)
+                    or not isinstance(payload, Mapping)):
+                return None
+            if (payload.get("call_id") != call_id
+                    or payload.get("name") != name
+                    or not isinstance(payload.get("output"), str)
+                    or not isinstance(payload.get("status"), str)
+                    or not isinstance(payload.get("error", ""), str)
+                    or type(payload.get("side_effect_unknown", False)) is not bool):
+                return None
+            exit_code = payload.get("exit_code")
+            if exit_code is not None and type(exit_code) is not int:
+                return None
+            calls.append(ToolCall(
+                id=call_id, name=name, arguments=dict(arguments), ordinal=ordinal))
+            results.append(ToolResult(
+                call_id=call_id, name=name, output=payload["output"],
+                status=payload["status"], error=payload.get("error", ""),
+                side_effect_unknown=payload.get("side_effect_unknown", False),
+                artifact_uri=(payload.get("artifact_uri", "")
+                              if isinstance(payload.get("artifact_uri", ""), str)
+                              else ""),
+                exit_code=exit_code,
+                model_hint=(payload.get("model_hint", "")
+                            if isinstance(payload.get("model_hint", ""), str)
+                            else ""),
+            ))
+            seen.add(call_id)
+        return tuple(calls), tuple(results)
+
     def _automatic_binary_grade(self, result: Any) -> BinaryGrade | None:
         """Grade strictly bounded read-only tool receipts, if possible."""
         bundle = self.contract_bundle
@@ -1253,9 +1312,19 @@ class WebGoalTaskAdapter:
         results = getattr(result, "tool_results", None)
         if (not isinstance(calls, (tuple, list))
                 or not isinstance(results, (tuple, list))
+                or len(calls) != len(results)):
+            recovered = self._journal_tool_receipts(result)
+            if recovered is None:
+                return None
+            calls, results = recovered
+        if (not isinstance(calls, (tuple, list))
+                or not isinstance(results, (tuple, list))
                 or not calls or not results
                 or len(calls) != len(results)):
-            return None
+            recovered = self._journal_tool_receipts(result)
+            if recovered is None:
+                return None
+            calls, results = recovered
         if (any(not isinstance(call, ToolCall) for call in calls)
                 or any(not isinstance(receipt, ToolResult) for receipt in results)):
             return None

@@ -6340,3 +6340,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **实际边界**　Goal仍停在`needs_reconciliation/task_generation_mismatch`，`last_grade`为拒绝。原因是普通最终报告没有自动转换成Envelope要求的`path_allowlist`与`tool_success`证据引用，合同验收层没有把“模型说已完成”当成证据。
 - **设计取舍**　保留严格BinaryGrade和代次闭锁，不把模型文本自述映射为通过。下一步应在工程师批次收口处生成带证据引用的`EngineerReceipt`，再由确定性验证器验收，而不是放宽Goal状态机。
 - **证据路径**　`_temp/real-advisor-engineer-e2e-20270101-1741/record.json`及其`workspace/journal/events.jsonl`。该样本证明工具执行成功，不证明合同闭环已经完成。
+
+### 2027-01-01　从SQLite账本恢复Goal工具验收收据
+
+- **原始问题**　真实SVIP工程师运行已经在事件账本中完成`read_file`，但某些运行结果对象的`tool_calls/tool_results`不完整，自动Binary Grade无法直接取得同一运行的工具收据。模型最终报告不能作为验收证据。
+- **复用与位置取舍**　复用`SQLiteRuntimeStore.list_tool_invocations(run_id)`和既有`tool_evidence_refs`，在Web Goal适配器的验收边界恢复同一`run_id`下的已完成收据。仅接受字段完整、调用ID唯一、名称一致、结果状态完成且无未确认副作用的记录，不新增账本或放宽模型文本信任。
+- **消融证据**　新增离线夹具覆盖“完整已完成收据通过”和“同一行变为running时拒绝”两个相反条件，相关Web Goal测试342项、159个子测试通过，架构检查7/7通过。未恢复账本时该夹具无法形成Grade，恢复后可得到`path_allowlist`和`tool_success`两项证据。
+- **真实SVIP复核**　隔离会话`_temp/real-advisor-engineer-e2e-20270101-1752/record.json`显示真实模型调用`read_file`并收到完成结果，`run_summary`记录1次工具调用、2次模型请求、输入3082、输出186、耗时约9.468秒，运行事件含`tool_completed`。Goal仍因现有`task_generation_mismatch`停在`needs_reconciliation`，没有把工具成功冒充合同完成，也没有把该失败归因于Provider容量。
+- **设计决策**　保留严格代次闭锁和Binary Grade证据门。账本恢复只解决收据缺失，不修复任务代次绑定；后者需独立消融，不能在本功能提交中扩大语义。
+- **适用边界**　当前验证证明了离线收据恢复和真实工具执行可观察性，未证明多代次Goal自动完成、崩溃恢复或Provider缓存迁移。真实SVIP原始日志仅保存在`_temp`，不进入提交。
