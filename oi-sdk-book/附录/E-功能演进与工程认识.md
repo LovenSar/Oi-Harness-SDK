@@ -6196,3 +6196,8 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小修复**　在请求输入已消耗预算、无法保留一个输出Token的分支显式设置`totals.error_kind="budget"`，不改变预算拒绝和停止顺序。
 - **验证**　新增输入预算耗尽分类测试，运行时预算与AgentRuntime定向测试共76 passed、2 subtests passed，架构检查7/7通过。
 - **适用边界**　该字段只改善终止归因，不增加Token预算，也不把预算终止解释为Provider失败或模型能力失败。后续报告可以分别统计`budget`、`incomplete/length`和工具失败。
+
+### 2027-01-01　真实SVIP验证预算终止分类字段
+
+- **真实夹具**　使用`deepseek-v4.1-flash-1214`、上下文窗口5000、最小输出阈值256、单次输出上限8192和`max_model_tokens=5000`的短时夹具，原始证据在`_temp/longhaul-budget-classification-20270101/termination.json`。
+- **结果**　运行在8.114秒后以`runtime_budget_exceeded`结束，`error_kind`明确为`budget`，SQLite序号连续，工具失败0次。该样本只验证字段分类和落盘完整性，不用于评价模型或OI长程能力。
