@@ -6380,3 +6380,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **设计决策**：不新增第二套事件账本或并行循环。生产路径继续复用 `start_engineer_batch`、`ProcessWorkerRuntime`、`ParentSubagentBroker` 和现有SQLite终端标记。跨进程SSE继续由 `EventHub._hydrate_external_locked` 以100ms轮询读取同一UI事件账本。
 - **消融证据**：绕过批次持久化的直接夹具得到两个模型摘要，但父账本为空，不能作为机制证据。接入正式批次标记后，两个子进程均产生可复算的终端标记和工具证据。该对照只证明证据落盘路径的必要性，不证明性能收益。
 - **适用边界**：本次夹具没有提供独立验证器引用，故两个终态标记的 `needs_reconciliation` 为 `true`，不能据此宣称Goal已自动验收。Provider缓存句柄复用、跨模型KV迁移和真实Web浏览器SSE仍未在本夹具中验证。
+
+### 2027-01-01：工具输出证据别名与真实Rubric对齐
+
+- **原始问题**：真实SVIP顾问为`read_file`输出生成了`tool_output_sha256:read_file_output_a`形式的Rubric引用，而受控证据生产器只提供了按调用ID和授权路径命名的引用，成功工具调用因此仍进入`needs_reconciliation`。
+- **设计决策**：在已有路径绑定和输出哈希证据之上，增加确定性的`tool_output_sha256:<tool>_output_<safe-stem>`别名。别名只在工具调用成功、路径已授权、输出非空且工具名与文件基名只含字母数字、下划线或连字符时生成，不接受模型自报哈希。
+- **消融证据**：补充单元测试验证`read_file`与`artifact-A`生成并满足对应别名，带不安全基名时不生成别名。该改动只扩展受控证据集合，不改变原有引用或越权路径拒绝。
+- **适用边界**：别名是输出存在性的稳定引用，不等同于独立文件内容校验。文件内容哈希仍需独立验证器提供，Provider缓存和长程恢复尚未由本条目覆盖。

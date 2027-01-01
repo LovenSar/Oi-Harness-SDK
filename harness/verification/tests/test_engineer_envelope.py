@@ -363,6 +363,38 @@ class EngineerEnvelopeTests(unittest.TestCase):
 
         self.assertEqual(grade.status, "accepted")
 
+    def test_tool_output_model_alias_is_deterministic_and_path_bound(self):
+        envelope = make_envelope(
+            acceptance_rubric=(BinaryRubric(
+                "model-output", "authorized read output is present",
+                ("tool_output_sha256:read_file_output_artifact-A",),
+            ),),
+            required_evidence=("tool_output_sha256:read_file_output_artifact-A",),
+        )
+        call = ToolCall(
+            "call-model-alias", "read_file", {"path": "workspace/artifact-A"})
+        result = ToolResult("call-model-alias", "read_file", "file contents")
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+        self.assertIn(
+            "tool_output_sha256:read_file_output_artifact-A", refs)
+        grade = binary_grade_from_tool_result(envelope, call, result, "C:/work")
+        self.assertEqual(grade.status, "accepted")
+
+    def test_tool_output_model_alias_is_not_emitted_for_unsafe_stem(self):
+        path = "workspace/artifact A"
+        intent = replace(
+            make_intent(), authorization_scope=(path,), intent_hash="")
+        envelope = make_envelope(
+            intent_slice=intent,
+            path_allowlist=(path,),
+        )
+        call = ToolCall(
+            "call-unsafe-alias", "read_file", {"path": path})
+        result = ToolResult("call-unsafe-alias", "read_file", "file contents")
+        refs = tool_evidence_refs(envelope, call, result, "C:/work")
+        self.assertNotIn(
+            "tool_output_sha256:read_file_output_artifact A", refs)
+
     def test_failed_or_out_of_scope_tool_has_no_success_or_path_evidence(self):
         envelope = make_envelope()
         call = ToolCall("call-2", "read_file", {"path": "workspace/other.txt"})

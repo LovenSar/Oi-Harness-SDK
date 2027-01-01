@@ -615,6 +615,14 @@ def tool_evidence_refs(envelope: EngineerTaskEnvelope, call: ToolCall,
         if (isinstance(requested_path, str)
                 and envelope_path_allowed(envelope, workspace, requested_path)):
             refs.add(f"tool_output_sha256:{requested_path}")
+            output_stem = Path(requested_path).stem
+            if (output_stem
+                    and all(char.isalnum() or char in "_-"
+                            for char in output_stem)
+                    and all(char.isalnum() or char in "_-"
+                            for char in call.name)):
+                refs.add(
+                    f"tool_output_sha256:{call.name}_output_{output_stem}")
     return tuple(sorted(refs))
 
 
