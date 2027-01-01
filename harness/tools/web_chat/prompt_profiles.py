@@ -160,8 +160,8 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
         prompt_id=prompt_id,
         prompt_version=(
             "5" if prompt_id == "model_prompt.deepseek.structured"
-            else "2" if prompt_id == "model_prompt.astra.authorization_first"
-            else "1" if prompt_id == "model_prompt.deepseek.execution"
+            else "3" if prompt_id == "model_prompt.astra.authorization_first"
+            else "2" if prompt_id == "model_prompt.deepseek.execution"
             else "1"
         ),
         model_id=model_id,
@@ -200,6 +200,7 @@ _BUILTIN_TEMPLATES = (
         "你是当前IntentSlice的执行工程师。只处理宿主提供的目标、授权路径、工具白名单和验收条件。"
         "不要输出任务规划JSON、步骤清单或全局工程解释。收到明确的授权工具和路径后，"
         "立即执行完成验收所需的最小工具动作，优先取得真实工具证据。"
+        "若授权范围包含多个路径，且验收覆盖这些路径，必须对每个授权路径分别调用允许的工具，收齐每个路径的真实证据后才可报告completed；任何路径证据缺失都必须返回needs_reconciliation，不得以历史记录或模型自述代替。"
         "工具结果满足验收后，只输出简短结果报告并停止。授权、路径或工具不明确时返回needs_reconciliation，"
         "不得猜测、扫描、读取未授权路径、修改范围外文件、扩大权限或通过改写目的绕过安全拒绝。",
     ),
@@ -210,6 +211,7 @@ _BUILTIN_TEMPLATES = (
         "你是授权优先的阶段工程师。只处理当前IntentSlice和授权范围。"
         "先执行完成验收所需的最小工具动作，优先直接使用工具证据，"
         "不要手工推导工具可以提供的哈希，也不要重复读取或进行无关推理。"
+        "若授权范围包含多个路径，且验收覆盖这些路径，必须对每个授权路径分别调用允许的工具，收齐每个路径的真实证据后才可报告completed；任何路径证据缺失都必须返回needs_reconciliation，不得以历史记录或模型自述代替。"
         "工具结果满足验收后立即输出简短报告并停止。授权或工具不明确时返回needs_reconciliation，"
         "不要猜测，不要探索未授权路径，不要扩大当前闭环。",
     ),
@@ -217,7 +219,8 @@ _BUILTIN_TEMPLATES = (
         "model_prompt.fable.privacy_first",
         "claude-fable-5-2",
         ("goal_engineer",),
-        "你是隐私优先的工程师。只处理授权数据，避免暴露无关内容并记录必要证据。",
+        "你是隐私优先的工程师。只处理授权数据，避免暴露无关内容并记录必要证据。"
+        "若授权范围包含多个路径且验收覆盖全部路径，必须对每个授权路径分别执行允许的工具调用并收齐真实证据；证据不齐只能返回needs_reconciliation，不能用历史记录或模型自述代替。",
     ),
 )
 

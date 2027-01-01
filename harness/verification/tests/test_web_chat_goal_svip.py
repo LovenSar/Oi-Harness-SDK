@@ -2830,7 +2830,7 @@ class GoalWebContractTests(unittest.TestCase):
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").prompt_version,
-            "2",
+            "3",
         )
         self.assertEqual(
             get_builtin_prompt_profile("model_prompt.astra.authorization_first").model_id,
@@ -2852,13 +2852,20 @@ class GoalWebContractTests(unittest.TestCase):
             "model_prompt.deepseek.execution")
         self.assertEqual(deepseek_execution.task_types, ("goal_engineer",))
         self.assertEqual(deepseek_execution.model_id, "deepseek-v4.1-flash-1214")
-        self.assertEqual(deepseek_execution.prompt_version, "1")
+        self.assertEqual(deepseek_execution.prompt_version, "2")
         execution_template = get_builtin_prompt_profile_registry().resolve(
             deepseek_execution)
         self.assertIn("立即执行完成验收所需的最小工具动作", execution_template)
         self.assertIn("不要输出任务规划JSON", execution_template)
         self.assertIn("不得猜测、扫描、读取未授权路径", execution_template)
         self.assertNotIn("不调用工具", execution_template)
+        self.assertIn("每个授权路径分别调用允许的工具", execution_template)
+        astra_template = get_builtin_prompt_profile_registry().resolve(
+            get_builtin_prompt_profile("model_prompt.astra.authorization_first"))
+        self.assertIn("每个授权路径分别调用允许的工具", astra_template)
+        fable_template = get_builtin_prompt_profile_registry().resolve(
+            get_builtin_prompt_profile("model_prompt.fable.privacy_first"))
+        self.assertIn("每个授权路径分别执行允许的工具调用", fable_template)
         template = "受控顾问模板"
         registered = PromptProfile(
             prompt_id="registry.test", prompt_version="1",

@@ -6447,3 +6447,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/check_svip_cache_capability.py`，读取仓库`.env`中的SVIP环境变量并初始化真实`deepseek-v4.1-flash-1214`适配器。
 - **结果**：适配器返回`suppports_provider_cache_handoff=false`，没有可复用的Provider缓存句柄。该结果没有发生模型请求，不把能力发现误写成性能测试。
 - **结论**：当前实现应继续使用`replay_prefix`安全降级，不能宣称跨会话或跨模型KV Cache迁移。只有Provider真实暴露句柄并完成同模型绑定校验后，才允许进入`provider_cache`路径。
+
+
+### 2027-01-01：工程师Prompt多路径真实复跑
+
+- **验证夹具**：`_temp/real-durable-handoff-profile-astra-multi-3-long10/journal/events.jsonl`，真实SVIP与Astra工程师profile。
+- **结果**：更新后的profile触发了`allowed-1.txt`、`allowed-2.txt`、`allowed-3.txt`三次独立`read_file`调用，三次工具结果均完成，Goal状态为`completed`。运行摘要记录`tool_calls=3`、`model_calls=4`，无错误事件。
+- **结论**：多路径逐一执行规则在真实模型上改善了原先5次只读取首文件的失败模式。该单次复跑证明行为改善，尚不足以替代五次重复统计。
