@@ -6320,3 +6320,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　A组原始证据`_temp/profile-real-20270101-172347/summary.json`为1/5工具闭环。B组原始证据`_temp/profile-execution-real-20270101-172854/summary.json`为5/5，五次均完成2次模型请求、1次授权文件读取，且四项profile元数据一致可复算。
 - **结论**　在这个固定夹具上，失败主要来自角色模板错配。执行profile明确要求立即执行最小授权工具动作后，工具调用成功率从20%升到100%。这是单任务、单模型、五次重复的实测结果，不能外推为所有任务或其他模型的普遍提升。
 - **适用边界**　该profile是DeepSeek端点的受控执行兜底，默认顾问profile和Astra/Fable profile没有被替换。Provider过滤、明确拒答、长程恢复和多工程师并行仍需独立验证。
+
+### 2027-01-01　真实SVIP顾问拆分五次稳定性
+
+- **夹具与口径**　固定DeepSeek顾问profile、DeepSeek执行profile、授权文件`a.txt`、`read_file`白名单和验收要求，五次独立启动Web`ChatSession.goal_action(plan)`。每次只允许生成一个工程师闭环，保留原始计划JSON、SQLite账本和事件日志。
+- **结果**　证据位于`_temp/real-advisor-plan-five-20270101-1734/summary.json`。5/5返回`ok=true`、`classification=accepted`、单一bundle、正确路径与工具白名单、Binary rubric、执行profile身份和`sparse_projection` handoff。状态均为`needs_review`，没有绕过人工批准直接执行。
+- **结论边界**　该批次证明真实DeepSeek顾问可以稳定完成意图稀疏和工程师合同生成。它没有证明工程师批次已经在同一五次中自动执行，也没有证明多工程师并行、崩溃恢复或Provider缓存迁移。
