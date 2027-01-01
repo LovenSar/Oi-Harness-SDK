@@ -6745,3 +6745,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　原始结果位于`_temp/real-web-batch-astra-restart-5x-20270102/run-1`至`run-5`。5/5次恢复出工程师审批卡片，卡片均标记`recovery_required=true`。对每张旧卡片执行批准和拒绝都返回`engineer_approval_recovery_required`，未执行旧Worker，`a-result.txt`和`b-result.txt`均保持不存在，批次均为`recovery_required`且原因是`restarted_before_engineer_recovery`。
 - **新增认识**　真实SVIP已经证明父进程重启后可以恢复“需要对账”的审批事实，同时阻止旧审批重新获得工具执行权。恢复卡片与工具副作用是分离的，恢复展示不等于自动批准、自动重放或自动生成新代次。
 - **适用边界**　本批次验证的是SVIP真实请求到达审批等待后的父进程重启安全边界，不验证新代次自动重规划、Provider缓存句柄迁移、远程浏览器断线恢复或Goal自动继续。在不重新注入工程师合同的恢复进程中，Goal快照进入`needs_reconciliation/reconciliation`，权威批次状态为`recovery_required`，说明恢复展示与Goal继续执行之间仍需显式合同重注入和新代次决策。
+
+### 2027-01-02：真实SVIP重启工作区的Goal recover阻断复核
+
+- **复核范围**　对上一批5个真实SVIP父进程重启工作区逐一调用Goal `recover`动作，读取同一SQLite批次账本和恢复后的Goal投影。
+- **结果**　5/5次均返回`ok=false`、`error_code=engineer_batch_recovery_required`，错误为需要权威receipt；5/5次Goal状态为`needs_reconciliation`，工程师批次状态为`recovery_required`。没有自动重放工具调用，也没有改变目标文件。
+- **新增认识**　Goal控制面已经把“恢复卡片可见”和“Goal可继续执行”分成两道门。缺少新代次权威receipt时，真实恢复动作会确定性阻断，不能依靠旧审批卡片或模型自述继续。
+- **适用边界**　本次仍未实现新代次合同重注入、重新规划和显式批准后的继续执行；Provider内部缓存迁移和远程浏览器恢复不在本夹具范围内。
