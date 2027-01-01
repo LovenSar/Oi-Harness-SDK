@@ -16666,7 +16666,7 @@ class GoalWebContractTests(unittest.TestCase):
                     ),
                 ))
             result = replace(result, tool_calls=(), tool_results=())
-            session.engineer_batch_verifier = lambda _projection: {
+            session.goal_verifier = lambda _result: {
                 "verified": True, "evidence_refs": ["tool_success"],
             }
 

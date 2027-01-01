@@ -6071,3 +6071,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小改动**　复用 `PromptProfile.runtime_config_ref` 这个既有、可序列化且已做注册表一致性校验的字段。工程师子进程根据两个已验证的 runtime reference 选择 `low`，顾问和其他 profile 保持原行为。没有新增字段、第二套配置表或新的状态机。
 - **验证**　Prompt profile 定向测试8项通过，代码编译和差异检查通过。此前 Astra、Fable 各5批真实SVIP结果作为运行档位证据继续有效。
 - **边界**　runtime reference 到具体参数的映射仍是内核内的受控白名单，尚未开放任意配置注入。新增 profile 必须先做独立真实消融，不能自动继承 `low`。
+
+
+### 2027-01-01　阻断 Goal 多Bundle 父级被顾问证据伪完成
+
+- **原始问题**　多Bundle工程师批次中，父运行结果没有 `tool_calls/tool_results` 时，`goal_verifier` 仍可返回一个已经出现在 sibling 批次中的通用 `evidence_ref`。旧路径把该引用直接生成父 Bundle 的 accepted `BinaryGrade`，可能把局部工程师证据错误投影为整个 Goal 已完成。
+- **复用与最小改动**　复用已有 `_automatic_binary_grade`、`_evaluate_multi_bundle_completion` 和批次 Verifier 路径。只改变 `WebGoalTaskAdapter.handle_result` 的多Bundle分支，使父级即时 Grade 只能来自当前父运行的受控工具回执；单Bundle与批次验证路径保持不变。现有 `proposal_id` 绑定不重复实现。
+- **A/B消融证据**　A为原路径，同一多Bundle夹具清空父结果工具回执，并让 `goal_verifier` 返回 `tool_success`，会得到 `completed/verified` 和 accepted 父 Grade。B只改父 Grade 来源，同一输入返回 `paused/awaiting_verification`、`verified=false`、`binary_grade=None`。定向回归同时保留 foreign `proposal_id` 的适配器和恢复阻断。
+- **验证结果**　`test_web_chat_goal_svip.py -k "sibling_tool_success_cannot_synthesize_parent_grade or foreign_proposal_blocks_adapter_and_recovery or parent_verifier_cannot_skip_sibling_evidence or batch_verifier_can_close_parent_verifier_obligation"` 为4 passed。完整多Bundle回归与架构检查待本轮收尾后运行。
+- **适用边界**　本修复只收紧多Bundle父级即时 Grade 的证据来源，不改变真实工程师批次的 accepted receipt、批次 Verifier 或单Bundle完成语义。它不证明跨进程 Goal JSON 与 SQLite 的物理原子性，也不涉及 Provider 缓存迁移。

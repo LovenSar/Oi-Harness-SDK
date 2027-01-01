@@ -1546,11 +1546,12 @@ class WebGoalTaskAdapter:
                 if self.contract_bundle is not None else None
             )
             if multi_bundle_set is not None:
-                if callable(verifier):
-                    binary_grade, _goal_refs = self._goal_verifier_evidence(
-                        result, verifier)
-                else:
-                    binary_grade = self._automatic_binary_grade(result)
+                # A multi-Bundle parent grade must come from this parent run's
+                # own bounded tool receipts.  Batch verification is handled
+                # below by _evaluate_multi_bundle_completion.  Do not let a
+                # generic Goal verifier turn sibling evidence into a parent
+                # grade when this run has no parent receipts.
+                binary_grade = self._automatic_binary_grade(result)
                 completion = _evaluate_multi_bundle_completion(
                     self.session,
                     goal_id=self.goal_id,
