@@ -3,6 +3,7 @@ from __future__ import annotations
 from email.message import Message
 from io import BytesIO
 import json
+import sys
 import time
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -62,6 +63,20 @@ def test_model_output_token_limit_rejects_non_positive():
         driver.LonghaulModelAdapter(
             "http://offline.invalid", "fixture", TEST_API_KEY,
             output_token_limit=0)
+
+
+def test_bash_timeout_kills_process_tree_without_hanging(tmp_path):
+    executor = driver.LonghaulToolExecutor(tmp_path, None, None)
+    command = f'"{sys.executable}" -c "import time; time.sleep(3)"'
+    started = time.monotonic()
+    result = executor.execute(driver.ToolCall(
+        "timeout-call", "bash",
+        {"command": command, "timeout": 1, "idle_timeout": 1},
+    ))
+    elapsed = time.monotonic() - started
+    assert result.status == "failed"
+    assert "timeout" in result.output.lower()
+    assert elapsed < 5
 
 
 def test_context_window_argument_rejects_non_positive(monkeypatch, tmp_path):

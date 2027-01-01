@@ -301,6 +301,17 @@ def _kill_tree(proc: subprocess.Popen) -> None:
                            capture_output=True, text=True, timeout=5)
         except (subprocess.TimeoutExpired, OSError):
             pass
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
         return
     try:
         os.killpg(os.getpgid(proc.pid), signal.SIGKILL)

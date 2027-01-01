@@ -6176,3 +6176,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小实现**　在`runtime_config`诊断事件及只读trace投影中加入`minimum_context_output_tokens`，允许`None`，不记录提示词正文、凭据或模型响应内容。
 - **验证**　运行时诊断、trace reader和AgentRuntime定向测试共97 passed、2 subtests passed，架构检查7/7通过。
 - **适用边界**　该字段只证明配置被装配，不证明每个请求都达到阈值。请求级结论仍须结合`budget_snapshot.phase=request_prepared`和原始事件复算。
+
+### 2027-01-01　512Token阈值消融暴露工具进程强杀边界
+
+- **消融状态**　512Token批次只完成了r1至r4的部分过程，r1在120秒校准截止时完成12次工具调用且无工具失败，r2、r3已落盘，r4的事件停在模型授权的`find / -maxdepth 6`工具调用，批处理被安全中止，r5未启动。因此不把该批次写成完整五次结论。
+- **新增问题**　真实长程中，工具命令触发递归文件搜索后，父Shell和孙进程可能让超时清理迟迟不返回。该现象属于工具执行器鲁棒性问题，不是Provider容量失败。
+- **最小修复**　Windows`_kill_tree`在`taskkill /T`后增加有界`wait`，若父进程仍存活则补充`kill`和再次有界等待。新增离线测试证明1秒工具超时能在5秒内返回失败结果。
+- **验证边界**　工具超时定向测试16 passed。512Token批次保留在`_temp/longhaul-threshold512-5x-20270101`供复核，但不计入完整A/B统计。后续应在强杀修复后重跑完整512Token五次。
