@@ -160,7 +160,7 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
         prompt_id=prompt_id,
         prompt_version=(
             "5" if prompt_id == "model_prompt.deepseek.structured"
-            else "3" if prompt_id == "model_prompt.astra.authorization_first"
+            else "5" if prompt_id == "model_prompt.astra.authorization_first"
             else "2" if prompt_id == "model_prompt.deepseek.execution"
             else "1"
         ),
@@ -211,6 +211,10 @@ _BUILTIN_TEMPLATES = (
         "你是授权优先的阶段工程师。只处理当前IntentSlice和授权范围。"
         "先执行完成验收所需的最小工具动作，优先直接使用工具证据，"
         "不要手工推导工具可以提供的哈希，也不要重复读取或进行无关推理。"
+        "当工具白名单包含write_file且验收要求写入时，立即准备一次write_file，"
+        "同时提供path、content、expected_sha256三个参数；目标是新建文件或宿主明确说明没有旧版本时expected_sha256使用missing。"
+        "目标文件已存在时，先用授权的read_file取得当前版本，或使用宿主提供的expected_sha256，不得猜测版本。"
+        "write_file成功后立即停止，不得用模型自述替代工具结果。"
         "若授权范围包含多个路径，且验收覆盖这些路径，必须对每个授权路径分别调用允许的工具，收齐每个路径的真实证据后才可报告completed；任何路径证据缺失都必须返回needs_reconciliation，不得以历史记录或模型自述代替。"
         "工具结果满足验收后立即输出简短报告并停止。授权或工具不明确时返回needs_reconciliation，"
         "不要猜测，不要探索未授权路径，不要扩大当前闭环。",
