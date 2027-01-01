@@ -6133,3 +6133,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **确定性验证**　新增构造参数、命令行默认与覆盖、Provider请求体`max_tokens`以及非正数拒绝测试。`test_longhaul_transport.py`为15 passed，代码编译和差异检查通过。
 - **真实A/B**　A为上一组`beat_max_turns=8`、输出上限4096，运行76.595秒、12次工具调用、9次压缩、4次有效压缩，最终`runtime_incomplete/error=length`。B只改`--model-output-tokens=8192`，运行26.818秒、8次工具调用、4次压缩、3次有效压缩，同样以`runtime_incomplete/error=length`结束。两组工具失败均为0，B没有证明长度终止或长程完成率改善。原始B证据在`_temp/longhaul-compact-120s-output8192-20270101-1536/termination.json`与`calibration.json`。
 - **保留理由与边界**　该参数保留为可审计的实验控制量，默认语义和成本口径不变。当前A/B不支持把提高输出上限作为已验证优化，后续需要固定更长任务、检查具体截断响应和续作策略，再决定是否调整默认值。
+
+### 2027-01-01　定位长度终止的上下文预算根因
+
+- **原始现象**　输出上限8192的B组仍以`runtime_incomplete/error=length`结束，表面上看像Provider忽略了更高的`max_tokens`。
+- **直接证据**　B组第6拍的`model_started`事件记录输入估算4910、上下文窗口5000，随后`budget_snapshot`显示`output_tokens=90`。内核按剩余上下文空间把请求输出上限压到90，Provider并没有获得8192的有效输出空间。运行时在该响应后记录`runtime_error(category=incomplete,error=length)`，工具事件仍全部成功。
+- **新增认识与取舍**　提高适配器的单次输出上限无法修复“输入已经逼近上下文窗口”的问题，继续抬高Provider参数只会增加无效实验成本。当前新增参数保留，因为它能让实验明确区分Provider上限与内核上下文上限。下一项应单独验证“剩余输出空间低于阈值时先触发有效压缩或暂停请求”，位置应在内核上下文准备层，不能由Provider适配器猜测。
+- **适用边界**　该结论来自固定5000 Token窗口的一次B组真实运行，不外推到大窗口模型，也没有改变生产默认值。它解释了当前短夹具的长度终止来源，但尚未证明新的预压缩阈值策略收益。
