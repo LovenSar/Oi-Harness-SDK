@@ -1247,10 +1247,10 @@ class WebGoalTaskAdapter:
     def _journal_tool_receipts(
             self, result: Any,
     ) -> tuple[tuple[ToolCall, ...], tuple[ToolResult, ...]] | None:
-        """Rebuild completed tool receipts from the current run journal only."""
+        """Rebuild committed tool receipts from the current run journal only."""
         store = getattr(self.session, "store", None)
         list_invocations = getattr(store, "list_tool_invocations", None)
-        run_id = str(self._last_run_id or getattr(result, "run_id", "") or "")
+        run_id = str(getattr(result, "run_id", "") or self._last_run_id or "")
         if not callable(list_invocations) or not run_id:
             return None
         try:
@@ -1265,7 +1265,9 @@ class WebGoalTaskAdapter:
         for ordinal, row in enumerate(rows):
             if not isinstance(row, Mapping) or row.get("run_id", run_id) != run_id:
                 return None
-            if row.get("state") != "completed":
+            if row.get("state") not in {
+                    "completed", "result_committed",
+                    "reconciled_result_committed"}:
                 return None
             call_id = row.get("call_id")
             name = row.get("name")
@@ -1347,6 +1349,23 @@ class WebGoalTaskAdapter:
                     and type(receipt.exit_code) is not int)
                 for receipt in results):
             return None
+        if any(receipt.output == "" for receipt in results):
+            recovered = self._journal_tool_receipts(result)
+            if recovered is not None:
+                _journal_calls, journal_results = recovered
+                journal_by_id = {
+                    receipt.call_id: receipt for receipt in journal_results
+                }
+                results = tuple(
+                    journal_receipt
+                    if (receipt.output == ""
+                        and (journal_receipt := journal_by_id.get(
+                            receipt.call_id)) is not None
+                        and journal_receipt.name == receipt.name
+                        and journal_receipt.output)
+                    else receipt
+                    for receipt in results
+                )
         call_ids = tuple(call.id for call in calls)
         result_ids = tuple(receipt.call_id for receipt in results)
         if (len(set(call_ids)) != len(call_ids)

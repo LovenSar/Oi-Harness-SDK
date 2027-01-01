@@ -1036,6 +1036,79 @@ class GoalWebContractTests(unittest.TestCase):
             row["state"] = "running"
             self.assertIsNone(bridge._automatic_binary_grade(result))
 
+    def test_automatic_binary_grade_fills_empty_output_from_journal(self):
+        with TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            (workspace / "a.txt").write_text("ok", encoding="utf-8")
+            digest = hashlib.sha256(b"ok").hexdigest()
+            bundle = self._bundle(
+                task_id="journal-output-task", path="a.txt",
+                required_evidence=(
+                    "tool_output_sha256",
+                    f"tool_output_sha256:call-1:{digest}",
+                ),
+            )
+
+            class _Store:
+                def __init__(self, rows):
+                    self.rows = rows
+
+                def list_tool_invocations(self, run_id):
+                    return [row for row in self.rows if row.get("run_id") == run_id]
+
+            row = {
+                "run_id": "run-2", "call_id": "call-1", "ordinal": 0,
+                "name": "read_file", "arguments": {"path": "a.txt"},
+                "state": "result_committed",
+                "result": {
+                    "call_id": "call-1", "name": "read_file", "output": "ok",
+                    "status": "completed", "error": "",
+                    "side_effect_unknown": False, "exit_code": None,
+                },
+            }
+            session = SimpleNamespace(
+                session_id="web-chat", workspace=workspace,
+                store=_Store([row]), _runtime_tool_specs=WEB_TOOL_SPECS,
+            )
+            bridge = WebGoalTaskAdapter(
+                session, goal_id="goal-web", prompt="read", contract_bundle=bundle)
+            bridge._last_run_id = "run-1"
+            call = ToolCall(
+                id="call-1", name="read_file", arguments={"path": "a.txt"})
+            result = RunResult(
+                status=RunStatus.COMPLETED, messages=[], turns=2,
+                tool_calls=(call,),
+                tool_results=(ToolResult(
+                    call_id="call-1", name="read_file", output="",
+                ),),
+                run_id="run-2",
+            )
+
+            grade = bridge._automatic_binary_grade(result)
+
+            self.assertIsNotNone(grade)
+            self.assertEqual(grade.status, "accepted")
+            score_evidence_refs = grade.item_scores[0].evidence_refs
+            self.assertIn("tool_output_sha256", score_evidence_refs)
+            self.assertIn(
+                f"tool_output_sha256:call-1:{digest}", score_evidence_refs)
+
+            row["state"] = "running"
+            self.assertIsNone(bridge._journal_tool_receipts(result))
+            grade = bridge._automatic_binary_grade(result)
+            self.assertIsNotNone(grade)
+            self.assertEqual(grade.status, "rejected")
+            self.assertNotIn(
+                "tool_output_sha256", grade.item_scores[0].evidence_refs)
+
+            row["state"] = "result_committed"
+            row["result"]["output"] = ""
+            grade = bridge._automatic_binary_grade(result)
+            self.assertIsNotNone(grade)
+            self.assertEqual(grade.status, "rejected")
+            self.assertNotIn(
+                "tool_output_sha256", grade.item_scores[0].evidence_refs)
+
     def _bundle_with_pending_handoff(
             self, prompt_profile: PromptProfile | None = None,
             ) -> GoalContractBundle:

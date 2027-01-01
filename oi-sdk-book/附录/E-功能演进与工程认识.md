@@ -6555,3 +6555,23 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5 次请求的 HTTP 状态均为 `200`；`classification` 五次全部为 `accepted`，因此按该分类字段计为 `5/5 accepted`。输入 Token 五次均为 `1342`，输出 Token 范围为 `752～1660`，墙钟范围为 `5.628～10.700` 秒。
 - **状态边界**　原始记录中的 `result_status` 五次均为 `needs_review`，它与 `classification=accepted` 是两个独立字段；本条保留两者原值，不把 `needs_review` 改写为完成，也不把 `classification` 当作运行终态。
 - **结论与未验证范围**　这是固定夹具下的真实 SVIP 分类验收结果，只能说明本次 5 次运行的分类字段均为 `accepted`。Provider 容量失败不计入本条能力结论，也不由本批次推断 Provider 容量稳定性。多小时或更长 Goal 运行、连续多次上下文交接、崩溃后的跨进程接管、跨模型 Provider 缓存句柄复用、复杂写入或并行副作用以及其他模型或夹具仍未验证。
+
+### 2027-01-01：自动 Binary Grade 从SQLite账本补齐空工具输出
+
+- **原始问题**　运行结果回执中的 `output` 为空时，自动 Binary Grade 无法生成 `tool_output_sha256`；对应 SQLite 账本实际已经保存了完整的 `result.output`，但该结果仍会因缺少输出证据而被拒绝。
+- **原有认识**　自动验收只依据当前运行结果回执判断工具输出证据，未处理回执丢失输出而账本仍有完整结果的情况。
+- **新增认识**　回执为空不等于工具真实输出为空。只有能够按 `call_id` 对齐、工具名相同且账本中的 `result.output` 非空时，才有足够证据补齐输出；真实空输出仍然不能生成 `tool_output_sha256`。
+- **设计决策**　采用最小修复：自动 Binary Grade 遇到空 `output` 时，仅按 `call_id` 从 SQLite journal 回读同名非空 `result.output` 并补齐当前回执。缺少匹配记录、工具名不同或账本输出为空时保持拒绝，不放宽证据门。
+- **消融证据**　离线回归覆盖了从 journal 补齐空输出以及真实空输出继续拒绝两条路径，定向回归已通过。该修复只补齐已有账本证据，不伪造工具结果。
+- **适用边界**　本条目前只完成离线验证，真实 SVIP 重跑待进行；不能据此宣称真实服务验收或更广泛运行稳定性。
+
+### 2027-01-01：无显式 Goal verifier 的真实 SVIP journal 回读五次复核
+
+- **原始问题**　前一条记录只覆盖了空 `output` 从 SQLite journal 回读并补齐的离线修复，真实 SVIP 尚未重跑，不能把 journal 回读和自动 BinaryGrade 写成真实服务已验证。
+- **原有认识**　空回执输出需要按 `call_id` 与 journal 中同名工具结果对齐；journal 读取应优先采用当前结果的 `result.run_id`，并接受 `completed`、`result_committed`、`reconciled_result_committed` 三种已提交状态。此前没有真实 SVIP 证据证明这条路径能在无显式 verifier 的夹具中完成目标。
+- **夹具与口径**　原始汇总为 `_temp/real-web-goal-replan-svip-5x-20270101-222356/summary.json`。固定同一 DeepSeek 顾问 `deepseek-v4.1-flash-1214`（`model_prompt.deepseek.structured`）和 Astra 工程师 profile `model_prompt.astra.authorization_first`（`gpt-6.3-astra`），使用同一授权只读任务：仅调用 `read_file` 读取 `workspace/authorized-evidence.txt` 并核对工具证据，共运行5次。
+- **结果**　5次 HTTP 请求均返回 `200`，`classification=accepted` 为5/5；最终 Goal `completed` 且自动 BinaryGrade `accepted` 为5/5。5次工具文件标记均为 `WEB-HANDOFF-ENGINEER-MARKER`。输入Token均为1342；输出Token依次为708/1735/974/732/1011；墙钟依次为7.224/9.171/6.132/5.119/6.652秒。
+- **新增认识**　本夹具没有显式 Goal verifier：5次 `goal_verifier_descriptor` 均为 `null`，`last_grade.authority` 均为 `automated_check`。本次验证的是 SQLite journal 回读和自动 BinaryGrade；一致的工具文件标记、工具事件和账本字段是机制证据，模型自述不作为机制证据。
+- **设计决策**　保持当前回读路径和证据门，不新增 verifier、不伪造工具结果，也不把 `classification` 或模型自述替代最终 Goal 状态；本条只记录真实 SVIP 夹具对既有实现的验证结果。
+- **消融证据**　相同任务、模型 profile、授权范围和验收口径下完成5次真实复跑，5次均从 journal 取得可用工具结果并由自动 BinaryGrade 接受，文件标记保持一致；这补齐了前一条“真实 SVIP 重跑待进行”的证据缺口。
+- **适用边界**　本批次只覆盖固定的无显式 verifier、单文件只读任务和上述两个 profile 的5次真实 SVIP运行，不外推到显式 verifier、其他模型、写入或复杂多工具任务，也不把模型输出内容本身当作机制证明。
