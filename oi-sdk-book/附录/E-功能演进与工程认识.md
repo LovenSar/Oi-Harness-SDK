@@ -6628,3 +6628,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　筛选出的8项测试全部通过，耗时17.60秒。覆盖spawn进程恢复、并行陈旧写入与崩溃交错、损坏或旧JSON投影修复以及SQLite事务强杀回滚。
 - **新增认识**　当前HEAD可以证明Goal快照和SQLite任务账本在这些确定性崩溃交错下保持版本保护和可恢复边界。该证据仍是离线进程夹具，不等于真实SVIP模型请求、外部副作用或跨文件物理事务具备exactly-once。
 - **适用边界**　Provider缓存句柄迁移、真实模型执行中的强杀、多个工程师同时写同一文件以及跨设备文件系统语义仍需单独验证。
+
+### 2027-01-01：完成门修复后的当前HEAD相邻回归
+
+- **结果**　Web侧EventHub、Prompt profile、Engineer Batch和Goal路径筛选回归为24 passed，Goal durable全量为144 passed。两组测试均在当前HEAD执行，没有复用旧进程或旧缓存。
+- **新增认识**　完成门补强没有破坏Web事件、Prompt profile绑定、工程师批次和Goal持久恢复的既有语义。
+- **适用边界**　这仍是离线确定性回归，不替代真实写入冲突、真实浏览器断线和Provider缓存句柄验证。
