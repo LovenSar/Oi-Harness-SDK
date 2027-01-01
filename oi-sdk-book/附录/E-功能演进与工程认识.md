@@ -6393,3 +6393,9 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证夹具**：`_temp/real-engineer-parallel-20270101-1911/record.json`，同一目标、同一模型和同一双文件授权范围。
 - **结果**：两个工程师均为`completed`，分别只读取`a.txt`和`b.txt`。SQLite终端标记的`needs_reconciliation`均为`0`，终端证据至少包含`path_allowlist`与`tool_success`，无Provider容量错误。
 - **结论**：修复后的受控证据生产器能够让真实并行工具调用进入可复算终态。该结果只验证证据闭环和权限隔离，不代表整体Goal自动完成率或性能收益。
+
+### 2027-01-01：真实双进程SSE事件轮询验证
+
+- **验证夹具**：`_temp/real-cross-process-sse-20270101-1931/record.json`，独立写进程与独立读进程共享同一SQLite运行账本。
+- **结果**：写进程发布`cross_process_probe`事件，序号为1。读进程通过新的`EventHub`实例在0.647秒内收到相同事件、序号1和标记`SSE-CROSS-PROCESS`，两个进程退出码均为0。
+- **结论**：现有`EventHub._hydrate_external_locked`的100ms轮询可以跨进程发现已提交UI事件，序号保持单调且没有重复。该结果验证了跨进程事件可见性，不宣称跨文件原子事务或浏览器网络层稳定性。
