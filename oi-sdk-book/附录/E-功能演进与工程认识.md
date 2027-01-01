@@ -6843,3 +6843,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　批次`_temp/real-web-goal-svip-advisor-budget-20270102-033436/summary.json`共5次。4/5首代计划、审批和启动成功，5/5 SSE连接与序号单调。1次第二代`replan`返回200且`accepted`，预算投影为`attempts_used=2`、`tokens_used=3994`。其余样本由服务端以`BUDGET_EXCEEDED`阻断，另1次首代即因预算不足未启动。
 - **结论**　真实SVIP证据确认工具失败进入`TOOL_FAILURE`后，Goal级顾问预算会跨代累计，不能通过重规划重置。该批只证明第二代计划提案被接受，未证明第二代工程师执行完成或Goal最终完成。
 - **适用边界**　预算阻断是预期安全行为，不计为OI能力失败；Provider容量和单次模型输出波动仍需与OI控制逻辑分开记录。
+
+
+### 2027-01-02：跨代提案接受后的真实执行边界
+
+- **对照批次**　固定缺失文件工具失败夹具，使用同一SVIP模型。批次`_temp/real-web-goal-svip-advisor-budget-20270102-033436/summary.json`中5次均未通过第二代预算门；其中1次首代预算不足，其他样本返回`BUDGET_EXCEEDED`。
+- **宽预算探针**　批次`_temp/real-web-goal-svip-advisor-budget-20270102-034503/summary.json`使用`max_tokens=10000`做单次探针，但第二次顾问响应返回`INCOMPLETE_REASONING`并被安全阻断。
+- **当前证据**　前一批`_temp/real-web-goal-svip-advisor-budget-20270102-033436/summary.json`已有1次第二代`replan`提案返回200且`accepted`，证明跨代提案可达。当前尚无真实证据证明该提案经过审批后工程师第二代执行完成。
+- **取舍**　不因模型截断或预算门放宽安全条件，不把`INCOMPLETE_REASONING`、`BUDGET_EXCEEDED`写成OI工具调用失败。下一步应固定更短的顾问输出合同，先取得稳定的第二代提案，再验证审批和工程师启动。
