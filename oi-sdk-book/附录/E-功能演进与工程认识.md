@@ -6835,3 +6835,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **测试条件**　模型为`deepseek-v4.1-flash-1214`，同一授权读取缺失文件夹具，OI真实SVIP运行5次，固定计划、预算和验收标准，保存汇总于`_temp/real-web-goal-svip-advisor-budget-20270102-032343/summary.json`。
 - **结果**　5/5计划、审批、启动和SSE连接成功，5/5事件序号单调。4/5最终状态为`failed/error/tool_failure`，1/5为`needs_reconciliation/task_generation_mismatch`。这证明真实工具失败已进入分类路径，但本批没有完成第二代模型请求。
 - **边界**　5次`replan`均返回`invalid_advisor_budget`，因为临时夹具没有把已批准提案的完整预算引用带入重规划请求。该失败归因于夹具调用契约，不能作为OI跨代重规划能力或Provider容量的结论。后续必须修正夹具，携带原提案预算与引用后再测。
+
+
+### 2027-01-02：真实SVIP跨代预算门与工具失败重规划复测
+
+- **夹具修正**　前一版重规划请求遗漏`max_output_tokens`，先后导致`invalid_advisor_budget`。修正为与首代相同的2048后重新运行，未修改生产源码。
+- **结果**　批次`_temp/real-web-goal-svip-advisor-budget-20270102-033436/summary.json`共5次。4/5首代计划、审批和启动成功，5/5 SSE连接与序号单调。1次第二代`replan`返回200且`accepted`，预算投影为`attempts_used=2`、`tokens_used=3994`。其余样本由服务端以`BUDGET_EXCEEDED`阻断，另1次首代即因预算不足未启动。
+- **结论**　真实SVIP证据确认工具失败进入`TOOL_FAILURE`后，Goal级顾问预算会跨代累计，不能通过重规划重置。该批只证明第二代计划提案被接受，未证明第二代工程师执行完成或Goal最终完成。
+- **适用边界**　预算阻断是预期安全行为，不计为OI能力失败；Provider容量和单次模型输出波动仍需与OI控制逻辑分开记录。
