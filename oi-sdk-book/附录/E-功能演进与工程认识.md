@@ -7075,3 +7075,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　新增`test_multi_bundle_completion_accepts_runtime_task_generation_advance`，先把任务和状态从代次1推进到2，再保留代次1的Bundle和父级Grade。旧实现无法完成，修复后仅在三方运行代次一致且批次证据完整时完成。相关多Bundle回归为27 passed、33个子测试，完整Goal套件为360 passed、164个子测试。
 - **新增认识**　Goal意图代次和任务运行代次是两个独立维度。前者标记合同和意图版本，后者标记SQLite中的执行租约/恢复推进，不能用相等关系代替绑定关系。后续真实SVIP复测必须确认该修复不会让旧任务代次或错误快照进入父级完成状态。
 - **适用边界**　当前只覆盖同一任务从代次1推进到2的多Bundle父级合并，尚未覆盖跨进程恢复、上下文接管、三次以上连续续跑和Provider缓存句柄迁移。
+
+### 2027-01-02：父级运行代次修复后的混合读写真实SVIP五次验证
+
+- **验证目的**　验证上一条代次修复没有把旧合同或错误快照放进父级终态，且真实Web多Bundle混合读写可以稳定合并。
+- **固定口径**　继续使用DeepSeek顾问`model_prompt.deepseek.structured`、Astra工程师`model_prompt.astra.authorization_first`和同一四Bundle夹具。父任务读取`read-1.txt`，三个工程师分别新建并写入`output-2.txt`、`output-3.txt`、`output-4.txt`。每次均通过公开`recover`和持久Goal快照判断，不调用内部finalizer。
+- **真实证据**　`_temp/real-mixed-plan-batch-1798849155-20/`、`_temp/real-mixed-plan-batch-1798849200-21/`、`_temp/real-mixed-plan-batch-1798849245-22/`、`_temp/real-mixed-plan-batch-1798849278-23/`、`_temp/real-mixed-plan-batch-1798849318-24/`。5/5最终Goal为`completed/done/verified`，15/15子工程师为`completed`且Grade为`accepted`，15/15文件内容正确。Goal总Token分别为9488、9566、8063、10389、9470，墙钟分别为8.774、7.348、6.723、6.674、6.652秒。5次均无Provider容量、传输或超时错误。
+- **新增认识**　修复后运行代次从1推进到2不再阻断父级合并，Intent/Envelope代次1仍然保留为合同绑定。第25次额外探针首个`recover`仍处于父线程窗口，但最终持久快照完成，说明接口调用方仍应等待终态或再次读取状态，不能把单次即时响应当作最终结论。
+- **结论**　当前固定混合读写夹具下，父级运行代次解耦修复达到5/5真实闭环。该结论只覆盖这一任务、模型、Prompt profile、工具集合和预算，不外推到跨进程恢复、上下文接管或Provider缓存复用。
