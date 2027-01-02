@@ -7246,3 +7246,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小实现**　DeepSeek顾问Prompt版本由5升为6，明确要求逐字复制`goal_id`、`generation`、`objective`、`acceptance`、`authorization_scope`和`prohibitions`，不得改写、翻译、概括、补充或删除。新增离线模板断言锁定这些约束。
 - **消融证据**　A为旧模板，允许模型对宿主目标和验收做自然语言重述，真实五次出现合同漂移并全部被拒。B为新模板，保持服务器严格绑定不变；本轮离线断言通过，真实SVIP五次复验留待下一轮，不能提前声称完成率提升。
 - **适用边界**　本项只改变顾问Prompt文本和版本哈希，不保证模型必然逐字输出，不涉及Provider缓存、工具执行或拒答安全路由。任何真实响应仍必须经过宿主合同校验。
+
+### 真实SVIP复验
+
+- 使用同一`run_web_goal_handoff_replan_svip_5x.py`夹具复跑5次，原始摘要为`_temp/real-web-goal-replan-svip-5x-20270102-104342/summary.json`。
+- 新Prompt下3/5请求生成accepted计划，HTTP 200、pending proposal、重启后审批均通过；成功响应中的`objective`和`acceptance`逐字保持宿主合同。2/5仍为`FORMAT_ERROR / advisor_plan_schema_invalid`，原因是模型输出的Schema字段不完整或结构不符合严格解析门。
+- 输入Token每次1487，输出Token为3302、2092、2382、3944、2471，墙钟为19.501、13.807、19.439、22.476、16.408秒。没有Provider容量、过滤、拒答或传输错误。
+- 这说明收紧Prompt使合同语义漂移样本从此前5/5拒绝改善为3/5可接受，但不能把3/5写成稳定完成率。严格Schema门仍必须保留，后续需单独处理缺字段/结构错误，不得放宽目标和授权绑定。
+- 独立第二批同夹具原始摘要为`_temp/real-web-goal-replan-svip-5x-20270102-104426/summary.json`，同样为3/5 accepted、2/5 `FORMAT_ERROR`，输出Token为1780、2521、2089、2399、2885，墙钟为14.403、16.380、16.389、16.886、18.913秒。两批合计10次中6次accepted，失败仍是协议Schema错误，不能归因于Provider容量。
