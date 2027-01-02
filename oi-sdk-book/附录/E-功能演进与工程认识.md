@@ -7429,3 +7429,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　运行86.936秒，2个beat、14轮、14次工具调用全部成功；触发13次压缩，其中9次有效；SQLite完整性为`ok`，序号连续且无重复调用ID。最终以`runtime_budget_exceeded`停止，原因是模型Token预算无法容纳下一次请求。`incomplete_recoveries_used=0`、`max_incomplete_recoveries=2`。
 - **新增认识**　有界截断恢复参数已进入真实运行投影，但本样本在出现新的`length`前先触发预算门，因此不能把这次样本算作截断恢复成功或失败。预算、截断和Provider错误必须分别统计，恢复不能绕过预算门。
 - **适用边界**　本条是一次真实SVIP参数触达复验，不是五次恢复成功率，也没有证明恢复后能继续到两小时。下一次实验需提高固定Goal预算或缩短单次上下文，使`length`路径在预算门之前可观察，同时保持预算语义不变。
+
+### 2027-01-02：有界截断恢复在真实SVIP中被触发
+
+- 原始问题：前一轮以`--max-incomplete-recoveries 2`运行时，模型先因预算门停止，不能判断截断恢复逻辑是否真的会执行。
+- 原有认识：恢复参数已接入，但真实触发证据不足。
+- 新增认识：在同一夹具、同一模型、同一上下文窗口和同一恢复上限下，仅将`--max-model-tokens`从50000提高到120000后，真实SVIP运行在90.439秒内触发了1次有界截断恢复，`termination.json`记录`incomplete_recoveries_used=1`。
+- 设计决策：保留默认关闭的有界恢复。恢复只针对明确的输出截断标记，仍沿用同一会话、账本、预算和截止时间，不把Provider容量、预算门或其他失败归类为截断恢复。
+- 消融证据：低预算批次的`incomplete_recoveries_used=0`且终态为预算不足，高预算同夹具批次的`incomplete_recoveries_used=1`且终态为校准截止。两者只能证明触发边界和状态落盘，不能证明长程完成率收益。
+- 适用边界：本次运行只持续90秒，最后因校准截止结束，尚未证明恢复后可以跨越更长任务或完成两小时目标。原始证据位于`_temp/longhaul-threshold512-incomplete-recovery2-budget120k-20270102/`，SQLite完整性为`ok`，事件序号连续。
