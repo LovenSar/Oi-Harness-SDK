@@ -7376,5 +7376,5 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **原有认识**　限流、额度耗尽、连接/超时/服务端错误都来自模型请求层，但 Web Goal 需要保留底层小写`error_kind`，并在领域层区分容量等待与传输故障。
 - **新增认识**　容量错误应在 Web Goal 内部形成独立的暂停语义，不能因为请求层表现为模型错误就复用传输失败或可重规划失败。
 - **设计决策**　在`goal_bridge.py`仅新增`PROVIDER_CAPACITY`稳定字符串，将`rate_limit`和`quota_exhausted`路由到`provider_capacity/wait_for_provider_capacity`，不改`ModelErrorKind`和通用持久化协议；在`server.py`补齐安全允许集合、工程师失败投影和优先级，并禁止该分类进入重规划请求。
-- **消融证据**　A为旧映射，`rate_limit`会落到`TRANSPORT_ERROR`且`quota_exhausted`无法形成容量路由；B为本轮定向回归，365个SVIP/Web Goal测试全部通过，覆盖两种容量错误的暂停状态、原始错误码、`run_finished`/Goal route、零模型切换/重试、工程师批次安全投影及投影和durable state恢复；架构守卫7/7通过。
-- **适用边界**　本修复只改变 Web Goal 的稳定分类和安全路由，不改变内核枚举、其他领域响应分类或实际 Provider 的等待调度；真实服务容量恢复时延仍需由外部容量等待机制提供。
+- **消融证据**　A为旧映射，`rate_limit`会落到`TRANSPORT_ERROR`且`quota_exhausted`无法形成容量路由；B为本轮定向回归，365个Web Goal本地测试全部通过，覆盖两种容量错误的暂停状态、原始错误码、`run_finished`/Goal route、零模型切换/重试、工程师批次安全投影及投影和durable state恢复；架构守卫7/7通过。
+- **适用边界**　本修复只改变 Web Goal 的稳定分类和安全路由，不改变内核枚举或其他领域响应分类。当前尚未触发真实Provider容量错误，外部容量等待调度和恢复时延仍未验证，仍需由外部等待机制提供。
