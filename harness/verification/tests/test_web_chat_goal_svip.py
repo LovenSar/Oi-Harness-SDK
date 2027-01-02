@@ -1157,8 +1157,9 @@ class GoalWebContractTests(unittest.TestCase):
 
     def _bundle_with_pending_handoff(
             self, prompt_profile: PromptProfile | None = None,
+            paths: tuple[str, ...] | None = None,
             ) -> GoalContractBundle:
-        base = self._bundle(prompt_profile=prompt_profile)
+        base = self._bundle(prompt_profile=prompt_profile, paths=paths)
         digest_text = "[COMPACTED CONTEXT]\n- pending handoff"
         model_id = (
             prompt_profile.model_id
@@ -1406,6 +1407,173 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(session._goal_proposal["generation"], 2)
                 self.assertNotEqual(
                     session._goal_proposal["handoff_id"], previous.handoff_id)
+            finally:
+                session.close()
+
+    def test_handoff_replan_accepts_nonempty_authorization_scope_subsets(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            parent_paths = (
+                "workspace/a.txt", "workspace/b.txt", "workspace/c.txt")
+            previous = self._bundle_with_pending_handoff(paths=parent_paths)
+            session.prompt_profile = get_builtin_prompt_profile(
+                "model_prompt.deepseek.structured")
+            session.goal_contract_bundle = previous
+            session._goal = {
+                "goal_id": previous.intent_slice.parent_goal_id,
+                "objective": previous.intent_slice.objective,
+                "acceptance": previous.intent_slice.acceptance,
+                "status": "paused", "phase": "context_handoff",
+                "next_action": "takeover", "generation": 1,
+                "can_resume": True, "contract_bound": True,
+                "handoff_confirmed": True,
+                "reason": "context_handoff_repeated_digest",
+                "intent_hash": previous.intent_hash,
+                "envelope_hash": previous.envelope_hash,
+                "handoff_id": previous.handoff_id,
+            }
+
+            def child_bundle(index: int, scope: tuple[str, ...]) -> GoalContractBundle:
+                next_intent = replace(
+                    previous.intent_slice,
+                    intent_id=f"intent-web-split-{index}",
+                    parent_intent_hash=previous.intent_hash,
+                    step_id=f"step-split-{index}",
+                    authorization_scope=scope,
+                    generation=2, intent_hash="")
+                next_envelope = replace(
+                    previous.engineer_envelope,
+                    task_id=f"web-goal-task:web-chat:goal-web-split-{index}",
+                    generation=2, intent_slice=next_intent,
+                    path_allowlist=scope, envelope_hash="")
+                digest_text = f"[COMPACTED CONTEXT]\n- split {index}"
+                next_handoff = replace(
+                    previous.context_handoff,
+                    handoff_id=f"handoff-web-split-{index}",
+                    source_generation=2,
+                    sparse_intent_hash=next_intent.intent_hash,
+                    context_digest_sha256=hashlib.sha256(
+                        digest_text.encode("utf-8")).hexdigest(),
+                    context_digest_text=digest_text)
+                return GoalContractBundle(
+                    next_intent, next_envelope, next_handoff)
+
+            next_bundles = tuple(
+                child_bundle(index, (path,))
+                for index, path in enumerate(parent_paths, start=1))
+            self.assertTrue(all(
+                bundle.intent_slice.authorization_scope
+                and set(bundle.intent_slice.authorization_scope).issubset(parent_paths)
+                for bundle in next_bundles))
+            self.assertEqual(len({bundle.intent_hash for bundle in next_bundles}), 3)
+            self.assertEqual(
+                len({bundle.envelope_hash for bundle in next_bundles}), 3)
+            self.assertEqual(len({
+                bundle.context_handoff.context_digest_sha256
+                for bundle in next_bundles
+            }), 3)
+            result = SimpleNamespace(
+                accepted=True, bundles=(previous,), classification="ADVISOR_PLAN_ACCEPTED",
+                prompt_profile=session.prompt_profile, model="offline-model",
+                response_sha256="response-sha", reason="",
+                to_dict=lambda: {"accepted": True},
+            )
+            try:
+                with patch("harness.tools.web_chat.server.AdvisorPlanService") as service, \
+                        patch.object(session, "_goal_replan_parent_binding",
+                                      return_value=({"fields": {}}, None)), \
+                        patch.object(session, "_goal_plan_budget",
+                                      return_value=(None, None, None)), \
+                        patch.object(session, "_goal_enrich_bundles",
+                                      return_value=(next_bundles, None)), \
+                        patch.object(session, "_goal_verifier_capability_error",
+                                      return_value=None), \
+                        patch.object(session, "_persist_goal_locked", return_value=True), \
+                        patch.object(session, "_load_goal_proposal",
+                                     side_effect=lambda: session._goal_proposal):
+                    service.return_value.replan.return_value = result
+                    accepted = session.goal_action({"action": "handoff_replan"})
+                self.assertTrue(accepted["ok"])
+                self.assertEqual(accepted["status"], "needs_review")
+                self.assertIsNotNone(session._goal_proposal)
+                self.assertEqual(session._goal_proposal["status"], "pending")
+                self.assertEqual(len(session._goal_proposal["bundles"]), 3)
+            finally:
+                session.close()
+
+    def test_handoff_replan_rejects_authorization_scope_outside_parent(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            parent_paths = (
+                "workspace/a.txt", "workspace/b.txt", "workspace/c.txt")
+            previous = self._bundle_with_pending_handoff(paths=parent_paths)
+            session.prompt_profile = get_builtin_prompt_profile(
+                "model_prompt.deepseek.structured")
+            session.goal_contract_bundle = previous
+            session._goal = {
+                "goal_id": previous.intent_slice.parent_goal_id,
+                "objective": previous.intent_slice.objective,
+                "acceptance": previous.intent_slice.acceptance,
+                "status": "paused", "phase": "context_handoff",
+                "next_action": "takeover", "generation": 1,
+                "can_resume": True, "contract_bound": True,
+                "handoff_confirmed": True,
+                "reason": "context_handoff_repeated_digest",
+                "intent_hash": previous.intent_hash,
+                "envelope_hash": previous.envelope_hash,
+                "handoff_id": previous.handoff_id,
+            }
+            outside = ("workspace/outside.txt",)
+            next_intent = replace(
+                previous.intent_slice,
+                intent_id="intent-web-outside",
+                parent_intent_hash=previous.intent_hash,
+                step_id="step-outside", authorization_scope=outside,
+                generation=2, intent_hash="")
+            next_envelope = replace(
+                previous.engineer_envelope,
+                task_id="web-goal-task:web-chat:goal-web-outside",
+                generation=2, intent_slice=next_intent,
+                path_allowlist=outside, envelope_hash="")
+            digest_text = "[COMPACTED CONTEXT]\n- outside path"
+            next_handoff = replace(
+                previous.context_handoff,
+                handoff_id="handoff-web-outside", source_generation=2,
+                sparse_intent_hash=next_intent.intent_hash,
+                context_digest_sha256=hashlib.sha256(
+                    digest_text.encode("utf-8")).hexdigest(),
+                context_digest_text=digest_text)
+            next_bundle = GoalContractBundle(
+                next_intent, next_envelope, next_handoff)
+            self.assertNotEqual(
+                next_bundle.context_handoff.context_digest_sha256,
+                previous.context_handoff.context_digest_sha256)
+            result = SimpleNamespace(
+                accepted=True, bundles=(previous,), classification="ADVISOR_PLAN_ACCEPTED",
+                prompt_profile=session.prompt_profile, model="offline-model",
+                response_sha256="response-sha", reason="",
+                to_dict=lambda: {"accepted": True},
+            )
+            try:
+                with patch("harness.tools.web_chat.server.AdvisorPlanService") as service, \
+                        patch.object(session, "_goal_replan_parent_binding",
+                                      return_value=({"fields": {}}, None)), \
+                        patch.object(session, "_goal_plan_budget",
+                                      return_value=(None, None, None)), \
+                        patch.object(session, "_goal_enrich_bundles",
+                                      return_value=((next_bundle,), None)), \
+                        patch.object(session, "_goal_verifier_capability_error",
+                                      return_value=None):
+                    service.return_value.replan.return_value = result
+                    rejected = session.goal_action({"action": "handoff_replan"})
+                self.assertFalse(rejected["ok"])
+                self.assertEqual(
+                    rejected["error_code"], "handoff_replan_same_digest")
+                self.assertIsNone(session._goal_proposal)
             finally:
                 session.close()
 

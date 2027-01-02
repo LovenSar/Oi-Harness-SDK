@@ -4460,8 +4460,9 @@ class ChatSession:
                             or intent.parent_goal_id != previous_intent.parent_goal_id
                             or intent.objective != previous_intent.objective
                             or intent.acceptance != previous_intent.acceptance
-                            or intent.authorization_scope
-                            != previous_intent.authorization_scope
+                            or (not intent.authorization_scope
+                                or not set(intent.authorization_scope).issubset(
+                                    previous_intent.authorization_scope))
                             or intent.prohibitions != previous_intent.prohibitions
                             or intent.intent_hash == previous.intent_hash
                             or candidate.envelope_hash == previous.envelope_hash

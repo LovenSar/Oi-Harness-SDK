@@ -7575,3 +7575,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 观测指标：五次进程墙钟为103.437、54.487、42.408、61.860、195.160秒，平均91.470秒；输入Token分别为44811、22353、15013、22609、90147，输出Token分别为4006、1904、1398、2055、8062；工具调用分别为36、18、12、18、70；事件序号五次均严格递增。汇总及逐次结构化指标位于`_temp/real-svip-sparse-handoff-replan-5x-post-contract-20270102/summary.json`，原始stdout、stderr和Journal路径均记录在其中。
 - Provider审计：基于Journal结构化字段，Provider容量错误、`content_filter`和传输错误均为0次。第112次曾被包装器的宽泛关键词标记为可能容量问题，但返回码为0，模型完成事件没有阻塞或错误分类，因此不计作Provider失败，也不从OI能力分数中扣除。
 - 设计结论：严格合同校验在真实SVIP中保持了合法交接投影，同时继续拒绝重复摘要重规划。当前未闭合项仍是顾问连续生成新摘要和新代次合同，不能用换模型、改写目标或拆题绕过`handoff_replan_same_digest`安全门。
+
+### 2027-01-02：handoff 重规划授权范围子集校验
+
+- 原始问题：`handoff_advance` 只接受与父代完全相同的`authorization_scope`，会误拒绝顾问在父范围内拆成多个合法子 Bundle；越界路径也必须继续拒绝。
+- 最小修复：候选范围要求非空且是父范围的集合子集，工具和`path_allowlist`仍复用`AdvisorIntentPlanner`的宿主授权约束，其余代次、绑定、哈希和新 handoff digest 条件保持不变。
+- 离线消融：父范围为`workspace/a.txt`、`workspace/b.txt`、`workspace/c.txt`时，三个非空子集 Bundle 通过真实`goal_action({"action": "handoff_replan"})`并形成3个 pending bundles；父范围外的`workspace/outside.txt`即使使用新 digest 仍被拒绝且 proposal 为空；同 digest 拒绝行为保持不变。
+- 修复后真实SVIP复测：使用同一夹具、同一`SVIP_MODEL_NAME`顾问和`claude-fable-5-2`工程师连续运行5次。`replan_ok`、`approval_ok`、`resume_ok`均为5/5，事件序号严格递增为5/5，工具成功为190/190；输入Token合计417849，输出Token合计27702，总Token合计445551，进程墙钟平均171.925秒、P95为221.893秒、最大227.063秒。结构化Journal中`PROVIDER_CAPACITY`、`PROVIDER_CONTENT_FILTER`和`TRANSPORT_ERROR`均为0次，这些Provider故障按规则不计入OI能力结论。完整汇总与每次stdout、stderr、Journal路径位于`_temp/real-svip-sparse-handoff-replan-5x-post-scope-subset-fix-20270102/summary.json`。
+- 适用边界：5次中4次在运行器截止前变为空闲，1次（第134次）在截止时仍处于后台执行，不能把这批结果写成三文件长任务全部完成或长程稳定性已证明。它只证明父授权范围内子 Bundle 的重规划、审批和恢复链路已通过真实SVIP复测；Provider故障没有参与这次失败判定。
