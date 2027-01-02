@@ -1331,6 +1331,20 @@ class WebSubagentBridge:
             )
         child_specs = _apply_engineer_tool_allowlist(
             child_tool_specs(self._tool_specs), request)
+        if (request.role == "engineer" and isinstance(metadata, Mapping)
+                and "path_allowlist" in metadata):
+            requested_tools = sorted(metadata.get(
+                "tool_allowlist", child_tool_specs(self._tool_specs)))
+            effective_tools = sorted(child_specs)
+            self.session.hub.publish(
+                "engineer_tool_projection",
+                child_id=child_id,
+                requested_tools=requested_tools,
+                effective_tools=effective_tools,
+                removed_tools=sorted(
+                    set(requested_tools) - set(effective_tools)),
+                reason="path_allowlist_shell_restriction",
+            )
         target_model = _trusted_engineer_target_model(session, request)
         if target_model:
             child_adapter = session.new_child_adapter(target_model=target_model)

@@ -831,6 +831,73 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
         self.assertEqual(names, {"read_file"})
         bridge.finish_run()
 
+    def test_web_engineer_tool_projection_event_is_safe_and_path_scoped(self):
+        from harness.tools.web_chat.model import OpenAIChatAdapter
+        from oi_core.tools import ToolSpec
+
+        hub = _Hub()
+        session = SimpleNamespace(
+            session_id="web-session", hub=hub, store=None,
+            lock=threading.Lock(), cancel_event=threading.Event(),
+            child_system_prompt=lambda instruction: instruction,
+            new_child_adapter=lambda: OpenAIChatAdapter(
+                base_url="http://127.0.0.1:1/v1", model="filter-test",
+                api_key="", stream=False),
+            active_run_id="parent-run", workspace="work",
+            subagent_max_turns=8, context_window=32000,
+            compact_budget=16000, reasoning_effort="", capabilities=None,
+            policy=SimpleNamespace(version="1"),
+        )
+        specs = {
+            "read_file": ToolSpec("read_file"),
+            "bash": ToolSpec("bash"),
+            "job": ToolSpec("job"),
+        }
+        bridge = WebSubagentBridge(session, tool_specs=specs, executor=None,
+                                   max_children=1)
+        captured = []
+        original = ProcessWorkerRuntime.__init__
+
+        def capture(self, spec, **kwargs):
+            captured.append(dict(spec.payload))
+            original(self, spec, **kwargs)
+
+        scoped_request = SubagentRequest(
+            task="scoped work", role="engineer",
+            cancel_event=threading.Event(),
+            metadata={
+                "tool_allowlist": ["read_file", "bash", "job"],
+                "path_allowlist": ["allowed.txt"],
+            })
+        unscoped_request = SubagentRequest(
+            task="unscoped work", role="engineer",
+            cancel_event=threading.Event(),
+            metadata={"tool_allowlist": ["read_file", "bash", "job"]})
+
+        with mock.patch.object(ProcessWorkerRuntime, "__init__", capture):
+            bridge._build_child(
+                RequestAttemptBudget(None, None), "scoped-child",
+                scoped_request)
+            bridge._build_child(
+                RequestAttemptBudget(None, None), "unscoped-child",
+                unscoped_request)
+
+        scoped_names = {
+            item["name"] for item in captured[0]["tool_specs"]
+        }
+        self.assertEqual(scoped_names, {"read_file"})
+        projection_events = [
+            payload for kind, payload in hub.events
+            if kind == "engineer_tool_projection"
+        ]
+        self.assertEqual(projection_events, [{
+            "child_id": "scoped-child",
+            "requested_tools": ["bash", "job", "read_file"],
+            "effective_tools": ["read_file"],
+            "removed_tools": ["bash", "job"],
+            "reason": "path_allowlist_shell_restriction",
+        }])
+
     def test_web_engineer_path_scope_removes_shell_tools_without_tool_allowlist(self):
         from harness.tools.web_chat.subagents import _apply_engineer_tool_allowlist
         from oi_core.tools import ToolSpec
