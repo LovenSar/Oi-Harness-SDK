@@ -3114,7 +3114,7 @@ class GoalWebContractTests(unittest.TestCase):
         )
         self.assertEqual(
             deepseek.prompt_version,
-            "6",
+            "7",
         )
         self.assertEqual(
             deepseek.model_id,
@@ -3126,7 +3126,8 @@ class GoalWebContractTests(unittest.TestCase):
         self.assertIn("禁止自造文件内容证据名", deepseek_template)
         self.assertIn("required_evidence 必须覆盖 acceptance 中明确要求的每一种可验证产物", deepseek_template)
         self.assertIn("若 acceptance 要求 SHA-256、摘要或内容摘要，required_evidence 必须包含 tool_output_sha256", deepseek_template)
-        self.assertIn("严格逐字复制宿主 goal_id、generation、objective、acceptance、authorization_scope 和 prohibitions", deepseek_template)
+        self.assertIn("顶层只能包含 schema_version、goal_id、generation 和 steps", deepseek_template)
+        self.assertIn("每个 step 必须把宿主提供的 objective、acceptance、authorization_scope 和 prohibitions 逐字复制", deepseek_template)
         self.assertIn("这些字段不得改写、翻译、概括、补充或删除", deepseek_template)
         self.assertIn("宿主明确要求多个互不依赖的步骤时，必须按要求拆分", deepseek_template)
         self.assertIn("全局唯一的task_id和step_id", deepseek_template)

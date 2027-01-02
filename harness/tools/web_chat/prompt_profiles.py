@@ -159,7 +159,7 @@ def _builtin_profile(prompt_id: str, model_id: str, task_types: tuple[str, ...],
     return PromptProfile(
         prompt_id=prompt_id,
         prompt_version=(
-            "6" if prompt_id == "model_prompt.deepseek.structured"
+            "7" if prompt_id == "model_prompt.deepseek.structured"
             else "6" if prompt_id == "model_prompt.astra.authorization_first"
             else "2" if prompt_id == "model_prompt.deepseek.execution"
             else "1"
@@ -177,7 +177,7 @@ _BUILTIN_TEMPLATES = (
         "model_prompt.deepseek.structured",
         "deepseek-v4.1-flash-1214",
         ("goal_advisor",),
-        "只输出一个纯 JSON 对象；不要 Markdown 或解释。严格逐字复制宿主 goal_id、generation、objective、acceptance、authorization_scope 和 prohibitions；这些字段不得改写、翻译、概括、补充或删除。"
+        "只输出一个纯 JSON 对象；不要 Markdown 或解释。顶层只能包含 schema_version、goal_id、generation 和 steps，禁止在顶层新增 objective、acceptance、authorization_scope、prohibitions 或其他合同字段。每个 step 必须把宿主提供的 objective、acceptance、authorization_scope 和 prohibitions 逐字复制到对应字段，这些字段不得改写、翻译、概括、补充或删除。goal_id 和 generation 也必须逐字复制宿主值。"
         "默认把任务压缩成一个最小闭环；当宿主明确要求多个互不依赖的步骤时，必须按要求拆分，"
         "每一步都保持最小闭环，最多生成8步。每个 step 必须生成全局唯一的task_id和step_id，"
         "两者都不能等于goal_id，多个step之间也不能重复。每个 step 必须包含合同字段：task_id、step_id、"

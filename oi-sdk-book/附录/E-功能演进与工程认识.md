@@ -7254,3 +7254,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 输入Token每次1487，输出Token为3302、2092、2382、3944、2471，墙钟为19.501、13.807、19.439、22.476、16.408秒。没有Provider容量、过滤、拒答或传输错误。
 - 这说明收紧Prompt使合同语义漂移样本从此前5/5拒绝改善为3/5可接受，但不能把3/5写成稳定完成率。严格Schema门仍必须保留，后续需单独处理缺字段/结构错误，不得放宽目标和授权绑定。
 - 独立第二批同夹具原始摘要为`_temp/real-web-goal-replan-svip-5x-20270102-104426/summary.json`，同样为3/5 accepted、2/5 `FORMAT_ERROR`，输出Token为1780、2521、2089、2399、2885，墙钟为14.403、16.380、16.389、16.886、18.913秒。两批合计10次中6次accepted，失败仍是协议Schema错误，不能归因于Provider容量。
+
+### 2027-01-02：对齐顾问Prompt与严格计划Schema
+
+- **原始问题**　真实SVIP重规划的部分失败响应把`objective`、`acceptance`等合同字段放在顶层，而`AdvisorIntentPlanner`顶层只允许`schema_version`、`goal_id`、`generation`和`steps`，因此被严格Schema门拒绝。
+- **复用与位置取舍**　只修改DeepSeek顾问Prompt，不放宽解析器或服务器合同校验。Prompt版本由6升为7，明确顶层字段白名单，并要求合同字段逐字出现在每个step内。
+- **消融证据**　A为旧Prompt，真实两批各5次均为3/5 accepted、2/5 Schema失败。B为新Prompt，离线模板断言和意图规划回归用于锁定顶层/step字段位置；真实SVIP复验留待下一批，不能提前声称成功率提升。
+- **适用边界**　本项只修正Prompt与既有Schema的表达不一致，不改变目标、授权、禁止事项、验收标准或拒答路由。任何顶层多余字段、step字段缺失或合同内容改写仍必须拒绝。
