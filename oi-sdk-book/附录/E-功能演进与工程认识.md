@@ -7337,3 +7337,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证结果**　`test_web_chat_goal_svip.py -k "recovery_budget_binding or terminal_marker_promotion or revise_budget or cross_process_multi"`为9 passed、3 subtests passed。`test_goal_durable.py -k "budget or process_exit"`为29 passed。恢复路径在预算合同缺失或篡改时拒绝继续，合法合同才允许完成投影。
 - **新增认识**　预算修订记录与工程师批次合同是两个互相绑定的恢复门。只恢复Goal状态而不校验批次预算，会把旧代次或被篡改的子预算重新放行。当前确定性门禁已被离线测试覆盖，真实SVIP跨进程强杀发生在修订提交中间仍未验证。
 - **适用边界**　本条是离线跨进程与崩溃边界审计，不代表真实Provider调用在进程强杀后可继续。仍需后续验证修订提交中间强杀、重启后的预算历史完整性和连续多次修订。
+
+### 2027-01-02：预算修订失败回滚与进程崩溃恢复审计
+
+- **审计问题**　需要确认预算修订在持久化失败、恢复启动失败和进程崩溃后，不会留下只更新了Goal JSON而未同步SQLite任务账本的半状态。
+- **复用证据**　复用`_goal_revise_budget`的旧状态快照回滚、`goal-state.json`投影、SQLite条件写入和现有进程崩溃夹具，没有新增恢复循环或第二份预算账本。
+- **验证结果**　预算修订定向回归覆盖持久化失败和恢复启动失败，两条路径均恢复原Goal状态且不启动新任务。`test_process_crashes.py`为3 passed，`test_web_goal_persistence.py -k "budget or recovery"`为2 passed。此前跨进程预算合同审计为9 passed、3 subtests passed，组合证据表明缺失或篡改预算合同会被拒绝。
+- **新增认识**　预算修订必须先保存旧Goal快照，再做一次条件持久化，恢复启动失败时还要回写旧投影。JSON投影、SQLite任务和预算历史不能由任何单独文件充当权威来源。当前离线崩溃与回滚边界已通过，未发现生产缺口。
+- **适用边界**　本条没有真实SVIP请求，也未覆盖Provider请求正在进行时的强杀、预算修订提交中间的操作系统级强杀、跨进程同时修订或连续多次修订。上述边界仍不能写成已验证能力。
