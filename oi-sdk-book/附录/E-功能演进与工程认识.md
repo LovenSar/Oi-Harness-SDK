@@ -7512,3 +7512,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 消融判断：环境事实没有提高这个只读闭环的成功率，反而带来可测的Prompt成本和耗时增加。它只可能针对特定Shell或路径误用任务有价值，不能据此扩展更多固定说明。
 - 设计决策：保留当前四条事实作为受控profile内容，暂不复制到通用系统提示或所有模型。后续若要保留，必须用真正会触发`python3`、重复路径或平台Shell差异的同口径任务证明误用率下降，并以净收益抵消约5%的基线成本。
 - 适用边界：本批只测了DeepSeek工程师的授权读取，未触达Shell执行、写工具或长程恢复，不能证明环境事实能改善此前600秒长程失败模式。
+
+### 2027-01-02：修正工程师Shell消融的根因判断
+
+- 原始问题：上一条`bash`真实SVIP消融把两组均无工具调用初步描述为模型没有触达工具机制。
+- 新增证据：`WebSubagentBridge._apply_engineer_tool_allowlist()`在工程师请求带有`path_allowlist`时主动把`bash`和`job`加入`disallowed_tools`，子进程最终只收到安全白名单中的文件工具。现有定向测试`test_web_engineer_path_scope_removes_shell_tools_without_tool_allowlist`通过，另一个带显式`tool_allowlist=[read_file,bash]`的夹具也断言最终只保留`read_file`。
+- 结论修正：该实验没有测到模型是否愿意调用Shell，而是测到了OI的路径权限投影正确拒绝Shell。旧模板与新模板的0次`bash`调用不能作为Prompt优劣证据，也不能归因于Provider或模型能力。
+- 设计决策：不为提高工程师工具调用率放开带路径白名单的Shell。Shell可以绕过静态路径投影，直接放开会破坏工程师不能读取未授权文件的安全边界。若未来需要受限Shell，必须先设计命令级路径证明、执行沙箱和越权回归，再单独做消融。
+- 适用边界：当前证据证明的是工具装配安全门，不证明受限Shell实现存在，也不证明Prompt环境事实对Shell误用有收益。只读文件工具和写工具仍按现有审批、版本与路径合同执行。
