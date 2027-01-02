@@ -4236,9 +4236,7 @@ class ChatSession:
                                     "goal_contract_required")
         if (str(goal.get("status") or "") != "paused"
                 or str(goal.get("phase") or "") != "context_handoff"
-                or not bool(goal.get("handoff_confirmed"))
-                or str(goal.get("reason") or "")
-                == "context_handoff_repeated_digest"):
+                or not bool(goal.get("handoff_confirmed"))):
             return self._goal_error(
                 "handoff replan requires a confirmed paused context handoff",
                 "handoff_replan_not_available")
@@ -4405,6 +4403,30 @@ class ChatSession:
             )
             if error is not None:
                 return error
+            if handoff_advance:
+                prior_handoff = previous.context_handoff
+                if prior_handoff is None:
+                    return self._goal_error(
+                        "confirmed context handoff is unavailable",
+                        "handoff_replan_not_available")
+                for candidate in planned_bundles:
+                    intent = candidate.intent_slice
+                    handoff = candidate.context_handoff
+                    if (intent.generation != previous_intent.generation + 1
+                            or intent.parent_goal_id != previous_intent.parent_goal_id
+                            or intent.objective != previous_intent.objective
+                            or intent.acceptance != previous_intent.acceptance
+                            or intent.authorization_scope
+                            != previous_intent.authorization_scope
+                            or intent.prohibitions != previous_intent.prohibitions
+                            or intent.intent_hash == previous.intent_hash
+                            or candidate.envelope_hash == previous.envelope_hash
+                            or handoff is None
+                            or handoff.context_digest_sha256
+                            == prior_handoff.context_digest_sha256):
+                        return self._goal_error(
+                            "handoff replan must produce a new bounded context",
+                            "handoff_replan_same_digest")
             selected = planned_bundles[0]
             capability_error = self._goal_verifier_capability_error(
                 planned_bundles, mode="goal",

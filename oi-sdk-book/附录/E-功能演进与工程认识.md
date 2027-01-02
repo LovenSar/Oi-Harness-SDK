@@ -7223,3 +7223,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融结论**　A为当前实现，保留重复摘要闭锁。B若移除该闭锁会重新产生连续Handoff循环，历史probe-1至probe-4已给出7至10次Handoff的反例。因此当前闭锁必须保留。当前缺口不是“是否停机”，而是顾问/工程师在摘要不变时没有安全的下一步路由，不能把同一摘要继续投递给同一模型。
 - **设计决策**　本轮不修改生产代码。下一项应在Goal控制面增加受约束的`CAPABILITY_GAP`或重新规划入口，要求生成新的、可验证且不重复的IntentSlice后才允许继续；不能自动改写目的、拆题绕过拒答或无条件切换模型。没有新摘要时应继续停在可恢复状态。
 - **适用边界**　该批次证明真实SVIP下接管闭锁的稳定性边界，不证明Provider缓存句柄迁移、跨模型缓存复用、完整率或Token收益。Astra未参与本批次，跨模型切换和独立进程恢复仍未验证。
+
+### 2027-01-02：重复摘要后的显式安全重规划门
+
+- **原始问题**　真实SVIP五次接管均安全停在`context_handoff_repeated_digest`，旧路径拒绝一切继续动作，无法在不绕过安全边界的前提下请求新的顾问切片。
+- **复用与位置取舍**　复用既有`handoff_replan`入口、`AdvisorPlanService.replan`、Intent/Envelope校验、提案持久化和审批/CAS采纳，不新建循环、模型切换或缓存迁移层。只有Goal处于已确认的暂停接管态时才允许该动作。
+- **最小实现**　允许显式`handoff_replan`经过重复摘要状态，但在提案形成前强制校验每个新Bundle的generation为旧代次加一、Goal目标、授权路径、禁止事项和验收标准完全相同，Intent与Envelope哈希均变化，且ContextHandoff摘要哈希不得复用旧值。失败返回`handoff_replan_same_digest`，不写入proposal。通过后仍只生成`pending`提案，必须走现有审批/CAS采纳，不能直接运行。
+- **消融证据**　A为旧路径，重复摘要请求直接返回`handoff_replan_not_available`。B为当前路径，新增同摘要回归确认无proposal，新摘要Bundle回归确认生成generation=2的pending proposal且`execution_started=false`；未改变`MODEL_REFUSAL`和`PROVIDER_CONTENT_FILTER`在AdvisorPlanService中的拒绝路由。相关Goal Web测试363项通过，`arch_guard.py` 7/7，`git diff --check`通过。
+- **适用边界**　当前只完成离线控制面门禁，未宣称新摘要一定能由真实模型生成或接管后完成。拒答、Provider过滤、任务目的改写、授权扩大、禁止项减少和无条件换模型仍被拒绝；真实SVIP重规划五次验证留待下一轮。
