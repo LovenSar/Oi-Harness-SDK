@@ -426,6 +426,10 @@ class WebToolExecutor:
             return self._file_versions.write(
                 relative, content, expected_sha256=expected,
             )
+        except PermissionError as exc:
+            if path.is_dir():
+                raise ValueError("path is not a file") from exc
+            raise
         except FileVersionError as exc:
             message = str(exc)
             if "precondition" in message or "file changed since" in message:
@@ -552,8 +556,8 @@ class WebToolExecutor:
             raise ValueError("content must be a string")
         if not isinstance(expected_sha256, str) or not expected_sha256:
             raise ValueError("expected_sha256 is required")
-        if resolved.exists() and not resolved.is_file():
-            raise ValueError("path is not a file")
+        # FileVersionManager performs the type check while holding the same
+        # cross-process lock as the version comparison and replacement.
         self._write_versioned_content(resolved, content, expected_sha256)
         return {
             "path": self._relative_path(resolved),

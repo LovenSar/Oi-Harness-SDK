@@ -7284,3 +7284,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　修正后批次为`_temp/real-web-goal-replan-svip-5x-20270102-111920/summary.json`。5/5 DeepSeek重规划响应被接受，5/5审批通过，5/5恢复后实际运行Astra并完成`read_file`，5/5最终Goal为`completed/verified`，Binary Grade为`accepted`，没有Provider容量、过滤、拒答或传输错误。五次输入Token均1540，输出Token为1854、820、1173、1294、817，墙钟为14.380、6.659、11.190、10.711、7.152秒。
 - **消融结论**　A为裸验证器或证据引用不一致的夹具，出现`binary_grade_rejected`、`awaiting_verification`和`task_status_mismatch`，但工具本身成功。B为按Rubric哈希绑定验证器并让无专属验证器的任务走自动回执评分，5/5闭环完成。收益来自验证器契约与夹具证据一致性，不能归因于模型能力提升，也不能放宽生产校验。
 - **适用边界**　本批次验证的是同一只读文件、同一SVIP模型、DeepSeek顾问到Astra工程师的单次重规划接管，不覆盖多代连续重规划、Provider缓存句柄迁移、强杀恢复或并行工程师批次。临时验证器仅用于该夹具，生产环境仍必须提供可持久描述符和进程内注册实现。
+
+### 2027-01-02：文件编辑并发写入的锁外类型检查竞态
+
+- **原始问题**　跨进程同一`expected_sha256`竞争写入时，唯一赢家应成功，其余调用应统一得到`FileConflictError`。原测试偶发出现6个冲突加1个其他`ValueError`，原因是Windows原子替换期间锁外`resolved.exists()/is_file()`检查观察到短暂状态。
+- **最小实现**　删除`WebToolExecutor.write_file_view`中的锁外普通文件检查，复用`FileVersionManager.write()`已有的跨进程文件锁、版本读取和原子替换。对稳定目录路径，捕获底层`PermissionError`并保持原有`ValueError("path is not a file")`语义。没有修改版本协议、权限范围或冲突判定。
+- **消融证据**　A为锁外检查，跨进程夹具可复现`ValueError: path is not a file`；B为复用持锁校验，跨进程竞争测试连续3轮均为1个成功、7个`FileConflictError`，目录路径回归和完整`test_web_chat_files.py`为16 passed，`arch_guard.py`为7/7，`git diff --check`通过。
+- **适用边界**　本修复覆盖同一工作区文件的多进程条件写入，不宣称跨机器文件系统锁语义，也不改变模型必须先读取版本参数的前置条件。

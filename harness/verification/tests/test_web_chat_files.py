@@ -207,6 +207,9 @@ class WebChatFileContractTests(unittest.TestCase):
             self.assertEqual((root / "new.txt").read_text(encoding="utf-8"), "覆盖")
             with self.assertRaises(ValueError):
                 executor.write_file_view("other.txt", "x", None)
+            (root / "directory").mkdir()
+            with self.assertRaises(ValueError):
+                executor.write_file_view("directory", "x", "missing")
 
     def test_public_write_same_hash_has_one_cross_process_winner(self):
         """The expected SHA check and replacement must share one file lock."""
