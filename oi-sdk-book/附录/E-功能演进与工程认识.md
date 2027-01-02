@@ -7593,3 +7593,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 消融决策：不把候选说明合入生产Prompt。它没有提高当前可观察的重规划、审批或恢复成功率，却稳定增加顾问响应成本。当前证据支持继续使用生产profile，并把“工具调用数减少、运行时略快”标为模型路径波动，而不是Prompt收益。
 - 原始证据：候选汇总为`_temp/real-svip-sparse-handoff-replan-5x-candidate-20270102/summary-candidate.json`，基线汇总为`_temp/real-svip-sparse-handoff-replan-5x-baseline-capture2-20270102/summary-baseline.json`，每次stdout、stderr和Journal路径均记录在对应目录及`real-compaction-handoff-stop-probe-*/journal/events.jsonl`。
 - 适用边界：本实验只覆盖上下文交接后的顾问重规划，不覆盖拒答、Provider过滤、Shell、写入、跨模型缓存句柄或多小时业务完成率。候选Prompt只保留在`_temp`，没有作为生产能力或正式profile发布。
+
+### 2027-01-02：SVIP恢复后同夹具上下文交接五次复测
+
+- 原始问题：Provider恢复后需要用同一真实夹具重新取得5次完整证据，并把Provider容量故障与OI自身的交接结果分开。此前夹具已经能触发上下文压缩和工程师交接，但重复摘要安全门是否稳定、交接链路是否可复算，需要独立批次确认。
+- 固定条件：连续运行`_temp/run_real_svip_sparse_handoff_replan_exact_240s.py`五次，运行编号为163至167。顾问使用`SVIP_MODEL_NAME`，工程师使用`claude-fable-5-2`和`model_prompt.fable.privacy_first`，文件授权、工具白名单、上下文窗口、预算、超时、重规划、审批、恢复动作和成功判据均保持不变。每次保留stdout、stderr和Journal原始文件。
+- 真实结果：5/5进程返回码为0，5/5完成交接确认，5/5`replan_ok=true`，5/5`approval_ok=true`，5/5`resume_ok=true`。五次最终Goal状态都为`paused`，原因都是`context_handoff_repeated_digest`。这证明真实SVIP可以稳定走到顾问重规划和恢复调用，但当前夹具仍因重复摘要安全门停住，不能把这批写成Goal最终完成率。
+- 观测指标：五次墙钟分别为241.138、194.594、142.462、112.945、232.500秒，均值184.728秒，P95按5次样本取最大值241.138秒。Journal可复算的输入Token分别为119930、98522、68090、52222、114105，合计452869，均值90573.8。输出Token分别为8065、6375、4733、3684、8936，合计31793，均值6358.6。总Token合计484662，均值96932.4。工具调用分别为56、42、30、26、70，工具结果均有对应完成事件。五次事件序号均严格递增，压缩事件分别为32、26、18、14、30次。
+- Provider审计：结构化Journal中5次均未出现`PROVIDER_CAPACITY`、`PROVIDER_CONTENT_FILTER`或`TRANSPORT_ERROR`。本批没有Provider容量失败需要从OI能力结论中排除。若后续批次出现这些事件，仍必须单独归类，不能折算为OI失败。
+- 消融判断：本批只改变了运行批次和样本编号，夹具、模型、Prompt profile、预算及成功判据没有改变，因此它是SVIP恢复后的重复性复测，不是Prompt或实现改进的A/B。5次都到达重规划、审批和恢复入口，重复摘要安全门也5次生效，说明当前安全闭锁稳定。最终停留在`paused`说明顾问生成新摘要和新代次合同仍未闭合。
+- 适用边界：这批证据证明真实SVIP交接链路的可达性、事件账本和安全门重复性，不证明多小时Goal完成率、Provider内部KV缓存迁移、跨模型缓存复用或工程师最终任务完成。原始汇总位于`_temp/real-svip-sparse-handoff-replan-5x-post-recovery-20270102/summary.json`，每次stdout、stderr和Journal路径均记录在该汇总中。临时运行器和原始日志不进入提交。
