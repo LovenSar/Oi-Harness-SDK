@@ -7115,3 +7115,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　并发夹具通过5项定向测试。客户端收到8条Goal事件，marker集合恰为预期集合，SSE序号恰为`1..8`且无重复。资源清理覆盖HTTP响应、残留进程、服务端和SQLite连接。`git diff --check`通过，代码复核未发现高优先级问题。
 - **新增认识**　SQLite现有事务序号和EventHub外部轮询在多进程竞争下保持事件完整性，当前可以证明“多进程写入不漏不重且序号连续”。测试按顺序启动进程，覆盖的是竞争下的完整序列，不把它表述为严格同步起写的压力上限证明。
 - **适用边界**　尚未覆盖强杀发生在SQLite事务中间、事件窗口溢出、网络断开重连和更高并发规模。既有文件写竞争测试存在独立的偶发时序波动，本条未改动其实现，也不把该失败归因于Goal SSE。
+
+### 2027-01-02：工程师Prompt profile契约审计收口
+
+- **审计问题**　当前目标要求工程师必须使用模型专属Prompt profile，需要确认该约束是否还存在真实生产缺口，避免重复建立第二套Prompt配置或校验链。
+- **现有闭环**　`EngineerTaskEnvelope`把profile纳入规范化哈希和序列化，并要求`goal_engineer`任务类型。`WebGoalTaskAdapter`在运行前校验模型身份、resolver、模板非空和SHA-256。子进程再次校验Envelope中的profile、模板、系统Prompt和子适配器模型。工程师批次持久化profile四项指纹，恢复路径拒绝模型或profile变化。
+- **定向证据**　复核`test_engineer_envelope.py`、`test_web_chat_subagent_async.py`、`test_web_chat_goal_svip.py`及Prompt registry测试，覆盖缺失、篡改、模型错配、模板错配、恢复身份变化和旧Envelope兼容。当前没有发现可由新增生产代码修复的缺口。
+- **设计决策**　本轮不新增Prompt registry、Envelope字段或第二套运行时校验。旧Envelope无profile仍作为显式兼容边界，新的contract-bound engineer runtime已经拒绝缺失profile。`applicable_samples`和`runtime_config_ref`通过profile精确字典匹配参与校验与持久化，不重复增加透传层。
+- **适用边界**　该审计证明离线契约闭环，不等于三模型真实SVIP效果已经重新测量。真实模型性能、拒答分类和Prompt A/B仍需按固定夹具单独验证。
