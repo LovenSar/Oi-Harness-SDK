@@ -7268,3 +7268,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 5/5请求生成accepted计划，5/5 HTTP 200，5/5 pending proposal，5/5重启后审批通过。没有Provider容量、过滤、拒答或传输错误。
 - 输入Token每次1540，输出Token为891、2445、890、757、1419，墙钟为8.766、13.797、7.179、8.739、9.734秒。五次均保持严格合同校验，没有放宽解析器或授权边界。
 - 与Prompt版本6同夹具两批合计10次6/10 accepted相比，版本7本批次5/5 accepted，支持“顶层字段白名单与step字段位置说明”是直接有效因素；样本仍只有一批五次，不外推长期稳定性或所有任务完成率。
+
+### 2027-01-02：重规划审批后真实工程师执行复验暴露夹具证据不一致
+
+- **原始问题**　Prompt版本7的五次真实SVIP重规划已全部通过提案解析和审批，但此前只验证到`pending proposal`，没有验证审批后的Astra工程师是否能完成并通过Binary Grade。
+- **真实证据**　复用`_temp/run_web_goal_handoff_engineer_e2e_svip_5x.py`，原始摘要为`_temp/real-web-goal-replan-svip-5x-20270102-105228/summary.json`。5/5真实SVIP响应、5/5提案审批通过、5/5调用`resume`并实际执行Astra，5/5均成功读取授权文件，文件内容为`WEB-HANDOFF-ENGINEER-MARKER`。最终却为0/5`completed/verified`，4次为`task_status_mismatch`，1次为`checkpoint_ref_mismatch`，没有Provider容量、过滤、拒答或传输错误。
+- **定位**　原始`goal.json`显示DeepSeek生成的新Rubric要求`verifier:content-marker`，而临时夹具的`goal_verifier`固定返回`verifier:content-marker-match`。OI的确定性`_binary_grade_from_evidence`严格按Rubric匹配引用，因此正确地给出拒绝分。随后Goal进入`binary_grade_rejected`并按fail-closed路径收敛为`needs_reconciliation`，不是模型请求失败，也不是应放宽的状态校验。
+- **最小修复方向**　不修改生产Binary Grade或任务状态门禁。修正临时验证夹具，使验证器读取当前Bundle的`required_evidence`并基于真实文件内容返回匹配引用，再以同一夹具重复五次。若证据仍不足，保留拒绝并记录为验证器缺口。
+- **适用边界**　本批次只能证明审批后模型与工具确实运行，不能证明重规划后的Goal完成率。`checkpoint_ref_mismatch`样本还需在修正夹具后单独复核，不能与Rubric证据不一致混为一个原因。
