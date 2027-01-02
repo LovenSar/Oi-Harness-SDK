@@ -7276,3 +7276,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **定位**　原始`goal.json`显示DeepSeek生成的新Rubric要求`verifier:content-marker`，而临时夹具的`goal_verifier`固定返回`verifier:content-marker-match`。OI的确定性`_binary_grade_from_evidence`严格按Rubric匹配引用，因此正确地给出拒绝分。随后Goal进入`binary_grade_rejected`并按fail-closed路径收敛为`needs_reconciliation`，不是模型请求失败，也不是应放宽的状态校验。
 - **最小修复方向**　不修改生产Binary Grade或任务状态门禁。修正临时验证夹具，使验证器读取当前Bundle的`required_evidence`并基于真实文件内容返回匹配引用，再以同一夹具重复五次。若证据仍不足，保留拒绝并记录为验证器缺口。
 - **适用边界**　本批次只能证明审批后模型与工具确实运行，不能证明重规划后的Goal完成率。`checkpoint_ref_mismatch`样本还需在修正夹具后单独复核，不能与Rubric证据不一致混为一个原因。
+
+### 2027-01-02：修正验证器绑定后的重规划端到端五次验收
+
+- **原始问题**　上一批审批后执行复验确实完成了工具调用，但临时夹具把Rubric证据和未绑定裸`goal_verifier`混在一起，无法区分工具自动评分与Rubric专属验证器。该失败不能作为OI执行能力结论。
+- **最小修复**　只修正`_temp/run_web_goal_handoff_engineer_e2e_svip_5x.py`夹具。无`verifier:*`要求的Rubric不传裸验证器，复用生产自动工具回执评分；含`verifier:*`要求的Rubric使用按当前Rubric哈希生成的临时`VerifierFactory`，检查真实模型回执或消息中的文件标记，并返回Rubric要求的证据引用。没有修改生产代码、Binary Grade、状态机或权限门禁。
+- **真实SVIP证据**　修正后批次为`_temp/real-web-goal-replan-svip-5x-20270102-111920/summary.json`。5/5 DeepSeek重规划响应被接受，5/5审批通过，5/5恢复后实际运行Astra并完成`read_file`，5/5最终Goal为`completed/verified`，Binary Grade为`accepted`，没有Provider容量、过滤、拒答或传输错误。五次输入Token均1540，输出Token为1854、820、1173、1294、817，墙钟为14.380、6.659、11.190、10.711、7.152秒。
+- **消融结论**　A为裸验证器或证据引用不一致的夹具，出现`binary_grade_rejected`、`awaiting_verification`和`task_status_mismatch`，但工具本身成功。B为按Rubric哈希绑定验证器并让无专属验证器的任务走自动回执评分，5/5闭环完成。收益来自验证器契约与夹具证据一致性，不能归因于模型能力提升，也不能放宽生产校验。
+- **适用边界**　本批次验证的是同一只读文件、同一SVIP模型、DeepSeek顾问到Astra工程师的单次重规划接管，不覆盖多代连续重规划、Provider缓存句柄迁移、强杀恢复或并行工程师批次。临时验证器仅用于该夹具，生产环境仍必须提供可持久描述符和进程内注册实现。
