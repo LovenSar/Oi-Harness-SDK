@@ -7306,3 +7306,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　批次为`_temp/real-web-goal-replan-svip-5x-20270102-114846/summary.json`。5/5最终状态为`completed/verified`，5/5 Binary Grade accepted，5/5`budget_enforced=true`，没有Provider容量、过滤、拒答或传输错误。总Token分别为4926、5030、4866、4958和5044，剩余Token分别为25074、24970、25134、25042和24956，执行耗时分别为6.731、4.470、6.640、5.154和6.701秒。
 - **消融结论**　`max_attempts=1`批次在4/5请求次数耗尽时安全停止，`max_attempts=3`批次在相同任务和预算上限下5/5完成。差异来自请求次数预算，不是模型、工具或Provider变化。Token预算投影、实际用量和剩余量在两组中均可观察。
 - **适用边界**　本实验只证明单次重规划接管在固定只读夹具下的预算内闭环，不覆盖Token真正超限、长会话累计预算、并行工程师独立配额或进程强杀后的预算恢复。
+
+### 2027-01-02：真实Token上限超限的前置拒止复验
+
+- **固定条件**　复用预算内成功的真实重规划接管夹具，模型、授权范围、工具和Prompt profile保持不变，只把Goal执行`max_tokens`降为1000，`max_attempts`保持3。
+- **真实SVIP证据**　批次为`_temp/real-web-goal-replan-svip-5x-20270102-115228/summary.json`。5/5最终为`budget_exceeded`，原因均为`model token budget cannot cover the request input and one output token`，失败分类均为`BUDGET_EXCEEDED`，5/5`budget_enforced=true`。每次用量为0输入、0输出、0总Token，剩余预算1000，处理耗时约0.014至0.015秒。工程师Provider请求没有被发出。
+- **结论**　OI在模型请求前能识别“输入上下文已超过Goal Token上限”并确定性拒止，避免把必然超限的请求发送给Provider。该样本是预算策略证据，不是模型能力失败，不计入完成率或工具成功率。
+- **适用边界**　本批次覆盖前置Token不可容纳路径，不覆盖请求已发出后累计Token超限、长会话跨代累计、并行工程师配额合并或预算恢复后的继续执行。
