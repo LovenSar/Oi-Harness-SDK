@@ -7205,3 +7205,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **适用边界**　本修复覆盖同进程自动续跑和状态观察竞态，不宣称跨进程队列协调或网络断开后的前端重放语义；持久化输入仍由既有SQLite消费状态和运行收尾逻辑负责。
 
 - **并发边界补充**　启动登记期间`remove_queued`现在返回`queued input is starting`并保留队列项，避免删除请求与自动续跑交错导致已启动输入失去可追踪记录。新增延迟`start_run`夹具验证该拒绝路径；这只保护同一`ChatSession`内的并发，不替代跨进程输入协调。
+
+### 2027-01-02：SVIP恢复后的多工程师五次复跑
+
+- **原始问题**　此前窄窗口真实SVIP复核曾因输出截断、预算耗尽或供应商容量边界停在机制探针，不能把单次结果外推为工程师批次完成率。需要在SVIP恢复后按同一夹具补齐五次，并把Provider容量失败与OI能力结论分开。
+- **复用与位置取舍**　复用`_temp/probe_multibundle_engineer_5x.py`，不新建Goal循环或实验协议。五次固定同一四文件只读夹具、DeepSeek顾问`model_prompt.deepseek.structured@5`、Fable工程师`model_prompt.fable.privacy_first@1`、模型`deepseek-v4.1-flash-1214`、`max_turns=3`、`max_request_attempts=3`和`max_model_tokens=10000`。
+- **真实SVIP证据**　有效批次为5/5，原始目录为`_temp/real-svip-multibundle-fable-r10-20270102-100903`、`r11-20270102-100938`、`r12-20270102-101007`、`r13-20270102-101038`和`r14-20270102-101110`。20个工程师receipt全部`completed`，没有`MODEL_REFUSAL`、`PROVIDER_CONTENT_FILTER`、`TRANSPORT_ERROR`或容量错误事件。工具事件共有26次成功`read_file`完成，错误为0，授权范围外读取尝试为0。
+- **Token与判定**　20个receipt累计Token为94505，累计请求尝试46次，平均每批18901 Token。五次批次Token分别为20391、18437、20036、17051和18590。按本夹具的Binary Rubric，工程师完成和工具成功均为20/20。Provider usage字段可复算，未把不可观察的内部缓存计费写入结论。
+- **消融证据与保留理由**　A为此前未完成的同夹具探针记录，B为SVIP恢复后同条件五次复跑。B证明当前模型、Prompt版本、预算和四文件夹具下，顾问分解、稀疏ContextHandoff、审批、并行工程师、工具证据和Binary Grade可以连续贯通五次。没有修改生产代码，本条只更新真实证据账本。
+- **适用边界**　本批次未触发80%上下文压缩或跨模型缓存句柄复用，未做独立操作系统进程强杀恢复，也未比较Astra与Fable。五次没有Provider容量失败，因此没有可剔除样本；后续若出现容量或网关错误，必须按错误类别单独记录，不能算作OI能力结论。该结果不外推所有长任务、连续多代重规划或跨文件JSON/SQLite原子性。
