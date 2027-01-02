@@ -825,6 +825,21 @@ def test_openai_nonstream_blocking_response_classifies_provider_signal(
     assert response.tool_calls == ()
 
 
+def test_openai_plain_text_refusal_without_provider_signal_stays_observable_text():
+    """A natural-language refusal is not guessed as a safety signal."""
+    adapter = _model_adapter(OpenAIChatAdapter)
+    response = adapter._response_from_blocking({
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {"content": "不能提供。"},
+        }],
+    }, 0.01)
+    assert response.blocked is False
+    assert response.error_kind == ""
+    assert response.text == "不能提供。"
+    assert response.tool_calls == ()
+
+
 @pytest.mark.parametrize("finish_reason", ["content_filter", "refusal"])
 def test_openai_stream_finish_reason_blocks_tool_calls(finish_reason):
     adapter = _model_adapter(OpenAIChatAdapter)
