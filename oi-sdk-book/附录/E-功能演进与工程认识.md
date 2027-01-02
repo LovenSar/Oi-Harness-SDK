@@ -7299,3 +7299,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　批次为`_temp/real-web-goal-replan-svip-5x-20270102-113106/summary.json`。5/5最终投影均为`budget_enforced=true`，5/5都有完整用量字段，输入Token为1706、1725、1750、1706、1688，输出Token为230、271、256、281、252，剩余Token均为正。4/5以`budget_exceeded/request_attempts`安全停止，1/5因`checkpoint_ref_mismatch`进入`needs_reconciliation`，没有Provider容量、过滤或拒答错误。
 - **结论**　这批真实证据证明Goal执行预算已进入实际运行链路，`max_attempts=1`会在工具后需要下一次模型请求时阻止继续，且投影保留预算和用量。它不是完成率批次，不能把预算拒止样本算作模型或工具失败，也不能据此声称长任务已经完成。
 - **后续边界**　需要另做`max_attempts>=2`且Token上限足够的配对实验，分别验证预算内成功、Token超限和请求次数超限三条路径，并保留当前严格停止语义。
+
+### 2027-01-02：预算内真实接管五次配对复验
+
+- **配对条件**　沿用上一条同一真实SVIP重规划夹具，只把Goal执行阶段的`max_attempts`从1改为3，`max_tokens`仍为30000，模型、授权文件、Prompt profile和审批流程不变。
+- **真实SVIP证据**　批次为`_temp/real-web-goal-replan-svip-5x-20270102-114846/summary.json`。5/5最终状态为`completed/verified`，5/5 Binary Grade accepted，5/5`budget_enforced=true`，没有Provider容量、过滤、拒答或传输错误。总Token分别为4926、5030、4866、4958和5044，剩余Token分别为25074、24970、25134、25042和24956，执行耗时分别为6.731、4.470、6.640、5.154和6.701秒。
+- **消融结论**　`max_attempts=1`批次在4/5请求次数耗尽时安全停止，`max_attempts=3`批次在相同任务和预算上限下5/5完成。差异来自请求次数预算，不是模型、工具或Provider变化。Token预算投影、实际用量和剩余量在两组中均可观察。
+- **适用边界**　本实验只证明单次重规划接管在固定只读夹具下的预算内闭环，不覆盖Token真正超限、长会话累计预算、并行工程师独立配额或进程强杀后的预算恢复。
