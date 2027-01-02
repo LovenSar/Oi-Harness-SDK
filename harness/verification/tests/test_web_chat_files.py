@@ -65,6 +65,26 @@ def _goal_event_append_worker(db_path: str, session_id: str) -> None:
         store.close()
 
 
+def _goal_sse_server_worker(
+    db_path: str, root: str, session_id: str, ready_queue,
+) -> None:
+    """在独立OS进程中启动Goal SSE服务，并报告监听端口。"""
+    store = SQLiteRuntimeStore(db_path)
+    session = _OfflineSession(Path(root))
+    session.session_id = session_id
+    session.store = store
+    session.hub = EventHub()
+    session.hub.bind_store(store, session_id)
+    server = serve(session, "127.0.0.1", 0)
+    ready_queue.put(server.server_address[1])
+    try:
+        server.serve_forever()
+    finally:
+        server.shutdown()
+        server.server_close()
+        store.close()
+
+
 def _goal_event_concurrent_writer(db_path: str, session_id: str, index: int) -> None:
     store = SQLiteRuntimeStore(db_path)
     try:
@@ -552,6 +572,100 @@ class WebChatFileContractTests(unittest.TestCase):
                     second_server.server_close()
                 if second_thread is not None:
                     second_thread.join(2)
+                store.close()
+
+    def test_http_goal_sse_independent_process_kill_reconnects_after_external_write(self):
+        """独立HTTP服务强杀后，Last-Event-ID重连首帧为seq2。"""
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = str(root / "runtime.sqlite3")
+            session_id = "session-goal-sse-independent-kill"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session(session_id, {"kind": "goal-sse-independent-kill"})
+            store.append_ui_event(session_id, {
+                "kind": "goal_state",
+                "goal": {"goal_id": "independent-kill-goal", "status": "running"},
+                "marker": "before-kill",
+            })
+            first_ready = context.Queue()
+            first_process = context.Process(
+                target=_goal_sse_server_worker,
+                args=(db_path, str(root), session_id, first_ready),
+            )
+            second_process = None
+            writer = None
+            first_response = second_response = None
+
+            def read_event(response):
+                event_id = event = None
+                while True:
+                    line = response.readline().decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        return event_id, event
+                    if line.startswith("id: "):
+                        event_id = line[4:].strip()
+                    elif line.startswith("data: "):
+                        event = json.loads(line[6:])
+                        return event_id, event
+
+            try:
+                first_process.start()
+                first_port = first_ready.get(timeout=8)
+                first_cursor = EventHub(store=store, session_id=session_id).event_id(0)
+                first_url = (
+                    f"http://127.0.0.1:{first_port}/api/goal/events?cursor="
+                    f"{urllib.parse.quote(first_cursor, safe='')}"
+                )
+                first_response = urllib.request.urlopen(first_url, timeout=8)
+                first_id, first_event = read_event(first_response)
+                self.assertEqual(first_event["seq"], 1)
+                self.assertTrue(first_id and first_id.endswith(":1"))
+                first_response.close()
+                first_response = None
+
+                first_process.terminate()
+                first_process.join(5)
+                self.assertIsNotNone(first_process.exitcode)
+
+                writer = context.Process(
+                    target=_goal_event_append_worker,
+                    args=(db_path, session_id),
+                )
+                writer.start()
+                writer.join(8)
+                self.assertEqual(writer.exitcode, 0)
+
+                second_ready = context.Queue()
+                second_process = context.Process(
+                    target=_goal_sse_server_worker,
+                    args=(db_path, str(root), session_id, second_ready),
+                )
+                second_process.start()
+                second_port = second_ready.get(timeout=8)
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{second_port}/api/goal/events",
+                    headers={"Last-Event-ID": first_id},
+                )
+                second_response = urllib.request.urlopen(request, timeout=8)
+                second_id, second_event = read_event(second_response)
+                self.assertEqual(second_event["seq"], 2)
+                self.assertEqual(second_event["marker"], "from-goal-process-a")
+                self.assertTrue(second_id and second_id.endswith(":2"))
+            finally:
+                if first_response is not None:
+                    first_response.close()
+                if second_response is not None:
+                    second_response.close()
+                if writer is not None and writer.is_alive():
+                    writer.terminate()
+                if writer is not None:
+                    writer.join(5)
+                for process in (first_process, second_process):
+                    if process is not None and process.is_alive():
+                        process.terminate()
+                    if process is not None:
+                        process.join(5)
                 store.close()
 
     def test_http_goal_sse_stream_preserves_sequence_under_concurrent_writers(self):
