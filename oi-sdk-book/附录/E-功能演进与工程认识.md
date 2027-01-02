@@ -7238,3 +7238,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **结果**　5/5请求均有真实SVIP响应，均返回`HTTP 400`，没有Provider容量、过滤、拒答或传输错误。五份原始响应都是合法JSON，且都包含顶层`goal_id`和`generation`，但`objective`、`acceptance`是合法UTF-8文本，但省略或改写了宿主持有合同中的约束措辞，与上一代合同不相等。严格合同绑定因此拒绝提案，没有写入proposal，也没有启动工程师执行。
 - **结论**　新`handoff_replan`安全门已被真实请求触达，但这批样本不能证明新摘要能生成或采纳。失败归因是顾问输出的合同语义漂移，不是适配器编码错误、OI工具调用失败或Provider容量失败。不能为了提高接受率而放宽目标、授权、禁止项或验收校验。后续应研究顾问合同复述稳定性，但仍必须保留严格绑定。
 - **适用边界**　本批次未改变生产代码，不计算重规划完成率，不把5次格式失败写成模型能力结论。后续若研究补齐，必须保留原始响应、记录`FORMAT_ERROR`来源，并验证篡改`goal_id`或`generation`仍被拒绝。
+
+### 2027-01-02：收紧DeepSeek顾问合同逐字复述Prompt
+
+- **原始问题**　真实重规划五次的响应是合法UTF-8，但`objective`与`acceptance`对宿主合同做了语义近似改写，严格绑定门因此拒绝提案。放宽绑定会削弱授权和验收边界，不能采用。
+- **复用与位置取舍**　只修改`model_prompt.deepseek.structured`，复用现有PromptProfile注册表、模板哈希和服务器合同校验。不改AdvisorIntentPlanner解析、不改其他模型档案、不放宽目标或授权比较。
+- **最小实现**　DeepSeek顾问Prompt版本由5升为6，明确要求逐字复制`goal_id`、`generation`、`objective`、`acceptance`、`authorization_scope`和`prohibitions`，不得改写、翻译、概括、补充或删除。新增离线模板断言锁定这些约束。
+- **消融证据**　A为旧模板，允许模型对宿主目标和验收做自然语言重述，真实五次出现合同漂移并全部被拒。B为新模板，保持服务器严格绑定不变；本轮离线断言通过，真实SVIP五次复验留待下一轮，不能提前声称完成率提升。
+- **适用边界**　本项只改变顾问Prompt文本和版本哈希，不保证模型必然逐字输出，不涉及Provider缓存、工具执行或拒答安全路由。任何真实响应仍必须经过宿主合同校验。
