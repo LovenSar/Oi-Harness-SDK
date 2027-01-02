@@ -7313,3 +7313,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　批次为`_temp/real-web-goal-replan-svip-5x-20270102-115228/summary.json`。5/5最终为`budget_exceeded`，原因均为`model token budget cannot cover the request input and one output token`，失败分类均为`BUDGET_EXCEEDED`，5/5`budget_enforced=true`。每次用量为0输入、0输出、0总Token，剩余预算1000，处理耗时约0.014至0.015秒。工程师Provider请求没有被发出。
 - **结论**　OI在模型请求前能识别“输入上下文已超过Goal Token上限”并确定性拒止，避免把必然超限的请求发送给Provider。该样本是预算策略证据，不是模型能力失败，不计入完成率或工具成功率。
 - **适用边界**　本批次覆盖前置Token不可容纳路径，不覆盖请求已发出后累计Token超限、长会话跨代累计、并行工程师配额合并或预算恢复后的继续执行。
+
+### 2027-01-02：并行工程师父级Token预算真实五次复验
+
+- **原始问题**　已有多工程师真实批次证明四个工程师可以并行完成，但没有把父级`RequestAttemptBudget`绑定到实际运行时，不能据此判断Goal级累计预算。先前未绑定预算的探针不能作为预算结论。
+- **复用与位置取舍**　复用现有`SubagentDispatcher`、`RequestAttemptBudget.reserve_nested_budget`、子预算结算和`start_engineer_batch`，只修正临时夹具把父级预算绑定到`session._runtime(..., request_budget=...)`。没有修改生产代码，也没有另造并行账本。
+- **真实SVIP证据**　同一四文件只读夹具、DeepSeek顾问、Astra工程师Profile和SVIP模型，父级`max_tokens=8000`、`max_attempts=8`，补足五次原始批次。目录为`_temp/real-svip-multibundle-astra-r1-20270102-120909`、`r2-20270102-120953`、`r3-20270102-121018`、`r4-20270102-121051`和`r5-20270102-121116`。五次均由OI返回`BUDGET_EXCEEDED`并结束批次，四个工程师中每次仅一个完成，实际Token分别为2316、2321、2317、2328和2318，其余三个均为0Token且未发出Provider请求。没有Provider容量、过滤或模型拒答样本。
+- **消融结论**　A为未绑定父级预算的夹具，四个工程师可全部完成，但父级预算字段实际为无限，不能证明累计门禁。B为绑定`RequestAttemptBudget(8000)`的夹具，五次都在并行派发过程中按剩余预算拒绝超额子请求，说明父级预算、子预留和失败分类已经进入真实运行链路。该结果验证的是安全拒止和配额合并，不代表低预算下的完成率。
+- **适用边界**　本实验未修改生产代码，未覆盖预算恢复后继续执行、跨进程强杀后的预算账本恢复、不同父级上限下的公平配额以及长会话跨多代累计。未绑定父预算的历史批次不得用于Goal级预算结论。
