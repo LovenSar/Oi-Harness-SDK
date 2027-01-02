@@ -7492,3 +7492,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：把环境事实放在模型专属Prompt profile，不在通用工具执行器中自动改写命令。保留现有拒答、授权和路径白名单语义。Prompt版本保持不变，以最小改动验证模板契约和注册表哈希重算。
 - 消融证据：仅修改Prompt profile和直接断言，`test_web_chat_goal_svip.py`为365 passed、171 subtests passed，`git diff --check`通过。当前没有真实SVIP A/B，因此不能声称工具失败率已改善。
 - 适用边界：离线测试只证明profile文本和注册表契约，尚未证明真实模型会遵循这些事实。下一步应使用同一真实SVIP夹具比较旧、新profile的`python3`误用、重复路径、工具拒绝和任务完成率。
+
+### 2027-01-02：工程师Prompt宿主环境事实真实SVIP消融未触达工具机制
+
+- 原始问题：600秒长程审计发现`python3`别名、重复路径和写入失败模式，上一轮仅补充了三个工程师Prompt profile的宿主环境事实，尚未证明真实模型会遵循这些事实。
+- 固定条件：同一`deepseek-v4.1-flash-1214`、同一授权`workspace/input.txt`、同一Goal合同、同一`bash`工具白名单、同一Binary Rubric和同一预算，旧模板与新模板各运行5次。新模板使用`model_prompt.deepseek.execution@2`当前哈希，旧模板只移除本轮新增的四条环境事实。
+- 真实证据：`_temp/real-svip-prompt-profile-runtime-facts-ab-20270102-152908/summary.json`中旧模板5/5、新模板5/5均返回`completed`，但两组`tool_uses`均为0，没有形成可比较的工具成功或误用样本。两组Token分别为旧模板4017、1154、1122、1278、1073，新模板1307、1096、1264、1112、1094；墙钟均可从每次JSON复算。
+- 夹具边界：第一轮扩大预算前的批次因2048 Token上限导致10/10`budget_exceeded`，其中两次还停在写工具审批，不计入能力结果。第二轮去掉写副作用后才成为有效模型响应批次，但任务没有触达`bash`机制。
+- 设计决策：不根据这组数据修改Prompt、工具执行器或自动改写命令。当前证据只说明模型能完成文本响应，不能说明环境事实对工具调用有收益或副作用。
+- 消融判断：A/B变量隔离是成立的，但判别指标为0/0，实验无效而非收益相同。下一步应复用已有真实工具闭环夹具，确保验收要求必须产生可观察的工具事件，再重做五次对照。
+- 适用边界：Provider未返回容量错误、内容过滤或传输错误；本条不把无工具调用归因于Provider，也不宣称Prompt profile已改善长程工具成功率。
