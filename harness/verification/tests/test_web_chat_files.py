@@ -447,6 +447,113 @@ class WebChatFileContractTests(unittest.TestCase):
                 store.close()
 
 
+    def test_http_goal_sse_service_interruption_reconnects_after_external_write(self):
+        """模拟服务中断并重启后，旧游标重连首帧为外部进程写入的seq2。"""
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = str(root / "runtime.sqlite3")
+            session_id = "session-goal-sse-service-interruption"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session(session_id, {"kind": "goal-sse-service-interruption"})
+            store.append_ui_event(session_id, {
+                "kind": "goal_state",
+                "goal": {"goal_id": "strong-reconnect-goal", "status": "running"},
+                "marker": "before-interruption",
+            })
+            first_session = _OfflineSession(root)
+            first_session.session_id = session_id
+            first_session.store = store
+            first_session.hub = EventHub()
+            first_session.hub.bind_store(store, session_id)
+            first_server = serve(first_session, "127.0.0.1", 0)
+            first_thread = threading.Thread(
+                target=first_server.serve_forever, daemon=True)
+            first_thread.start()
+            first_response = None
+            second_server = None
+            second_thread = None
+            second_response = None
+            writer = None
+
+            def read_event(response):
+                event_id = data = None
+                while True:
+                    line = response.readline().decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        return event_id, data
+                    if line.startswith("id: "):
+                        event_id = line[4:].strip()
+                    elif line.startswith("data: "):
+                        data = json.loads(line[6:])
+                        return event_id, data
+
+            try:
+                first_url = (
+                    f"http://127.0.0.1:{first_server.server_address[1]}"
+                    f"/api/goal/events?cursor="
+                    f"{urllib.parse.quote(first_session.hub.event_id(0), safe='')}"
+                )
+                first_response = urllib.request.urlopen(first_url, timeout=8)
+                first_id, first_event = read_event(first_response)
+                self.assertEqual(first_event["marker"], "before-interruption")
+                self.assertEqual(first_event["seq"], 1)
+                self.assertTrue(first_id and first_id.endswith(":1"))
+
+                # 立即关闭旧服务并断开响应，模拟服务中断后重启。
+                first_response.close()
+                first_response = None
+                first_server.shutdown()
+                first_server.server_close()
+                first_thread.join(2)
+
+                writer = context.Process(
+                    target=_goal_event_append_worker,
+                    args=(db_path, session_id),
+                )
+                writer.start()
+                writer.join(8)
+                self.assertEqual(writer.exitcode, 0)
+
+                second_session = _OfflineSession(root)
+                second_session.session_id = session_id
+                second_session.store = store
+                second_session.hub = EventHub()
+                second_session.hub.bind_store(store, session_id)
+                second_server = serve(second_session, "127.0.0.1", 0)
+                second_thread = threading.Thread(
+                    target=second_server.serve_forever, daemon=True)
+                second_thread.start()
+                second_url = (
+                    f"http://127.0.0.1:{second_server.server_address[1]}"
+                    "/api/goal/events"
+                )
+                request = urllib.request.Request(
+                    second_url, headers={"Last-Event-ID": first_id})
+                second_response = urllib.request.urlopen(request, timeout=8)
+                second_id, second_event = read_event(second_response)
+                self.assertEqual(second_event["marker"], "from-goal-process-a")
+                self.assertEqual(second_event["seq"], 2)
+                self.assertTrue(second_id and second_id.endswith(":2"))
+                self.assertEqual([first_event["seq"], second_event["seq"]], [1, 2])
+            finally:
+                if first_response is not None:
+                    first_response.close()
+                if second_response is not None:
+                    second_response.close()
+                if writer is not None and writer.is_alive():
+                    writer.terminate()
+                    writer.join(2)
+                first_server.shutdown()
+                first_server.server_close()
+                first_thread.join(2)
+                if second_server is not None:
+                    second_server.shutdown()
+                    second_server.server_close()
+                if second_thread is not None:
+                    second_thread.join(2)
+                store.close()
+
     def test_http_goal_sse_stream_preserves_sequence_under_concurrent_writers(self):
         """Concurrent external Goal writers retain every durable SSE sequence."""
         context = multiprocessing.get_context("spawn")

@@ -7163,3 +7163,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　原始结果为`_temp/real-mixed-plan-batch-1798851834-1.json`至`_temp/real-mixed-plan-batch-1798851836-5.json`，运行输出汇总为`_temp/real-mixed-v7-5x.stdout.txt`。5/5计划、审批、批次均成功，15/15工程师状态为`completed`且Grade为`accepted`，15/15目标文件内容与固定标记一致，5/5`recover`和最终快照均为`completed/done/verified`。本批未观察到Provider容量错误、传输错误或超时。
 - **消融判断**　相对上一轮只保留“运行代次与合同代次解耦”这一生产变量，任务、模型、权限、预算和验证器不变。父级不再因合法运行代次推进而错误停机，同时仍要求父Goal、SQLite任务和子级证据完整。5/5复测支持该修复在此夹具下收敛，但没有证明跨进程执行恢复、连续多代接管或Provider缓存迁移。
 - **适用边界**　本批验证的是Web多Bundle混合读写闭环，不外推到同路径竞争、跨进程Goal恢复、上下文80%接管、多小时压力或其他模型profile。`_temp`原始日志可复算，未把模型摘要当作唯一成功依据。
+
+### 2027-01-02：Goal SSE服务中断后Last-Event-ID重连回归
+
+- **原始问题**　已有Goal SSE重启测试覆盖正常关闭后的续传，但没有证明服务连接在消费seq1后被立即中断、外部进程随后写入seq2时，新服务仍只投递未消费事件。
+- **最小实现**　新增`test_http_goal_sse_service_interruption_reconnects_after_external_write`。测试先消费seq1，立即关闭响应和旧HTTP服务，模拟服务中断后重启，使用Windows `multiprocessing spawn`进程写入Goal seq2，再启动新服务并携带旧`Last-Event-ID`请求`/api/goal/events`。复用既有SQLite事件账本、EventHub和SSE入口，没有修改生产逻辑。
+- **离线证据**　定向命令`python -m pytest harness/verification/tests/test_web_chat_files.py -k service_interruption_reconnects_after_external_write -q`结果为`1 passed, 12 deselected`。首事件序号为1，重连首个数据帧为`from-goal-process-a`且序号为2，断言序列为`[1, 2]`。
+- **新增认识**　旧`Last-Event-ID`在服务中断并重启后仍可作为持久SQLite游标，跨进程写入的后续Goal事件能够从seq2续传。本测试只检查重连收到的首个数据帧，不把它扩展为整条流无重复证明。
+- **适用边界**　本条是离线模拟的服务中断回归，关闭发生在事件提交事务之外，不模拟OS级强杀，尚未覆盖SQLite事务中间强杀、网络半断、连续事件窗口溢出或高并发重连。
