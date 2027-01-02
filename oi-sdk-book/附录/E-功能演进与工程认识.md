@@ -7567,3 +7567,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 消融判断：本轮只验证了投影修复和重复摘要安全门的真实闭环。它证明OI可以在真实SVIP中稳定停在可重规划边界，尚未证明顾问能生成有效的新代次摘要，也尚未证明交接后任务完成率、Token或耗时收益。下一步应在保持安全门的前提下，对DeepSeek顾问的专属重规划Prompt做单因素A/B，并仍要求新摘要、Rubric、证据引用和权限合同全部改变且可复算。
 - 适用边界：第106次因夹具自身90秒等待上限未收敛，保留Journal但不计入五次完整样本；第109次虽完成且保留Journal，但命令包装器未捕获结构化stdout，也不计入规范五次。两者均未出现Provider容量错误，不能把本地运行器边界归因给模型或OI。
 - 安全补强：Web投影不再只信任`goal-state.json`里的`handoff_confirmed`布尔值。只有当前`GoalController`持有活动`GoalContractBundle`、快照通过`GoalState.from_dict`完整解析、确认摘要和上下文交接字段齐全，并通过既有`_validate_state_contract`绑定校验时，才投影确认状态与哈希。无合同、部分快照或摘要不匹配均保持未确认。本次安全补强由离线回归覆盖，真实SVIP五次复测发生在该补强之前，因此不把它写成新的五次线上证据。
+
+### 2027-01-02：严格合同校验后的真实SVIP五次复测
+
+- 固定条件：沿用同一`run_real_svip_sparse_handoff_replan_exact_240s.py`夹具、同一`SVIP_MODEL_NAME`顾问、同一`claude-fable-5-2`工程师、同一`model_prompt.fable.privacy_first`、同一授权文件、工具白名单、上下文窗口、预算和成功判据，运行编号为111至115。
+- 真实结果：5/5启动成功，5/5通过活动`GoalController`和`GoalContractBundle`的严格确认校验，5/5触发上下文压缩并进入`phase=context_handoff`、`next_action=replan`，5/5被`handoff_replan_same_digest`安全门阻止继续。没有因为合同校验补强而误拒绝合法交接。
+- 观测指标：五次进程墙钟为103.437、54.487、42.408、61.860、195.160秒，平均91.470秒；输入Token分别为44811、22353、15013、22609、90147，输出Token分别为4006、1904、1398、2055、8062；工具调用分别为36、18、12、18、70；事件序号五次均严格递增。汇总及逐次结构化指标位于`_temp/real-svip-sparse-handoff-replan-5x-post-contract-20270102/summary.json`，原始stdout、stderr和Journal路径均记录在其中。
+- Provider审计：基于Journal结构化字段，Provider容量错误、`content_filter`和传输错误均为0次。第112次曾被包装器的宽泛关键词标记为可能容量问题，但返回码为0，模型完成事件没有阻塞或错误分类，因此不计作Provider失败，也不从OI能力分数中扣除。
+- 设计结论：严格合同校验在真实SVIP中保持了合法交接投影，同时继续拒绝重复摘要重规划。当前未闭合项仍是顾问连续生成新摘要和新代次合同，不能用换模型、改写目标或拆题绕过`handoff_replan_same_digest`安全门。
