@@ -7369,3 +7369,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　固定同一DeepSeek顾问、Astra工程师、写入授权、工具集合和验收标准，运行目录为`_temp/real-write-goal-verified-20270102-r1`至`r5`。5/5均由真实工具写入授权文件，5/5`goal-state.json`和`goal.json`为`completed/done/verified`，5/5 SQLite任务为`completed`，三处检查点均为`7`，结果文件均为`OI_WRITE_AUTHORIZED`。此前v2/v3的输出截断样本没有计入能力结论。
 - **消融结论**　A为保留空投影误判，真实写入完成后会因`checkpoint_ref_mismatch`错误降级；B为只放行一致的隐式空值，五次真实运行均完成且保留非空冲突闭锁。收益来自投影对账修正，不是模型能力或Provider容量变化。
 - **适用边界**　本批次验证同一进程夹具产生的正常写入完成和重启投影对账，不覆盖SQLite提交中间强杀、跨进程同时修复同一投影或Provider缓存句柄迁移。输出截断属于Provider/model运行时样本，单独排除，不能作为OI能力失败。
+
+### 2027-01-02：Web Goal Provider 容量错误分类与安全暂停
+
+- **原始问题**　Web Goal 把底层`rate_limit`映射为`TRANSPORT_ERROR`，`quota_exhausted`没有稳定 Web Goal 分类，容量问题可能进入失败或重规划路径。
+- **原有认识**　限流、额度耗尽、连接/超时/服务端错误都来自模型请求层，但 Web Goal 需要保留底层小写`error_kind`，并在领域层区分容量等待与传输故障。
+- **新增认识**　容量错误应在 Web Goal 内部形成独立的暂停语义，不能因为请求层表现为模型错误就复用传输失败或可重规划失败。
+- **设计决策**　在`goal_bridge.py`仅新增`PROVIDER_CAPACITY`稳定字符串，将`rate_limit`和`quota_exhausted`路由到`provider_capacity/wait_for_provider_capacity`，不改`ModelErrorKind`和通用持久化协议；在`server.py`补齐安全允许集合、工程师失败投影和优先级，并禁止该分类进入重规划请求。
+- **消融证据**　A为旧映射，`rate_limit`会落到`TRANSPORT_ERROR`且`quota_exhausted`无法形成容量路由；B为本轮定向回归，365个SVIP/Web Goal测试全部通过，覆盖两种容量错误的暂停状态、原始错误码、`run_finished`/Goal route、零模型切换/重试、工程师批次安全投影及投影和durable state恢复；架构守卫7/7通过。
+- **适用边界**　本修复只改变 Web Goal 的稳定分类和安全路由，不改变内核枚举、其他领域响应分类或实际 Provider 的等待调度；真实服务容量恢复时延仍需由外部容量等待机制提供。

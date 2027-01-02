@@ -5594,11 +5594,9 @@ class GoalWebContractTests(unittest.TestCase):
         cases = (
             ("connection", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
             ("timeout", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
-            ("rate_limit", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
             ("server", "TRANSPORT_ERROR", "TRANSPORT_ERROR"),
             ("protocol", "FORMAT_ERROR", "FORMAT_ERROR"),
             ("authentication", "authentication", "UNKNOWN_ERROR"),
-            ("quota_exhausted", "quota_exhausted", "UNKNOWN_ERROR"),
             ("context_window", "context_window", "UNKNOWN_ERROR"),
             ("budget", "budget", "UNKNOWN_ERROR"),
             ("unknown", "unknown", "UNKNOWN_ERROR"),
@@ -5635,6 +5633,45 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(event["route_action"], "")
                 self.assertEqual(session.last_run["classification"], classification)
                 self.assertEqual(session.last_run["route_action"], "")
+
+    def test_goal_provider_capacity_errors_pause_without_retry_or_replan(self):
+        for error_kind in ("rate_limit", "quota_exhausted"):
+            with self.subTest(error_kind=error_kind):
+                session = _GoalRoutingSession()
+                bridge = WebGoalTaskAdapter(
+                    session, goal_id=f"goal-{error_kind}", prompt="prompt")
+                bridge._last_run_id = f"run-{error_kind}"
+                decision = bridge.handle_result(RunResult(
+                    status=RunStatus.MODEL_ERROR, messages=[], turns=1,
+                    tool_calls=(), tool_results=(),
+                    error="provider capacity unavailable",
+                    error_kind=error_kind,
+                ))
+
+                self.assertTrue(decision.stop)
+                self.assertEqual(decision.status, "paused")
+                self.assertEqual(decision.phase, "provider_capacity")
+                self.assertEqual(
+                    decision.next_action, "wait_for_provider_capacity")
+                self.assertEqual(decision.reason, error_kind)
+                self.assertFalse(decision.failure)
+                self.assertEqual(
+                    decision.failure_classification, "PROVIDER_CAPACITY")
+                self.assertEqual(session.adapter.model_switches, 0)
+                self.assertEqual(session.adapter.retry_calls, 0)
+
+                event = session.hub.events[-1]
+                self.assertEqual(event["kind"], "run_finished")
+                self.assertEqual(event["error_kind"], error_kind)
+                self.assertEqual(
+                    event["classification"], "PROVIDER_CAPACITY")
+                self.assertEqual(
+                    event["route_action"], "wait_for_provider_capacity")
+                self.assertEqual(
+                    session.last_run["classification"], "PROVIDER_CAPACITY")
+                self.assertEqual(
+                    session.last_run["route_action"],
+                    "wait_for_provider_capacity")
 
     def test_goal_bridge_marks_runtime_budget_exhaustion(self):
         session = _GoalRoutingSession()
@@ -5747,6 +5784,143 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertEqual(goal["failure_classification"], "")
             finally:
                 session.close()
+
+    def test_provider_capacity_goal_projection_and_durable_state_round_trip(self):
+        goal_id = "goal-provider-capacity"
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id=goal_id)
+            try:
+                session._goal = {
+                    "goal_id": goal_id,
+                    "objective": "objective",
+                    "acceptance": "acceptance",
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "await_model",
+                    "beat_count": 0,
+                    "generation": 1,
+                    "checkpoint_ref": "",
+                    "evidence_refs": [],
+                    "owner": "user",
+                    "run_id": "",
+                    "reason": "",
+                    "can_resume": False,
+                    "execution": {},
+                    "task_id": "provider-capacity-task",
+                    "task_status": "running",
+                    "task_generation": 1,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                initial_state = GoalState(
+                    status="running",
+                    goal_id=goal_id,
+                    objective="objective",
+                    acceptance="acceptance",
+                    phase="run",
+                    next_action="await_model",
+                    task_id="provider-capacity-task",
+                    task_generation=1,
+                    revision=1,
+                )
+                session.store.create_task_with_goal_snapshot(
+                    session.session_id,
+                    "provider-capacity-task",
+                    WebGoalTaskAdapter.request_id_for(
+                        session.session_id, goal_id, 1,
+                        "provider-capacity-task"),
+                    {"max_tokens": 4096, "max_beats": 8},
+                    initial_state.to_dict(),
+                    status="running",
+                    checkpoint_ref="",
+                )
+                with session.lock:
+                    self.assertTrue(session._persist_goal_locked())
+
+                session._goal_runner_finished({
+                    "status": "paused",
+                    "phase": "provider_capacity",
+                    "next_action": "wait_for_provider_capacity",
+                    "reason": "rate_limit",
+                    "classification": "PROVIDER_CAPACITY",
+                    "failure_classification": "PROVIDER_CAPACITY",
+                    "route_action": "wait_for_provider_capacity",
+                    "run_id": "run-provider-capacity",
+                    "generation": 1,
+                    "task_id": "provider-capacity-task",
+                    "task_status": "running",
+                })
+                with session.lock:
+                    self.assertTrue(session._persist_goal_locked())
+                projected = session.goal_snapshot()["goal"]
+                self.assertEqual(projected["status"], "paused")
+                self.assertEqual(projected["phase"], "provider_capacity")
+                self.assertEqual(
+                    projected["next_action"], "wait_for_provider_capacity")
+                self.assertEqual(
+                    projected["failure_classification"], "PROVIDER_CAPACITY")
+                event = next(
+                    event for event in reversed(session.hub.snapshot())
+                    if event["kind"] == "goal_runner_result")
+                self.assertEqual(
+                    event["result"]["classification"], "PROVIDER_CAPACITY")
+                self.assertEqual(
+                    event["result"]["route_action"],
+                    "wait_for_provider_capacity")
+
+                durable = GoalState(
+                    status="paused",
+                    goal_id=goal_id,
+                    objective="objective",
+                    acceptance="acceptance",
+                    phase="provider_capacity",
+                    next_action="wait_for_provider_capacity",
+                    reason="rate_limit",
+                    failure_classification="PROVIDER_CAPACITY",
+                    task_id="provider-capacity-task",
+                    task_generation=1,
+                    revision=1,
+                )
+                state_path = session.journal_dir / "goal-state.json"
+                state_path.write_text(
+                    json.dumps(durable.to_dict(), ensure_ascii=False),
+                    encoding="utf-8")
+                loaded = session._load_goal_snapshot()
+                self.assertIsNotNone(loaded)
+                self.assertEqual(
+                    loaded["failure_classification"], "PROVIDER_CAPACITY")
+                self.assertEqual(loaded["phase"], "provider_capacity")
+                self.assertEqual(
+                    loaded["next_action"], "wait_for_provider_capacity")
+                self.assertEqual(
+                    GoalState.from_dict(json.loads(
+                        state_path.read_text(encoding="utf-8")
+                    )).failure_classification,
+                    "PROVIDER_CAPACITY",
+                )
+            finally:
+                session.close()
+
+            restored = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id=goal_id)
+            try:
+                restored_goal = restored.goal_snapshot()["goal"]
+                self.assertEqual(
+                    restored_goal["failure_classification"], "PROVIDER_CAPACITY")
+                self.assertEqual(restored_goal["phase"], "provider_capacity")
+                self.assertEqual(
+                    restored_goal["next_action"], "wait_for_provider_capacity")
+                self.assertEqual(
+                    restored._load_goal_snapshot()["failure_classification"],
+                    "PROVIDER_CAPACITY")
+            finally:
+                restored.close()
 
     def test_goal_failure_classification_trusts_only_matching_durable_state(self):
         with TemporaryDirectory() as tmp:
@@ -10082,6 +10256,8 @@ class GoalWebContractTests(unittest.TestCase):
                 "authorization", "request_authorization"),
             "AMBIGUOUS_REQUEST": (
                 "clarification", "request_clarification"),
+            "PROVIDER_CAPACITY": (
+                "provider_capacity", "wait_for_provider_capacity"),
         }
         for classification, (phase, route_action) in cases.items():
             with self.subTest(classification=classification), \
@@ -14216,6 +14392,8 @@ class GoalWebContractTests(unittest.TestCase):
              "request_clarification", "running"),
             ("CAPABILITY_GAP", "unknown", "paused", "capability",
              "resolve_capability_gap", "running"),
+            ("PROVIDER_CAPACITY", "rate_limit", "paused",
+             "provider_capacity", "wait_for_provider_capacity", "running"),
             ("TRANSPORT_ERROR", "connection", "failed", "error",
              "recover", "failed"),
             ("FORMAT_ERROR", "protocol", "failed", "error",
@@ -16967,6 +17145,12 @@ class GoalWebContractTests(unittest.TestCase):
             (TimeoutError("timeout secret"), "TRANSPORT_ERROR", "timeout"),
             (ConnectionError("connection secret"),
              "TRANSPORT_ERROR", "connection"),
+            (ModelRequestError(
+                "model capacity secret", kind="rate_limit"),
+             "PROVIDER_CAPACITY", "rate_limit"),
+            (ModelRequestError(
+                "model quota secret", kind="quota_exhausted"),
+             "PROVIDER_CAPACITY", "quota_exhausted"),
         )
         for failure, classification, failure_error_code in cases:
             with self.subTest(type=type(failure).__name__):

@@ -83,7 +83,8 @@ from .page import PAGE
 from . import process_view, router_worker_view
 from .providers import ProviderStore, fetch_catalog, model_summary, resolve_svip_config
 from .goal_bridge import (
-    WebGoalTaskAdapter, _SAFE_ERROR_ROUTES, _stable_run_error_classification,
+    PROVIDER_CAPACITY, WebGoalTaskAdapter, _SAFE_ERROR_ROUTES,
+    _stable_run_error_classification,
     _bound_multi_bundle_set, _bundle_belongs_to_set,
     _evaluate_multi_bundle_completion, _goal_required_verifier_refs,
     _validated_engineer_batch_evidence, _invoke_engineer_batch_verifier,
@@ -304,10 +305,12 @@ ENGINEER_BATCH_PARENT_GOAL_STATUSES = frozenset({
 })
 _SAFE_GOAL_PAUSE_PHASES = frozenset({
     "safety", "incomplete", "capability", "authorization", "clarification",
+    "provider_capacity",
 })
 _SAFE_GOAL_CLASSIFICATIONS = frozenset({
     "MODEL_REFUSAL", "PROVIDER_CONTENT_FILTER", "INCOMPLETE_REASONING",
     "CAPABILITY_GAP", "MISSING_AUTHORIZATION", "AMBIGUOUS_REQUEST",
+    PROVIDER_CAPACITY,
 })
 ENGINEER_BATCH_RECOVERY_REQUIRED = "ENGINEER_BATCH_RECOVERY_REQUIRED"
 _SAFE_GOAL_FAILURE_CLASSIFICATIONS = _SAFE_GOAL_CLASSIFICATIONS | frozenset({
@@ -321,6 +324,7 @@ _REPLAN_RESUMABLE_FAILURES = frozenset({
 _SAFE_GOAL_ROUTE_ACTIONS = frozenset({
     "report_refusal", "report_provider_filter", "review_or_retry",
     "resolve_capability_gap", "request_authorization", "request_clarification",
+    "wait_for_provider_capacity",
 })
 _SAFE_ENGINEER_RECONCILE_CLASSIFICATIONS = frozenset({
     *_SAFE_ERROR_ROUTES,
@@ -344,7 +348,8 @@ def _safe_engineer_failure_projection(
                       if isinstance(raw_classification, str) else "")
     if not classification:
         classification = _stable_run_error_classification(error_code)
-        if classification not in {"TRANSPORT_ERROR", "FORMAT_ERROR"}:
+        if classification not in {
+                "TRANSPORT_ERROR", "FORMAT_ERROR", PROVIDER_CAPACITY}:
             return "UNKNOWN_ERROR", unknown_code
         return classification, error_code
     if classification not in _SAFE_ENGINEER_RECONCILE_CLASSIFICATIONS:
@@ -354,7 +359,10 @@ def _safe_engineer_failure_projection(
                 if error_code == unknown_code else unknown_code)
     if classification in _SAFE_ERROR_ROUTES:
         return (classification, error_code
-                if error_code == unknown_code else unknown_code)
+                if (error_code == unknown_code
+                    or _stable_run_error_classification(error_code)
+                    == classification)
+                else unknown_code)
     if _stable_run_error_classification(error_code) != classification:
         return "UNKNOWN_ERROR", unknown_code
     return classification, error_code
@@ -370,7 +378,8 @@ def _safe_engineer_batch_start_failure(
         except (TypeError, ValueError):
             return "UNKNOWN_ERROR", unknown_code
         classification = _stable_run_error_classification(error_code)
-        if classification not in {"TRANSPORT_ERROR", "FORMAT_ERROR"}:
+        if classification not in {
+                "TRANSPORT_ERROR", "FORMAT_ERROR", PROVIDER_CAPACITY}:
             classification = "UNKNOWN_ERROR"
         return classification, error_code
     if isinstance(error, TimeoutError):
@@ -415,6 +424,7 @@ _GOAL_FAILURE_PRIORITY = {
     "TOOL_FAILURE": 40,
     "UNKNOWN_ERROR": 30,
     "FORMAT_ERROR": 20,
+    PROVIDER_CAPACITY: 15,
     "TRANSPORT_ERROR": 10,
 }
 
@@ -4314,6 +4324,30 @@ class ChatSession:
             return self._goal_error(
                 "Goal failure_classification is required for replanning",
                 "replan_not_available")
+        if failure_classification == PROVIDER_CAPACITY:
+            phase, route_action = _SAFE_ERROR_ROUTES[PROVIDER_CAPACITY]
+            response = self.goal_snapshot()
+            response.update({
+                "ok": False,
+                "status": "blocked",
+                "review_required": True,
+                "execution_started": False,
+                "plan": {
+                    "accepted": False,
+                    "classification": PROVIDER_CAPACITY,
+                    "reason": "provider capacity must be awaited",
+                    "bundles": [],
+                },
+                "replan": {
+                    "failure_classification": PROVIDER_CAPACITY,
+                    "blocked": True,
+                },
+                "phase": phase,
+                "next_action": route_action,
+                "route_action": route_action,
+                "reason": "provider capacity must be awaited",
+            })
+            return response
         profile = self.prompt_profile
         raw_profile = payload.get("prompt_profile")
         if raw_profile is not None:
@@ -7439,10 +7473,13 @@ class ChatSession:
                 pass
         classification = str(result.get("classification") or "").strip()
         route_action = str(result.get("route_action") or "").strip()
-        if not classification and reason in _SAFE_GOAL_CLASSIFICATIONS:
-            classification = reason
         failure_classification = _safe_goal_failure_classification(
             result.get("failure_classification"))
+        if not classification:
+            if reason in _SAFE_GOAL_CLASSIFICATIONS:
+                classification = reason
+            elif failure_classification in _SAFE_GOAL_CLASSIFICATIONS:
+                classification = failure_classification
         if not failure_classification:
             failure_classification = _safe_goal_failure_classification(
                 classification)

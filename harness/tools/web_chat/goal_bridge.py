@@ -44,6 +44,8 @@ from .prompt_profiles import (
 )
 
 
+PROVIDER_CAPACITY = "PROVIDER_CAPACITY"
+
 _SAFE_ERROR_ROUTES = {
     ModelResponseErrorKind.MODEL_REFUSAL.value: ("safety", "report_refusal"),
     ModelResponseErrorKind.PROVIDER_CONTENT_FILTER.value: (
@@ -53,12 +55,14 @@ _SAFE_ERROR_ROUTES = {
     "MISSING_AUTHORIZATION": ("authorization", "request_authorization"),
     "AMBIGUOUS_REQUEST": ("clarification", "request_clarification"),
     "CAPABILITY_GAP": ("capability", "resolve_capability_gap"),
+    PROVIDER_CAPACITY: ("provider_capacity", "wait_for_provider_capacity"),
 }
 
 _RUN_ERROR_CLASSIFICATIONS = {
     "connection": "TRANSPORT_ERROR",
     "timeout": "TRANSPORT_ERROR",
-    "rate_limit": "TRANSPORT_ERROR",
+    "rate_limit": PROVIDER_CAPACITY,
+    "quota_exhausted": PROVIDER_CAPACITY,
     "server": "TRANSPORT_ERROR",
     "protocol": "FORMAT_ERROR",
 }
@@ -1604,8 +1608,8 @@ class WebGoalTaskAdapter:
         # of collapsing the result into a generic failed/recover state.
         if status == RunStatus.INCOMPLETE.value and not error_kind:
             error_kind = ModelResponseErrorKind.INCOMPLETE_REASONING.value
-        route = _SAFE_ERROR_ROUTES.get(error_kind)
         classification = _stable_run_error_classification(error_kind or "")
+        route = _SAFE_ERROR_ROUTES.get(classification)
         with self.session.lock:
             messages = getattr(result, "messages", None)
             if isinstance(messages, list):
@@ -1657,7 +1661,7 @@ class WebGoalTaskAdapter:
             return GoalDecision(
                 stop=True, status="paused", phase=phase,
                 next_action=next_action, reason=error_kind, failure=False,
-                failure_classification=error_kind)
+                failure_classification=classification)
         if self._has_failed_tool_result(result):
             return GoalDecision(
                 stop=True, status="failed", phase="error",
