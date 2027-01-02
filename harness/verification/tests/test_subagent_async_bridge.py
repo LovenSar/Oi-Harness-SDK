@@ -895,8 +895,14 @@ class AsyncSubagentBridgeTests(unittest.TestCase):
             "requested_tools": ["bash", "job", "read_file"],
             "effective_tools": ["read_file"],
             "removed_tools": ["bash", "job"],
+            "run_id": "parent-run",
             "reason": "path_allowlist_shell_restriction",
         }])
+        scoped_projection = next(
+            event for event in projection_events
+            if event["child_id"] == "scoped-child"
+        )
+        self.assertEqual(scoped_projection["run_id"], "parent-run")
 
     def test_web_engineer_path_scope_removes_shell_tools_without_tool_allowlist(self):
         from harness.tools.web_chat.subagents import _apply_engineer_tool_allowlist

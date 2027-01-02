@@ -7539,3 +7539,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 消融判断：本轮只支持“新模板在该只读夹具下没有损失工具成功率，Token略增，墙钟均值更低”。不能把耗时下降归因于Prompt本身，也不能外推到Shell、写入或长程任务。
 - 设计决策：保留三个模型专属profile和既有版本/哈希契约，不把宿主环境事实复制到通用Prompt。后续若要缩减模板，必须在同一真实工具夹具下证明误用率不升且成本收益稳定。
 - 适用边界：这是DeepSeek工程师只读工具的十次真实SVIP证据，不覆盖Astra/Fable、Provider缓存迁移、上下文80%自动接管或多小时Goal完成率。Provider容量失败不计入OI能力结论，本批无此类失败。
+
+### 2027-01-02：工程师工具投影事件接入前端运行态
+
+- 原始问题：后端已经记录`engineer_tool_projection`，但Web页面没有专门分支，用户只能看到工程师没有调用Shell，无法确认这是路径白名单主动移除的结果。
+- 新增证据：前端`RUN_SCOPED_EVENT_KINDS`已登记该事件，`onEvent`只展示`removed_tools`、`effective_tools`和固定原因。后端事件同步携带父运行的`run_id`，实际事件可以走现有运行隔离过滤。
+- 设计决策：复用已有事件面板和`shouldDropRunEvent`，不新增前端状态机，不展示路径、命令、任务内容或凭据。缺失`run_id`的历史事件仍兼容展示，带其他运行ID的事件会被丢弃。
+- 消融证据：页面脚本测试验证事件字段可见、跨运行事件被过滤；`test_web_chat.py`定向3通过，完整页面测试由Codex CLI验证为134通过、2跳过、4个子测试通过；`test_subagent_async_bridge.py`为32通过、12个子测试通过；`arch_guard.py`为7/7通过。
+- 适用边界：本轮没有进行真实浏览器截图或端到端网络SSE联调。事件面板可观察性已验证，前端视觉布局和移动端适配仍未核定。

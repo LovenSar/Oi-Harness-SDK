@@ -466,6 +466,31 @@ class PageScriptTests(unittest.TestCase):
   }
 """)
 
+    def test_page_engineer_tool_projection_is_visible_and_run_scoped(self):
+        self._assert_page_action(r"""
+  const emit = (payload) => onEvent({data: JSON.stringify(payload)});
+  emit({kind: 'run_started', run_id: 'run-a', messages: 1});
+  emit({kind: 'engineer_tool_projection', child_id: 'child-a',
+    removed_tools: ['bash', 'job'], effective_tools: ['read_file'],
+    reason: 'path_allowlist_shell_restriction', ts: 103});
+  const text = eventsPane.textContent;
+  if (!text.includes('engineer_tool_projection')
+      || !text.includes('bash') || !text.includes('job')
+      || !text.includes('read_file')
+      || !text.includes('path_allowlist_shell_restriction')) {
+    throw new Error('engineer tool projection was not rendered safely');
+  }
+  const rowsBeforeOtherRun = eventsPane.querySelectorAll('details').length;
+  emit({kind: 'engineer_tool_projection', run_id: 'run-b', child_id: 'child-b',
+    removed_tools: ['other_run_tool'], effective_tools: ['other_run_effective'],
+    reason: 'path_allowlist_shell_restriction', ts: 104});
+  if (eventsPane.querySelectorAll('details').length !== rowsBeforeOtherRun
+      || eventsPane.textContent.includes('other_run_tool')
+      || eventsPane.textContent.includes('other_run_effective')) {
+    throw new Error('engineer tool projection from another run was not dropped');
+  }
+""")
+
     def test_page_provider_changed_refreshes_model_roles(self):
         self._assert_page_action(r"""
   activeHistorySession = 'roles-session';

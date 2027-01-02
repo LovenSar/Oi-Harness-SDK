@@ -446,7 +446,7 @@ const RUN_SCOPED_EVENT_KINDS = new Set([
   'model_refusal', 'provider_content_filter', 'incomplete_reasoning', 'model_error',
   'token', 'thinking', 'tool_call', 'compaction', 'kernel_event', 'log',
   'stop_requested', 'approval_resolved', 'subagent_started',
-  'subagent_event', 'subagent_receipt', 'state'
+  'subagent_event', 'subagent_receipt', 'engineer_tool_projection', 'state'
 ]);
 
 function parseStreamCursor(value) {
@@ -2298,6 +2298,13 @@ function onEvent(event) {
       batch_id: data.batch_id, status: data.status,
       classification: data.classification, reason: data.reason,
       children: data.children, recovery_scope: data.recovery_scope
+    }, data.ts);
+  }
+  else if (kind === 'engineer_tool_projection') {
+    addEvent('engineer_tool_projection', '', {
+      removed_tools: Array.isArray(data.removed_tools) ? data.removed_tools : [],
+      effective_tools: Array.isArray(data.effective_tools) ? data.effective_tools : [],
+      reason: 'path_allowlist_shell_restriction'
     }, data.ts);
   }
   else if (kind === 'user_message') { addUser(data.text); }

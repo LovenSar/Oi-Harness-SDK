@@ -1343,6 +1343,7 @@ class WebSubagentBridge:
                 effective_tools=effective_tools,
                 removed_tools=sorted(
                     set(requested_tools) - set(effective_tools)),
+                run_id=str(getattr(session, "active_run_id", "") or ""),
                 reason="path_allowlist_shell_restriction",
             )
         target_model = _trusted_engineer_target_model(session, request)
