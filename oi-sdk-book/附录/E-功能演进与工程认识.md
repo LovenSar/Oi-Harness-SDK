@@ -7583,3 +7583,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 离线消融：父范围为`workspace/a.txt`、`workspace/b.txt`、`workspace/c.txt`时，三个非空子集 Bundle 通过真实`goal_action({"action": "handoff_replan"})`并形成3个 pending bundles；父范围外的`workspace/outside.txt`即使使用新 digest 仍被拒绝且 proposal 为空；同 digest 拒绝行为保持不变。
 - 修复后真实SVIP复测：使用同一夹具、同一`SVIP_MODEL_NAME`顾问和`claude-fable-5-2`工程师连续运行5次。`replan_ok`、`approval_ok`、`resume_ok`均为5/5，事件序号严格递增为5/5，工具成功为190/190；输入Token合计417849，输出Token合计27702，总Token合计445551，进程墙钟平均171.925秒、P95为221.893秒、最大227.063秒。结构化Journal中`PROVIDER_CAPACITY`、`PROVIDER_CONTENT_FILTER`和`TRANSPORT_ERROR`均为0次，这些Provider故障按规则不计入OI能力结论。完整汇总与每次stdout、stderr、Journal路径位于`_temp/real-svip-sparse-handoff-replan-5x-post-scope-subset-fix-20270102/summary.json`。
 - 适用边界：5次中4次在运行器截止前变为空闲，1次（第134次）在截止时仍处于后台执行，不能把这批结果写成三文件长任务全部完成或长程稳定性已证明。它只证明父授权范围内子 Bundle 的重规划、审批和恢复链路已通过真实SVIP复测；Provider故障没有参与这次失败判定。
+
+### 2027-01-02：顾问重规划Prompt单因素真实SVIP消融
+
+- 原始问题：严格交接门已经允许父授权范围内的子切片，但需要判断是否必须在DeepSeek顾问Prompt中额外加入“下一代必须生成新闭环”的固定说明。当前生产Prompt在修复后的真实批次中已经能通过重规划，不能用单次候选成功证明新增文字有收益。
+- 固定条件：两组均使用同一`deepseek-v4.1-flash-1214`、同一`claude-fable-5-2`工程师、同一文件夹具、合同、工具白名单、预算、超时和成功判据。基线为生产`model_prompt.deepseek.structured@7`，候选只在临时实验注册表中追加重规划说明，身份为`model_prompt.deepseek.structured.replan_experiment@exp-1`，未修改生产源码或正式profile。
+- 真实结果：基线运行157至161，候选运行147至151。两组均为5/5`replan_ok`、5/5审批通过、5/5恢复通过、5/5生成3个子切片，事件序号均严格递增，工具分别为142/142和120/120成功。两组均没有结构化`PROVIDER_CAPACITY`、`PROVIDER_CONTENT_FILTER`或`TRANSPORT_ERROR`事件。
+- 成本观测：基线顾问输入/输出Token为7638/7669，候选为8240/9452，候选顾问输入增加7.88%，输出增加23.25%。基线运行时总Token为267192，平均墙钟108.643秒；候选运行时总Token为255532，平均墙钟105.282秒，但候选工具调用数少15.49%，且没有固定任务完成率差异，不能把这段下降归因给Prompt。
+- 消融决策：不把候选说明合入生产Prompt。它没有提高当前可观察的重规划、审批或恢复成功率，却稳定增加顾问响应成本。当前证据支持继续使用生产profile，并把“工具调用数减少、运行时略快”标为模型路径波动，而不是Prompt收益。
+- 原始证据：候选汇总为`_temp/real-svip-sparse-handoff-replan-5x-candidate-20270102/summary-candidate.json`，基线汇总为`_temp/real-svip-sparse-handoff-replan-5x-baseline-capture2-20270102/summary-baseline.json`，每次stdout、stderr和Journal路径均记录在对应目录及`real-compaction-handoff-stop-probe-*/journal/events.jsonl`。
+- 适用边界：本实验只覆盖上下文交接后的顾问重规划，不覆盖拒答、Provider过滤、Shell、写入、跨模型缓存句柄或多小时业务完成率。候选Prompt只保留在`_temp`，没有作为生产能力或正式profile发布。
