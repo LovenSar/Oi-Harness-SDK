@@ -2112,13 +2112,19 @@ class ChatSession:
                 and durable_checkpoint_valid
                 and task_checkpoint_valid):
             reconciliation_reason = reconciliation_reason or "checkpoint_ref_invalid"
-        elif (task is not None
-              and len({
-                  projection_checkpoint_ref,
-                  durable_checkpoint_ref,
-                  task_checkpoint_ref,
-              }) > 1):
-            reconciliation_reason = reconciliation_reason or "checkpoint_ref_mismatch"
+        elif task is not None:
+            checkpoint_refs = {
+                projection_checkpoint_ref,
+                durable_checkpoint_ref,
+                task_checkpoint_ref,
+            }
+            projection_checkpoint_is_implicit = (
+                projection_checkpoint_ref == ""
+                and durable_checkpoint_ref
+                and durable_checkpoint_ref == task_checkpoint_ref
+            )
+            if len(checkpoint_refs) > 1 and not projection_checkpoint_is_implicit:
+                reconciliation_reason = reconciliation_reason or "checkpoint_ref_mismatch"
         if reconciliation_reason:
             self._goal_projection_conflict = reconciliation_reason
         # A missing or invalid budget snapshot is a deterministic recovery

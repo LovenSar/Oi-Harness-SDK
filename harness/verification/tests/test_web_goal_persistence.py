@@ -452,6 +452,79 @@ class WebGoalPersistenceTests(unittest.TestCase):
             finally:
                 second.close()
 
+    def test_restart_fills_empty_projection_checkpoint_from_consistent_durable_state(self):
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            goal_id = "goal-checkpoint-binding-repair"
+            task_id = "checkpoint-bound-task"
+            request_id = f"web-goal-request:web-chat:{goal_id}"
+            first = ChatSession(workspace, adapter=_Model(), executor=_Executor())
+            try:
+                first._goal = {
+                    "goal_id": goal_id,
+                    "objective": "repair an empty projection checkpoint",
+                    "acceptance": "consistent durable and task checkpoints are authoritative",
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 2,
+                    "generation": 1,
+                    "checkpoint_ref": "",
+                    "evidence_refs": [],
+                    "owner": "advisor",
+                    "run_id": "run-old",
+                    "reason": "in_progress",
+                    "can_resume": False,
+                    "execution": None,
+                    "task_id": task_id,
+                    "task_status": "running",
+                    "task_generation": 2,
+                    "contract_bound": False,
+                    "intent_hash": "",
+                    "envelope_hash": "",
+                    "handoff_id": "",
+                    "last_grade": None,
+                }
+                first._publish_goal_state()
+                first.store.create_task(
+                    first.session_id, task_id, request_id, {},
+                    status="running", checkpoint_ref="cp-consistent",
+                )
+                first.store.renew_task_generation(task_id, status="running")
+                durable = json.loads(
+                    (workspace / "journal" / "goal.json").read_text(encoding="utf-8")
+                )["goal"]
+                durable.update({
+                    "status": "running",
+                    "phase": "run",
+                    "next_action": "model_run",
+                    "beat_count": 2,
+                    "reason": "in_progress",
+                    "checkpoint_ref": "cp-consistent",
+                    "task_id": task_id,
+                    "task_generation": 2,
+                })
+                (workspace / "journal" / "goal-state.json").write_text(
+                    json.dumps(durable, ensure_ascii=False), encoding="utf-8"
+                )
+            finally:
+                first.close()
+
+            resumed_model = _Model()
+            second = ChatSession(workspace, adapter=resumed_model, executor=_Executor())
+            try:
+                goal = second.goal_snapshot()["goal"]
+                task = second.store.task_by_request(second.session_id, request_id)
+                self.assertEqual(goal["status"], "recovery_required")
+                self.assertEqual(goal["checkpoint_ref"], "cp-consistent")
+                self.assertEqual(goal["task_id"], task_id)
+                self.assertEqual(goal["task_generation"], 2)
+                self.assertIsNotNone(task)
+                self.assertEqual(task["checkpoint_ref"], "cp-consistent")
+                self.assertEqual(resumed_model.calls, 0)
+            finally:
+                second.close()
+
     def test_restart_reconciles_checkpoint_ref_mismatch_after_sqlite_commit(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Path(root)
