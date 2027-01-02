@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import hashlib
 import math
 import os
@@ -62,6 +63,47 @@ from harness.tools.web_chat.sessions import SessionManager
 from harness.tools.web_chat.verifier_registry import (
     VerifierDescriptor, VerifierFactoryRegistry, VerifierRegistry,
 )
+
+
+def _cross_process_multi_parent_verifier(projection):
+    refs = tuple(sorted({
+        ref
+        for batch in projection.get("batches", ())
+        for child in batch.get("children", ())
+        for ref in child.get("evidence_refs", ())
+        if isinstance(ref, str)
+    }))
+    return {
+        "verified": "verifier:cross-process-sibling" in refs,
+        "evidence_refs": list(refs),
+    }
+
+
+def _cross_process_multi_recover_worker(
+        journal_root: str, session_id: str, descriptor_payload: dict,
+        result_queue: Any) -> None:
+    try:
+        descriptor = VerifierDescriptor.from_dict(descriptor_payload)
+        registry = VerifierRegistry()
+        registry.register(descriptor, _cross_process_multi_parent_verifier)
+        session = ChatSession(
+            Path(journal_root), adapter=_FakeModel(), executor=_FakeExecutor(),
+            session_id=session_id, engineer_batch_verifier_registry=registry)
+        try:
+            finalized = session._finalize_verified_engineer_goal()
+            state = GoalState.from_dict(json.loads(
+                (session.journal_dir / "goal-state.json").read_text(
+                    encoding="utf-8")))
+            result_queue.put({
+                "finalized": finalized,
+                "status": state.status,
+                "phase": state.phase,
+                "reason": state.reason,
+            })
+        finally:
+            session.close()
+    except Exception as exc:
+        result_queue.put({"error": f"{type(exc).__name__}: {exc}"})
 
 
 class _FakeModel:
@@ -12763,6 +12805,99 @@ class GoalWebContractTests(unittest.TestCase):
                 start.assert_not_called()
             finally:
                 second.close()
+
+    def test_cross_process_finalize_multi_bundle_restores_parent_and_batch(self):
+        """跨进程spawn恢复必须从SQLite批次和Goal快照重建多Bundle父级。"""
+        with TemporaryDirectory() as tmp:
+            profile = self._engineer_profile()
+            parent = self._bundle(
+                "cross-process-multi-parent", profile,
+                step_id="cross-process-multi-parent-step",
+                path="workspace/cross-process-parent.txt",
+                intent_id="cross-process-multi-parent-intent",
+                required_evidence=("tool_success",),
+            )
+            sibling = self._bundle(
+                "cross-process-multi-sibling", profile,
+                step_id="cross-process-multi-sibling-step",
+                path="workspace/cross-process-sibling.txt",
+                intent_id="cross-process-multi-sibling-intent",
+                required_evidence=("verifier:cross-process-sibling",),
+            )
+            bundles = (parent, sibling)
+            bundle_set = GoalContractBundleSet(bundles)
+            descriptor = VerifierDescriptor(
+                "tests.cross_process_multi_parent", "1",
+                _rubric_hash(parent.engineer_envelope))
+            registry = VerifierRegistry()
+            registry.register(descriptor, _cross_process_multi_parent_verifier)
+            first = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id="cross-process-multi",
+                engineer_batch_verifier_descriptor=descriptor,
+                engineer_batch_verifier_registry=registry)
+            try:
+                proposal = self._persist_approved_batch_proposal(first, bundles)
+                parent_grade = self._multi_bundle_grade(parent, "tool_success")
+                parent_task_id = self._persist_parent_goal_projection(
+                    first, parent,
+                    status="paused", phase="verification",
+                    next_action="verify", reason="awaiting_engineer_batch",
+                    last_grade=parent_grade,
+                    evidence_refs=parent_grade.evidence_refs)
+                with first.lock:
+                    first._goal["verifier_descriptor"] = descriptor.to_dict()
+                    self.assertTrue(first._persist_goal_locked())
+                completed = self._persist_completed_multi_bundle_batch(
+                    first, bundles, proposal, "cross-process-multi-batch")
+                self.assertEqual(completed["status"], "completed")
+            finally:
+                first.close()
+
+            context = multiprocessing.get_context("spawn")
+            wrong_descriptor = VerifierDescriptor(
+                descriptor.verifier_id, descriptor.version, "0" * 64)
+            wrong_queue = context.Queue()
+            wrong_process = context.Process(
+                target=_cross_process_multi_recover_worker,
+                args=(str(tmp), "cross-process-multi",
+                      wrong_descriptor.to_dict(), wrong_queue))
+            wrong_process.start()
+            wrong_process.join(30)
+            self.assertFalse(wrong_process.is_alive())
+            wrong_result = wrong_queue.get(timeout=5)
+            self.assertNotIn("error", wrong_result)
+            self.assertFalse(wrong_result["finalized"])
+            self.assertNotEqual(wrong_result["status"], "completed")
+
+            result_queue = context.Queue()
+            process = context.Process(
+                target=_cross_process_multi_recover_worker,
+                args=(str(tmp), "cross-process-multi",
+                      descriptor.to_dict(), result_queue))
+            process.start()
+            process.join(30)
+            self.assertFalse(process.is_alive())
+            result = result_queue.get(timeout=5)
+            self.assertNotIn("error", result)
+            self.assertTrue(result["finalized"])
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(result["phase"], "done")
+            self.assertEqual(result["reason"], "verified")
+
+            verify = ChatSession(
+                Path(tmp), adapter=_FakeModel(), executor=_FakeExecutor(),
+                session_id="cross-process-multi",
+                engineer_batch_verifier_registry=registry)
+            try:
+                self.assertEqual(
+                    verify.goal_contract_bundle_set.bundle_set_hash,
+                    bundle_set.bundle_set_hash)
+                self.assertEqual(
+                    verify.store.get_task(parent_task_id)["status"],
+                    "completed")
+            finally:
+                verify.close()
 
     def test_cross_process_finalize_single_bundle_passes_safe_projection(self):
         """跨进程恢复必须先重建父 Goal 适配器再完成收尾。"""

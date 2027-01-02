@@ -7083,3 +7083,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　`_temp/real-mixed-plan-batch-1798849155-20/`、`_temp/real-mixed-plan-batch-1798849200-21/`、`_temp/real-mixed-plan-batch-1798849245-22/`、`_temp/real-mixed-plan-batch-1798849278-23/`、`_temp/real-mixed-plan-batch-1798849318-24/`。5/5最终Goal为`completed/done/verified`，15/15子工程师为`completed`且Grade为`accepted`，15/15文件内容正确。Goal总Token分别为9488、9566、8063、10389、9470，墙钟分别为8.774、7.348、6.723、6.674、6.652秒。5次均无Provider容量、传输或超时错误。
 - **新增认识**　修复后运行代次从1推进到2不再阻断父级合并，Intent/Envelope代次1仍然保留为合同绑定。第25次额外探针首个`recover`仍处于父线程窗口，但最终持久快照完成，说明接口调用方仍应等待终态或再次读取状态，不能把单次即时响应当作最终结论。
 - **结论**　当前固定混合读写夹具下，父级运行代次解耦修复达到5/5真实闭环。该结论只覆盖这一任务、模型、Prompt profile、工具集合和预算，不外推到跨进程恢复、上下文接管或Provider缓存复用。
+
+### 2027-01-02：多Bundle Goal真实跨进程恢复回归
+
+- **原始问题**　此前只有单Bundle跨进程恢复测试，多Bundle父级合并只在同一进程新建`ChatSession`的测试中验证，不能证明进程重启后的SQLite、`goal.json`和验证器重建链路。
+- **最小实现**　新增`test_cross_process_finalize_multi_bundle_restores_parent_and_batch`。首个进程持久化两个Bundle、父级Grade和已完成工程师批次后退出。错误Verifier descriptor通过Windows `multiprocessing spawn`进程验证失败闭锁。正确descriptor再由独立spawn进程从同一journal恢复并完成父级合并。未新增账本、恢复循环或生产逻辑。
+- **离线证据**　新增spawn测试1 passed，跨进程、多Bundle和Goal恢复相关筛选为30 passed、35个子测试。错误descriptor结果为`finalized=false`且状态非`completed`，正确descriptor结果为`completed/done/verified`，SQLite任务和Goal快照均为`completed`。`git diff --check`通过，测试文件无换行漂移。
+- **新增认识**　多Bundle恢复现在有了独立OS进程证据，验证器必须通过持久Descriptor重新注册，错误绑定不能借助已有批次证据完成Goal。真实SVIP混合读写5/5闭环与本条离线跨进程恢复共同覆盖了执行和恢复两条路径。
+- **适用边界**　本条验证的是进程退出后的恢复和验证器重建，尚未覆盖两个进程同时写同一Goal、强杀发生在SQLite事务中间、跨进程SSE消费和Provider缓存句柄迁移。
