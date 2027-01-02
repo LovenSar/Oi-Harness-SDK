@@ -7155,3 +7155,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　拒答与Provider阻断相关测试`10 passed`。结构化`refusal`、`content_filter`仍进入既有安全路由，普通文本拒答保持无工具副作用的可观察文本。
 - **新增认识**　“模型拒答”与“Provider提供拒答信号”是两个证据层级。当前只能把结构化信号作为确定性安全分类，普通文本只能记录为未分类响应，不能用单个关键词替代判错证据。
 - **适用边界**　本条固定的是安全保守边界，不提升自然语言拒答识别率。若要识别普通文本拒答，后续必须引入带人工标注的候选判错器，并测量误报、漏报和对正常回答的影响，不能直接改写为`MODEL_REFUSAL`。
+
+### 2027-01-02：多Bundle混合读写Goal修复后真实SVIP五次复测
+
+- **原始问题**　上一轮混合读写五次中有2次父级Goal因运行代次与合同代次被错误要求相等而停在`awaiting_engineer_batch`。修复已将父级合并绑定到SQLite运行代次，仍需用同一夹具重跑，确认没有放宽旧合同、权限或证据门。
+- **固定口径**　复用`_temp/probe_mixed_batch_full_goal.py`，DeepSeek顾问使用`model_prompt.deepseek.structured`，Astra工程师使用`model_prompt.astra.authorization_first`。父任务读取`read-1.txt`，三个工程师分别新建`output-2.txt`、`output-3.txt`、`output-4.txt`并写入固定标记。模型、Prompt profile、授权路径、工具白名单、预算和Binary Rubric保持一致，5个独立进程并行运行。Provider容量、传输或超时错误若出现只标记为环境失败，不计入OI能力结论。
+- **真实证据**　原始结果为`_temp/real-mixed-plan-batch-1798851834-1.json`至`_temp/real-mixed-plan-batch-1798851836-5.json`，运行输出汇总为`_temp/real-mixed-v7-5x.stdout.txt`。5/5计划、审批、批次均成功，15/15工程师状态为`completed`且Grade为`accepted`，15/15目标文件内容与固定标记一致，5/5`recover`和最终快照均为`completed/done/verified`。本批未观察到Provider容量错误、传输错误或超时。
+- **消融判断**　相对上一轮只保留“运行代次与合同代次解耦”这一生产变量，任务、模型、权限、预算和验证器不变。父级不再因合法运行代次推进而错误停机，同时仍要求父Goal、SQLite任务和子级证据完整。5/5复测支持该修复在此夹具下收敛，但没有证明跨进程执行恢复、连续多代接管或Provider缓存迁移。
+- **适用边界**　本批验证的是Web多Bundle混合读写闭环，不外推到同路径竞争、跨进程Goal恢复、上下文80%接管、多小时压力或其他模型profile。`_temp`原始日志可复算，未把模型摘要当作唯一成功依据。
