@@ -65,6 +65,18 @@ def _goal_event_append_worker(db_path: str, session_id: str) -> None:
         store.close()
 
 
+def _goal_event_concurrent_writer(db_path: str, session_id: str, index: int) -> None:
+    store = SQLiteRuntimeStore(db_path)
+    try:
+        store.append_ui_event(session_id, {
+            "kind": "goal_state",
+            "goal": {"goal_id": "concurrent-goal", "status": "running"},
+            "marker": f"concurrent-goal-{index}",
+        })
+    finally:
+        store.close()
+
+
 class _OfflineSession:
     def __init__(self, workspace: Path, *, allow_write: bool = True) -> None:
         self.workspace = workspace
@@ -432,6 +444,71 @@ class WebChatFileContractTests(unittest.TestCase):
                         writer.join(2)
                 second_server.shutdown()
                 second_server.server_close()
+                store.close()
+
+
+    def test_http_goal_sse_stream_preserves_sequence_under_concurrent_writers(self):
+        """Concurrent external Goal writers retain every durable SSE sequence."""
+        context = multiprocessing.get_context("spawn")
+        writer_count = 8
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = str(root / "runtime.sqlite3")
+            session_id = "session-concurrent-goal-sse"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session(session_id, {"kind": "concurrent-goal-sse-test"})
+            session = _OfflineSession(root)
+            session.session_id = session_id
+            session.store = store
+            session.hub = EventHub()
+            session.hub.bind_store(store, session_id)
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            response = None
+            writers = []
+            try:
+                url = (f"http://127.0.0.1:{server.server_address[1]}"
+                       f"/api/goal/events?cursor={urllib.parse.quote(session.hub.cursor(), safe='')}")
+                response = urllib.request.urlopen(url, timeout=10)
+                writers = [context.Process(
+                    target=_goal_event_concurrent_writer,
+                    args=(db_path, session_id, index),
+                ) for index in range(writer_count)]
+                for writer in writers:
+                    writer.start()
+                received = []
+                deadline = time.monotonic() + 10.0
+                while len(received) < writer_count and time.monotonic() < deadline:
+                    line = response.readline().decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        continue
+                    if not line.startswith("data: "):
+                        continue
+                    candidate = json.loads(line[6:])
+                    if candidate.get("kind") == "goal_state":
+                        received.append(candidate)
+                for writer in writers:
+                    writer.join(10)
+                self.assertTrue(all(writer.exitcode == 0 for writer in writers))
+                self.assertEqual(len(received), writer_count)
+                self.assertEqual(
+                    {event["marker"] for event in received},
+                    {f"concurrent-goal-{index}" for index in range(writer_count)},
+                )
+                self.assertEqual(
+                    [event["seq"] for event in received],
+                    list(range(1, writer_count + 1)),
+                )
+            finally:
+                if response is not None:
+                    response.close()
+                for writer in writers:
+                    if writer.is_alive():
+                        writer.terminate()
+                        writer.join(2)
+                server.shutdown()
+                server.server_close()
                 store.close()
 
 

@@ -7107,3 +7107,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　修复前`test_http_goal_sse_restart_resumes_after_last_event_id`在重启后收到`before-restart` seq1。修复后同一持久session重启并带旧`Last-Event-ID`只收到第二条Goal事件，序号为2。Goal重启、Goal跨进程和普通跨进程SSE共4 passed，`test_web_chat_files.py`完整11 passed，Web SSE/EventHub/cursor筛选30 passed。
 - **新增认识**　内存generation适合区分无账本的进程生命周期，持久session的SSE游标必须绑定持久会话身份，否则重启恢复会重复投递。使用创建时间参与派生可以避免修改现有SQLite schema，同时保持删除后重新创建同名session获得新generation。
 - **适用边界**　当前覆盖单条重启续传和跨进程到达，尚未覆盖连续高并发事件、强杀发生在事件提交中间、游标窗口溢出后的Goal重连。
+
+### 2027-01-02：多进程并发Goal SSE序列完整性回归
+
+- **原始问题**　已有Goal SSE证据只覆盖单个外部进程写入，不能说明多个独立进程同时竞争同一SQLite会话时是否会丢失、重复或错序。
+- **最小实现**　复用`SQLiteRuntimeStore.append_ui_event`、`EventHub`和`/api/goal/events`入口，新增8个Windows `multiprocessing spawn`写进程，各自使用独立SQLite连接写入唯一Goal marker。没有新增事件账本、序号生成器或SSE循环。
+- **离线证据**　并发夹具通过5项定向测试。客户端收到8条Goal事件，marker集合恰为预期集合，SSE序号恰为`1..8`且无重复。资源清理覆盖HTTP响应、残留进程、服务端和SQLite连接。`git diff --check`通过，代码复核未发现高优先级问题。
+- **新增认识**　SQLite现有事务序号和EventHub外部轮询在多进程竞争下保持事件完整性，当前可以证明“多进程写入不漏不重且序号连续”。测试按顺序启动进程，覆盖的是竞争下的完整序列，不把它表述为严格同步起写的压力上限证明。
+- **适用边界**　尚未覆盖强杀发生在SQLite事务中间、事件窗口溢出、网络断开重连和更高并发规模。既有文件写竞争测试存在独立的偶发时序波动，本条未改动其实现，也不把该失败归因于Goal SSE。
