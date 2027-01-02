@@ -7091,3 +7091,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　新增spawn测试1 passed，跨进程、多Bundle和Goal恢复相关筛选为30 passed、35个子测试。错误descriptor结果为`finalized=false`且状态非`completed`，正确descriptor结果为`completed/done/verified`，SQLite任务和Goal快照均为`completed`。`git diff --check`通过，测试文件无换行漂移。
 - **新增认识**　多Bundle恢复现在有了独立OS进程证据，验证器必须通过持久Descriptor重新注册，错误绑定不能借助已有批次证据完成Goal。真实SVIP混合读写5/5闭环与本条离线跨进程恢复共同覆盖了执行和恢复两条路径。
 - **适用边界**　本条验证的是进程退出后的恢复和验证器重建，尚未覆盖两个进程同时写同一Goal、强杀发生在SQLite事务中间、跨进程SSE消费和Provider缓存句柄迁移。
+
+### 2027-01-02：Goal-only SSE跨进程事件回归
+
+- **原始问题**　已有跨进程SSE测试只覆盖通用`/api/events`，没有证明Goal专用`/api/goal/events`会从外部进程提交的SQLite事件中筛出Goal事件并保持游标。
+- **最小实现**　复用`SQLiteRuntimeStore.append_ui_event`、`EventHub`和现有`serve`入口，新增`test_http_goal_sse_stream_receives_goal_event_from_other_process`。HTTP服务端保持Goal SSE连接，Windows `multiprocessing spawn`子进程写入`goal_state`事件，客户端验证Goal ID、marker和`:1`事件游标。没有新账本或SSE循环。
+- **离线证据**　Goal-only测试与通用跨进程SSE、EventHub轮询共3 passed。同文件完整测试10 passed，`git diff --check`通过。目标事件由`GOAL_EVENT_KINDS`过滤后送达，普通事件没有被误当成Goal事件。
+- **新增认识**　Goal专用SSE已经复用通用SQLite序号源和跨进程轮询路径，外部进程写入后无需重建服务端EventHub即可收到事件。当前证据覆盖单事件跨进程到达和游标，不代表高并发连续事件或窗口溢出压力已验证。
+- **适用边界**　尚未覆盖连续Goal事件乱序、进程强杀后的重连、跨进程事件间隙恢复和高并发SSE压力。
