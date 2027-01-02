@@ -7353,3 +7353,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **继续路径**　复用同一夹具加入`continue_after_reconciliation`，原始摘要为`_temp/real-svip-goal-force-kill-20270102-122326/summary.json`。显式确认仍因`reconciliation_binding_mismatch`被拒绝，旧代次工程师合同没有被强行放行。该失败是安全门禁结果，不是Provider容量、模型拒答或工具传输错误。
 - **消融结论**　A为不做恢复门禁时可能继续旧代次工具，存在重复副作用风险。B为当前实现，强杀后先进入`needs_reconciliation`，合同代次不一致时拒绝继续。真实SVIP证据支持保留这一闭锁，不能为了提高恢复率而放宽代次绑定。
 - **适用边界**　本次验证了真实工具阶段强杀和安全停机，没有证明人工生成正确对账证据后可以完成恢复，也未覆盖写工具、Provider请求中断、预算修订中间强杀或跨进程并发恢复。
+
+### 2027-01-02：真实SVIP写工具强杀与副作用对账边界
+
+- **固定条件**　复用`_temp/real_svip_write_kill.py`的`pre`模式，DeepSeek通过SVIP真实调用授权`write_file`，夹具在写工具阶段观察到文件出现后强杀子进程。目标文件只允许写入`WRITE_KILL_RECOVERY_V1`，工程师没有其他路径权限。
+- **真实证据**　原始摘要为`_temp/real-svip-write-kill-pre-20270102-122455/summary.json`。`child_ready=true`、`file_observed=true`、`killed=true`、`tool_events=1`，文件存在且SHA-256为`10e8294b30eb76f43cbe05a969a7e02a11f0fc569ae7babadc99a1c6a632d221`。重启后Goal进入`needs_reconciliation`，原因包含`task_generation_mismatch`和`pending_task_start_requires_reconciliation`，没有自动把文件写入判为已验证完成。
+- **消融结论**　A为把文件存在直接当作成功，可能重复执行或遗漏写入是否完整。B为当前实现，写工具强杀后先保留副作用证据并进入对账闭锁，恢复必须经过合同和任务代次检查。真实证据支持保留B的安全行为。
+- **排除样本**　`post`模式原始目录为`_temp/real-svip-write-kill-post-20270102-122533`，未触发`sqlite_commit_done`钩子，不能证明SQLite提交后的强杀，已排除，不计入能力结论。
+- **适用边界**　本次只验证写工具执行中强杀后的安全停机，不证明人工对账后可以完成恢复，也未覆盖SQLite提交完成后的操作系统级强杀、跨进程并发写入和多次恢复。
