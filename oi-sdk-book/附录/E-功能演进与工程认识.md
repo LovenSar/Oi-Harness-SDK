@@ -7407,3 +7407,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　5/5均生成完整`termination.json`、事件账本和SQLite文件。终止分别为`output_truncated`、`length`、校准deadline、`length`、`length`；没有Provider容量、内容过滤或传输错误。五次累计42次工具调用，35次完成，6次`command_nonzero`，工具失败总计5次；每批事件序号连续，SQLite完整性为`ok`。
 - **新增认识**　默认续作配置下短时真实链路可以重复运行并持续压缩，但模型输出长度和命令非零退出仍造成终止波动。5次样本支持把`length`与工具命令失败分开统计，不能把它们混成Provider失败或OI能力失败。
 - **适用边界**　本批只覆盖90秒短时校准，不是五次完整Goal完成率，也不是两小时稳定性验收；未触发Provider容量错误，不能据此推断容量恢复；长程目标完成、跨模型接管和缓存句柄迁移仍未核定。
+
+### 2027-01-02：当前HEAD正式两小时SVIP长跑失败复核
+
+- **固定条件**　使用当前HEAD的`longhaul_driver.py`正式口径，真实模型`deepseek-v4.1-flash-1214`，`--hours 2 --max-hours 2.25 --probe-interval 60`，不使用校准模式，凭据只从SVIP环境变量加载。原始目录为`_temp/longhaul-main-svip-2h-20270102-current`。
+- **真实证据**　运行177.54秒后以`runtime_incomplete/length`提前终止，没有达到2小时。期间完成1个beat、11轮、19次工具调用，工具失败0次、无效调用0次；未触发上下文压缩或模型接管。Prompt峰值9986，末首比10.66。SQLite完整性为`ok`，32条会话记录序号连续，无重复调用ID。
+- **新增认识**　当前正式长跑的首要瓶颈是模型输出长度和上下文增长，不是Provider容量、工具执行或SQLite持久化。短时链路虽能连续执行19次工具，但在进入压缩阈值前就因`length`终止，现有80%接管能力没有被触达。
+- **适用边界**　本次是一次正式两小时口径的失败复核，不是稳定性通过；没有Provider容量错误可剔除，也没有证据证明压缩或缓存交接在该任务中工作。下一步应针对输出长度和上下文增长做单因素实验，不能直接放宽Goal完成判定。
