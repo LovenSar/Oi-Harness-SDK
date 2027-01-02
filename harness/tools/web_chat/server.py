@@ -249,7 +249,7 @@ GOAL_FIELDS = (
     "run_id", "reason", "failure_classification", "can_resume",
     "execution", "task_id", "task_status",
     "task_generation", "contract_bound", "intent_hash", "envelope_hash",
-    "handoff_id", "last_grade",
+    "handoff_id", "handoff_confirmed", "last_grade",
     "verifier_descriptor", "goal_verifier_descriptor",
 )
 _REPLAN_PARENT_FIELDS = frozenset({
@@ -2244,6 +2244,10 @@ class ChatSession:
         goal["generation"] = int(goal.get("generation") or 0)
         goal["evidence_refs"] = [str(item) for item in goal.get("evidence_refs") or []]
         goal["can_resume"] = bool(goal.get("can_resume"))
+        raw_handoff_confirmed = goal.get("handoff_confirmed")
+        goal["handoff_confirmed"] = (
+            raw_handoff_confirmed
+            if type(raw_handoff_confirmed) is bool else False)
         if not isinstance(goal.get("execution"), dict):
             goal["execution"] = None
         goal["run_id"] = str(goal.get("run_id") or "")
@@ -7493,12 +7497,22 @@ class ChatSession:
             result_phase, route_action = safe_error_route
             result_next_action = route_action
             status = "paused"
+        repeated_context_handoff = (
+            status == "paused"
+            and reason == "context_handoff_repeated_digest"
+            and safe_error_route is None
+            and route_action not in _SAFE_GOAL_ROUTE_ACTIONS
+        )
         safe_pause = status == "paused" and (
             result_phase in _SAFE_GOAL_PAUSE_PHASES
             or classification in _SAFE_GOAL_CLASSIFICATIONS
             or route_action in _SAFE_GOAL_ROUTE_ACTIONS
         )
-        if safe_pause:
+        if repeated_context_handoff:
+            goal_status, phase, next_action, can_resume = (
+                "paused", "context_handoff", "replan", True,
+            )
+        elif safe_pause:
             fallback_phase = (
                 "incomplete"
                 if classification == "INCOMPLETE_REASONING"
@@ -7569,17 +7583,43 @@ class ChatSession:
             try:
                 durable = json.loads((self.journal_dir / "goal-state.json").read_text(
                     encoding="utf-8"))
-                if isinstance(durable, dict) and isinstance(
-                        durable.get("context_handoff"), dict):
+                parsed_state = None
+                try:
+                    parsed_state = GoalState.from_dict(durable)
+                except (TypeError, ValueError):
+                    pass
+                controller = self._goal_controller
+                handoff_confirmed = False
+                if (
+                        isinstance(controller, GoalController)
+                        and isinstance(controller.contract_bundle, GoalContractBundle)
+                        and isinstance(parsed_state, GoalState)
+                        and isinstance(durable, dict)
+                        and "context_handoff" in durable
+                        and "handoff_confirmation_sha256" in durable
+                        and parsed_state.context_handoff is not None
+                        and parsed_state.handoff_confirmed
+                        and bool(parsed_state.handoff_confirmation_sha256)
+                        and all(getattr(parsed_state, key)
+                                for key in ("intent_hash", "envelope_hash", "handoff_id"))
+                ):
+                    try:
+                        controller._validate_state_contract(
+                            parsed_state, source="durable goal-state projection")
+                    except (TypeError, ValueError):
+                        pass
+                    else:
+                        handoff_confirmed = True
+                self._goal["handoff_confirmed"] = handoff_confirmed
+                if handoff_confirmed:
                     for key in ("intent_hash", "envelope_hash", "handoff_id"):
-                        value = durable.get(key)
-                        if isinstance(value, str) and value:
-                            self._goal[key] = value
+                        self._goal[key] = getattr(parsed_state, key)
                 grade = self._safe_goal_grade(
                     durable.get("last_grade") if isinstance(durable, dict) else None)
                 if grade is not None:
                     self._goal["last_grade"] = grade
             except (OSError, TypeError, ValueError):
+                self._goal["handoff_confirmed"] = False
                 pass
             if status == "needs_reconciliation":
                 self._goal["execution"] = {

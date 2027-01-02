@@ -841,6 +841,9 @@ class SvitConfigTests(unittest.TestCase):
                 resume.assert_not_called()
                 goal = session.goal_snapshot()["goal"]
                 self.assertEqual(goal["status"], "paused")
+                self.assertEqual(goal["phase"], "context_handoff")
+                self.assertEqual(goal["next_action"], "replan")
+                self.assertIs(goal["handoff_confirmed"], False)
                 self.assertEqual(
                     goal["reason"], "context_handoff_repeated_digest")
                 self.assertFalse(session.busy)
@@ -1252,6 +1255,43 @@ class GoalWebContractTests(unittest.TestCase):
                 self.assertTrue(repeated["ok"])
                 impl.assert_called_once()
                 self.assertTrue(impl.call_args.kwargs["handoff_advance"])
+            finally:
+                session.close()
+
+    def test_goal_runner_finished_rejects_incomplete_handoff_snapshot(self):
+        with TemporaryDirectory() as tmp:
+            session = ChatSession(
+                Path(tmp), base_url="https://offline.example/v1",
+                model="offline-model", use_journal=True, defer_catalog=True)
+            bundle = self._bundle_with_pending_handoff()
+            session.goal_contract_bundle = bundle
+            session._goal = {
+                "goal_id": bundle.intent_slice.parent_goal_id,
+                "objective": bundle.intent_slice.objective,
+                "acceptance": bundle.intent_slice.acceptance,
+                "status": "paused", "phase": "context_handoff",
+                "next_action": "takeover", "generation": 1,
+                "can_resume": True, "contract_bound": True,
+                "handoff_confirmed": False,
+                "intent_hash": bundle.intent_hash,
+                "envelope_hash": bundle.envelope_hash,
+                "handoff_id": bundle.handoff_id,
+            }
+            try:
+                (session.journal_dir / "goal-state.json").write_text(
+                    json.dumps({"handoff_confirmed": True}, ensure_ascii=False),
+                    encoding="utf-8")
+                session._goal_runner_finished({
+                    "status": "paused", "phase": "context_handoff",
+                    "next_action": "takeover",
+                    "reason": "context_handoff_repeated_digest",
+                })
+                self.assertIs(
+                    session.goal_snapshot()["goal"]["handoff_confirmed"], False)
+                result = session.goal_action({"action": "handoff_replan"})
+                self.assertFalse(result["ok"])
+                self.assertEqual(
+                    result["error_code"], "handoff_replan_not_available")
             finally:
                 session.close()
 
