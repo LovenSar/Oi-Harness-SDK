@@ -1039,6 +1039,10 @@ class ChatSession:
         # journal's session_inputs table and restored on construction.
         self.queue: list[dict[str, str]] = []
         self.steers: list[dict[str, str]] = []
+        # Keep the selected queue item visible until ``start_run`` has
+        # reserved the next run.  Otherwise observers can see ``busy=False``
+        # and an empty queue in the small gap between pop and start_run.
+        self._queue_starting_id = ""
         self._restore_pending_inputs()
         self._run_count = 0
         self._model_attempt = 0
@@ -9325,6 +9329,11 @@ class ChatSession:
         return {"ok": item is not None, "item": item, **self.queue_snapshot()}
 
     def remove_queued(self, input_id: str) -> dict[str, Any]:
+        with self.lock:
+            if input_id == self._queue_starting_id:
+                return {"ok": False,
+                        "error": "queued input is starting",
+                        **self.queue_snapshot()}
         if self.store is not None:
             try:
                 removed = self.store.remove_pending_session_input(
@@ -9405,21 +9414,30 @@ class ChatSession:
         return {"ok": True, "item": dict(item), **self.queue_snapshot()}
 
     def _start_next_queued(self) -> None:
-        if not self.queue:
-            return
+        with self.lock:
+            if not self.queue or self._queue_starting_id:
+                return
         state = self.queue_state()
         if not state["can_start"]:
             self.hub.publish("log", level="warning",
                              message=f"queue paused: {state['detail']}")
             return
         with self.lock:
-            if self.busy or not self.queue:
+            if self.busy or self._queue_starting_id or not self.queue:
                 return
-            item = self.queue.pop(0)
-        self.hub.publish("queue_updated", **self.queue_snapshot())
-        if not self.start_run(item["text"], input_id=item["id"]):
+            item = dict(self.queue[0])
+            self._queue_starting_id = item["id"]
+        started = False
+        try:
+            # Leave the item in the visible queue while start_run sets busy,
+            # appends the user message, and starts the worker thread.
+            started = self.start_run(item["text"], input_id=item["id"])
+        finally:
             with self.lock:
-                self.queue.insert(0, item)
+                if started:
+                    self.queue = [candidate for candidate in self.queue
+                                  if candidate["id"] != item["id"]]
+                self._queue_starting_id = ""
             self.hub.publish("queue_updated", **self.queue_snapshot())
 
     def start_next_queued(self) -> dict[str, Any]:

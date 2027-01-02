@@ -7195,3 +7195,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　定向测试`test_http_goal_sse_window_gap_reloads_history_from_old_cursor`通过。首帧为`kind=event_gap`、`event_gap=true`、`recovery=history_reload`、`oldest_sequence=2`且id为seq1，随后收到id和数据序号均为seq2的Goal事件；追加普通`log`事件后，流中未出现该普通事件。
 - **新增认识**　Goal-only流在有界窗口丢失旧序号时，可以用缺口帧明确要求历史重载，并从窗口最老序号继续投递。普通事件仍由Goal事件类型过滤，不应作为恢复数据交给Goal消费者。
 - **适用边界**　本条是单进程离线窗口溢出回归，未覆盖网络断开后的窗口变化、跨进程高并发写入、历史重载接口本身的完整性，也不宣称跨文件原子事务。
+
+### 2027-01-02：Web队列自动续跑的可观察状态竞态
+
+- **原始问题**　全套Web回归偶发出现队列消息已被取出、但下一轮尚未进入`start_run`时，观察者先看到`busy=false`且`queue=[]`，随后才看到第二条用户消息。该窗口会让前端误判会话已空闲并可能触发重复操作。
+- **最小实现**　`ChatSession._start_next_queued`不再先弹出队列项，而是在锁内登记`_queue_starting_id`并保留该项可见，调用`start_run`完成忙状态、用户消息和工作线程启动后才移除。并发调用在登记期间直接返回，失败时队列项保持待处理。未改变持久队列消费、运行循环或工具执行语义。
+- **消融证据**　基线实现存在pop与`start_run`之间的空队列窗口，定向队列用例在全套回归中曾暴露时序失败。加入保留可见项后，原队列续跑测试重复20次均通过，并新增`test_queue_item_remains_visible_while_next_run_is_reserved`，在阻塞`start_run`的夹具中确认`busy=false`时队列仍包含原项；`test_web_chat.py`完整回归为135 passed、2 skipped、4 subtests passed，`arch_guard.py`为7/7，`git diff --check`通过。
+- **新增认识**　队列项的可见性是Web状态协议的一部分，自动续跑不能把“已选中”表示成“已消费”。登记与启动之间必须保留可审计的中间态，避免前端把短暂过渡误判为终态。
+- **适用边界**　本修复覆盖同进程自动续跑和状态观察竞态，不宣称跨进程队列协调或网络断开后的前端重放语义；持久化输入仍由既有SQLite消费状态和运行收尾逻辑负责。
+
+- **并发边界补充**　启动登记期间`remove_queued`现在返回`queued input is starting`并保留队列项，避免删除请求与自动续跑交错导致已启动输入失去可追踪记录。新增延迟`start_run`夹具验证该拒绝路径；这只保护同一`ChatSession`内的并发，不替代跨进程输入协调。

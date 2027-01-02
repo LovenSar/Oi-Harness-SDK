@@ -3549,6 +3549,80 @@ class QueueTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_queue_item_remains_visible_while_next_run_is_reserved(self):
+        """The queue must not look empty before the worker is marked busy."""
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
+                                  executor=FakeExecutor())
+            try:
+                queued = session.enqueue("second")["item"]
+                entered = threading.Event()
+                release = threading.Event()
+                original_start_run = session.start_run
+
+                def delayed_start_run(text, *, input_id=""):
+                    entered.set()
+                    self.assertTrue(release.wait(2))
+                    return original_start_run(text, input_id=input_id)
+
+                with patch.object(session, "start_run",
+                                  side_effect=delayed_start_run):
+                    worker = threading.Thread(target=session._start_next_queued)
+                    worker.start()
+                    self.assertTrue(entered.wait(2))
+                    self.assertFalse(session.busy)
+                    self.assertEqual(session.queue_snapshot()["queue"], [queued])
+                    release.set()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive())
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not session.busy and not session.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(session.busy)
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+            finally:
+                session.close()
+
+    def test_starting_queue_item_cannot_be_removed_concurrently(self):
+        with _temp_dir() as tmp:
+            session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
+                                  executor=FakeExecutor())
+            try:
+                queued = session.enqueue("second")["item"]
+                entered = threading.Event()
+                release = threading.Event()
+                original_start_run = session.start_run
+
+                def delayed_start_run(text, *, input_id=""):
+                    entered.set()
+                    self.assertTrue(release.wait(2))
+                    return original_start_run(text, input_id=input_id)
+
+                with patch.object(session, "start_run",
+                                  side_effect=delayed_start_run):
+                    worker = threading.Thread(target=session._start_next_queued)
+                    worker.start()
+                    self.assertTrue(entered.wait(2))
+                    removed = session.remove_queued(queued["id"])
+                    self.assertFalse(removed["ok"])
+                    self.assertEqual(removed["error"],
+                                     "queued input is starting")
+                    self.assertEqual(session.queue_snapshot()["queue"], [queued])
+                    release.set()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive())
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if not session.busy and not session.queue_snapshot()["queue"]:
+                        break
+                    time.sleep(0.01)
+                self.assertFalse(session.busy)
+                self.assertEqual(session.queue_snapshot()["queue"], [])
+            finally:
+                session.close()
+
     def test_queue_state_reflects_busy_and_ready(self):
         with _temp_dir() as tmp:
             session = ChatSession(Path(tmp), adapter=FakeModel("ok"),
