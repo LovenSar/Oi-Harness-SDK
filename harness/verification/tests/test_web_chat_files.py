@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import multiprocessing
+import os
 import threading
 import tempfile
 import time
@@ -50,6 +51,19 @@ def _event_hub_append_worker(db_path: str, session_id: str) -> None:
         })
     finally:
         store.close()
+
+
+def _ui_event_transaction_kill_worker(db_path: str, session_id: str) -> None:
+    """Leave an uncommitted ui event in a transaction, then terminate abruptly."""
+    store = SQLiteRuntimeStore(db_path)
+    store._db.execute("BEGIN IMMEDIATE")
+    store._append_ui_event_tx(
+        store._db,
+        session_id,
+        {"kind": "transaction_probe", "marker": "uncommitted-seq2"},
+        time.time(),
+    )
+    os._exit(137)
 
 
 def _goal_event_append_worker(db_path: str, session_id: str) -> None:
@@ -256,6 +270,55 @@ class WebChatFileContractTests(unittest.TestCase):
                     process.terminate()
                     process.join(2)
                 writer.close()
+
+    def test_ui_event_transaction_kill_does_not_leak_uncommitted_sequence(self):
+        """OS-level termination inside a transaction leaves only committed rows."""
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = str(Path(tmp) / "runtime.sqlite3")
+            session_id = "session-ui-event-transaction-kill"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session(session_id, {"kind": "transaction-kill"})
+            store.append_ui_event(session_id, {
+                "kind": "transaction_probe",
+                "marker": "committed-seq1",
+            })
+            store.close()
+
+            process = context.Process(
+                target=_ui_event_transaction_kill_worker,
+                args=(db_path, session_id),
+            )
+            process.start()
+            try:
+                process.join(8)
+                self.assertFalse(process.is_alive())
+                self.assertEqual(process.exitcode, 137)
+
+                reader = SQLiteRuntimeStore(db_path)
+                try:
+                    page = reader.ui_events_after(session_id, 0)
+                    self.assertEqual(
+                        [(event["sequence"], event["marker"])
+                         for event in page["events"]],
+                        [(1, "committed-seq1")],
+                    )
+                    next_event = reader.append_ui_event(session_id, {
+                        "kind": "transaction_probe",
+                        "marker": "committed-after-kill",
+                    })
+                    self.assertEqual(next_event["sequence"], 2)
+                    page = reader.ui_events_after(session_id, 0)
+                    self.assertEqual(
+                        [event["sequence"] for event in page["events"]],
+                        [1, 2],
+                    )
+                finally:
+                    reader.close()
+            finally:
+                if process.is_alive():
+                    process.terminate()
+                    process.join(2)
 
     def test_http_sse_stream_receives_event_from_other_process(self):
         """The HTTP SSE endpoint observes a durable event written elsewhere."""

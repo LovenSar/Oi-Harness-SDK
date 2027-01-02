@@ -7179,3 +7179,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　定向命令`python -m pytest harness/verification/tests/test_web_chat_files.py -k independent_process_kill_reconnects_after_external_write -q`结果为`1 passed, 13 deselected`。首事件序号为1，强杀后重连首个数据帧为`from-goal-process-a`且序号为2。服务进程、写入进程、HTTP响应和SQLite连接均在`finally`中清理。
 - **新增认识**　旧`Last-Event-ID`在独立服务进程被强杀并重启后仍可作为持久SQLite游标，跨进程写入的后续Goal事件能够从seq2续传。本测试只检查重连收到的首个数据帧，不把它扩展为整条流无重复证明。
 - **适用边界**　本条覆盖服务进程消费事件后的OS级强杀，不覆盖SQLite事务中间强杀、网络半断、连续事件窗口溢出或高并发重连。
+
+### 2027-01-02：SQLite ui_events事务中间强杀回归
+
+- **原始问题**　跨进程SSE与Goal恢复已有证据，但尚未验证进程在`ui_events`事务写入序号后、提交前被OS级强杀时，未提交行和序号是否会泄漏。
+- **最小实现**　仅在`test_web_chat_files.py`增加Windows `multiprocessing spawn`夹具。子进程打开`SQLiteRuntimeStore`，执行`BEGIN IMMEDIATE`并调用现有`_append_ui_event_tx`写入候选seq2，随后调用`os._exit(137)`。父进程通过新连接调用`ui_events_after`，再复用`append_ui_event`验证下一条仍为seq2。未修改生产逻辑、账本结构或SSE循环。
+- **离线证据**　定向测试`test_ui_event_transaction_kill_does_not_leak_uncommitted_sequence`通过，子进程退出码为137，强杀后读取结果仅含已提交seq1，后续追加返回seq2。`test_web_chat_files.py`完整测试最终为15 passed。`arch_guard.py`与`git diff --check`作为本次交付检查项执行。
+- **新增认识**　SQLite事务回滚边界可以阻止未提交的`ui_events`行进入新连接可见结果，序号由已提交最大值重新计算，不会因事务中间强杀留下seq2空洞。该证据依赖SQLite WAL和现有事务封装，不宣称跨文件原子事务或断电级持久性。
+- **适用边界**　本条覆盖单次OS级进程强杀发生在单个`ui_events`事务中间，尚未覆盖断电或内核崩溃、多个事务同时强杀、网络半断、窗口溢出及更高并发压力。
