@@ -7483,3 +7483,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：暂不在内核中自动改写模型命令或替换路径。命令语义属于模型和任务环境，隐式改写会改变可审计的执行含义。后续若要降低此类失败，应在模型专属Prompt profile中提供平台环境事实，并用单因素实验验证，而不是在通用工具层猜测修复。
 - 消融证据：同一运行中失败事件均出现在`call_categories.jsonl`和`events.jsonl`，SQLite完整性仍为`ok`。当前证据支持“失败可观察且未静默成功”，不支持“工具失败率已改善”。
 - 适用边界：该审计基于一个600秒真实SVIP夹具，不能代表所有模型或所有平台Shell。Provider容量和内容过滤均未出现，不能把这些失败归因于Provider能力。
+
+### 2027-01-02：工程师Prompt profile补充宿主环境事实
+
+- 原始问题：600秒真实SVIP审计显示工程师模型误用Windows `python3`、重复拼接`notes/notes`并产生路径或写入失败。
+- 原有认识：失败已可观察，但Prompt profile没有提供平台Shell和当前工作目录事实。
+- 新增认识：三个goal_engineer内建profile统一声明宿主当前工作目录、Windows优先使用`python`、`notes`/`refs`目录位置以及禁止重复拼接路径。
+- 设计决策：把环境事实放在模型专属Prompt profile，不在通用工具执行器中自动改写命令。保留现有拒答、授权和路径白名单语义。Prompt版本保持不变，以最小改动验证模板契约和注册表哈希重算。
+- 消融证据：仅修改Prompt profile和直接断言，`test_web_chat_goal_svip.py`为365 passed、171 subtests passed，`git diff --check`通过。当前没有真实SVIP A/B，因此不能声称工具失败率已改善。
+- 适用边界：离线测试只证明profile文本和注册表契约，尚未证明真实模型会遵循这些事实。下一步应使用同一真实SVIP夹具比较旧、新profile的`python3`误用、重复路径、工具拒绝和任务完成率。

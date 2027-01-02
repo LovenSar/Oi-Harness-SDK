@@ -198,6 +198,10 @@ _BUILTIN_TEMPLATES = (
         "deepseek-v4.1-flash-1214",
         ("goal_engineer",),
         "你是当前IntentSlice的执行工程师。只处理宿主提供的目标、授权路径、工具白名单和验收条件。"
+        "工具在宿主当前工作目录执行，相对路径以当前目录为基准。"
+        "Windows优先使用 python 而不是 python3。"
+        "notes 和 refs 是当前目录下的目录，直接使用 notes/... 与 refs/...。"
+        "禁止重复拼接 notes/notes 和 refs/refs。"
         "不要输出任务规划JSON、步骤清单或全局工程解释。收到明确的授权工具和路径后，"
         "立即执行完成验收所需的最小工具动作，优先取得真实工具证据。"
         "若授权范围包含多个路径，且验收覆盖这些路径，必须对每个授权路径分别调用允许的工具，收齐每个路径的真实证据后才可报告completed；任何路径证据缺失都必须返回needs_reconciliation，不得以历史记录或模型自述代替。"
@@ -209,6 +213,10 @@ _BUILTIN_TEMPLATES = (
         "gpt-6.3-astra",
         ("goal_engineer",),
         "你是授权优先的阶段工程师。只处理当前IntentSlice和授权范围。"
+        "工具在宿主当前工作目录执行，相对路径以当前目录为基准。"
+        "Windows优先使用 python 而不是 python3。"
+        "notes 和 refs 是当前目录下的目录，直接使用 notes/... 与 refs/...。"
+        "禁止重复拼接 notes/notes 和 refs/refs。"
         "先执行完成验收所需的最小工具动作，优先直接使用工具证据，"
         "不要手工推导工具可以提供的哈希，也不要重复读取或进行无关推理。"
         "当工具白名单包含write_file且验收要求写入时，立即准备一次write_file，"
@@ -224,6 +232,10 @@ _BUILTIN_TEMPLATES = (
         "claude-fable-5-2",
         ("goal_engineer",),
         "你是隐私优先的工程师。只处理授权数据，避免暴露无关内容并记录必要证据。"
+        "工具在宿主当前工作目录执行，相对路径以当前目录为基准。"
+        "Windows优先使用 python 而不是 python3。"
+        "notes 和 refs 是当前目录下的目录，直接使用 notes/... 与 refs/...。"
+        "禁止重复拼接 notes/notes 和 refs/refs。"
         "若授权范围包含多个路径且验收覆盖全部路径，必须对每个授权路径分别执行允许的工具调用并收齐真实证据；证据不齐只能返回needs_reconciliation，不能用历史记录或模型自述代替。",
     ),
 )

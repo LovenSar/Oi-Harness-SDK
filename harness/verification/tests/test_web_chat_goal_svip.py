@@ -3182,6 +3182,21 @@ class GoalWebContractTests(unittest.TestCase):
         fable_template = get_builtin_prompt_profile_registry().resolve(
             get_builtin_prompt_profile("model_prompt.fable.privacy_first"))
         self.assertIn("每个授权路径分别执行允许的工具调用", fable_template)
+        goal_engineer_templates = (
+            ("model_prompt.deepseek.execution", execution_template),
+            ("model_prompt.astra.authorization_first", astra_template),
+            ("model_prompt.fable.privacy_first", fable_template),
+        )
+        environment_facts = (
+            "工具在宿主当前工作目录执行，相对路径以当前目录为基准。",
+            "Windows优先使用 python 而不是 python3。",
+            "notes 和 refs 是当前目录下的目录，直接使用 notes/... 与 refs/...。",
+            "禁止重复拼接 notes/notes 和 refs/refs。",
+        )
+        for prompt_id, template in goal_engineer_templates:
+            with self.subTest(prompt_id=prompt_id):
+                for fact in environment_facts:
+                    self.assertIn(fact, template)
         template = "受控顾问模板"
         registered = PromptProfile(
             prompt_id="registry.test", prompt_version="1",
