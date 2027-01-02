@@ -7058,3 +7058,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小修复**　沿用现有`_goal_recover`路径，只在内存投影为`completed/verified`且SQLite任务为当前会话的`completed`、持久`GoalState`为`completed/done/verified`、代次一致并有`accepted BinaryGrade`时，把竞态响应投影为成功。没有这些持久证据仍返回原有失败，不放宽合并门。
 - **离线验证**　新增`test_recover_reports_visible_completed_multi_bundle_state_after_finalize_race`。该测试先落盘完整成功状态，再模拟finalizer竞态失败，确认响应只在持久证据齐全时返回成功。完整`test_web_chat_goal_svip.py`为359 passed、164个子测试，定向恢复测试3 passed，`arch_guard` 7/7，`git diff --check`通过。
 - **真实边界**　`_temp/real-read-plan-direct-wait-1798847268/`证明后台最终状态可以完成。此次修复只收口响应一致性，不改变等待、重试、Token预算、子任务权限或Provider缓存语义。
+
+### 2027-01-02：混合读写多Bundle Goal真实SVIP五次复测
+
+- **原始问题**　只读多Bundle闭环已完成，但还缺少同一Web夹具同时包含父任务读取和三个工程师写入时的真实终态证据。前置探针中曾把父级投影验证器误写成子任务三参数函数，或在父级后台提交尚未完成时立即关闭会话，这些样本不作为能力结论。
+- **固定口径**　DeepSeek顾问使用`model_prompt.deepseek.structured`，Astra工程师使用`model_prompt.astra.authorization_first`。同一四Bundle任务由父任务读取`read-1.txt`，三个工程师分别新建`output-2.txt`、`output-3.txt`、`output-4.txt`并写入固定标记。父级验证器只消费已持久化的批次投影和已有子级证据，不能凭空添加证据。每次保持相同模型、Prompt profile、路径授权、工具白名单、Token预算和Binary Rubric。
+- **真实证据**　有效批次为`_temp/real-mixed-plan-batch-1798848285-13/`、`_temp/real-mixed-plan-batch-1798848422-15/`、`_temp/real-mixed-plan-batch-1798848513-17/`、`_temp/real-mixed-plan-batch-1798848571-18/`、`_temp/real-mixed-plan-batch-1798848671-19/`。5/5批次的三个子任务均完成，15/15子任务Grade为`accepted`，15/15目标文件内容正确，未观察到Provider容量错误、传输错误或超时。第13、15、17次最终Goal为`completed/done/verified`。第18、19次最终保持`paused/verification/awaiting_engineer_batch`，原因是父任务SQLite代次仍为2，而提案Bundle代次为1，导致安全合并门拒绝覆盖父级状态。
+- **新增认识**　混合读写批次的工程师执行、路径隔离和子级BinaryGrade在真实SVIP上可复现，但父级Goal自动合并不是稳定的5/5。失败样本不是Provider容量失败，也不是子任务工具失败，而是父级任务代次竞态或持久化绑定不一致。立即`recover`有时早于后台父线程落账，等待后台空闲也不能修复代次不一致样本。
+- **取舍与后续**　本轮不放宽代次校验、不复制子级Grade冒充父级Grade，也不把手动调用内部finalizer算作通过。下一步只针对“父任务代次1提案在启动后变为2，但批次已完成”的最小状态转换补离线回归，再用同一夹具复测5次。Provider容量失败若出现，只单独标记为环境失败，不写入OI能力分数。
+- **适用边界**　这是5次真实SVIP、一个父任务加三个写工程师的Web混合批次，尚未覆盖跨进程Goal恢复、上下文80%接管、Provider缓存句柄复用和长时压力。临时夹具及原始日志保留在`_temp`，不进入提交。
