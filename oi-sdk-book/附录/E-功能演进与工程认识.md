@@ -7214,3 +7214,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **Token与判定**　20个receipt累计Token为94505，累计请求尝试46次，平均每批18901 Token。五次批次Token分别为20391、18437、20036、17051和18590。按本夹具的Binary Rubric，工程师完成和工具成功均为20/20。Provider usage字段可复算，未把不可观察的内部缓存计费写入结论。
 - **消融证据与保留理由**　A为此前未完成的同夹具探针记录，B为SVIP恢复后同条件五次复跑。B证明当前模型、Prompt版本、预算和四文件夹具下，顾问分解、稀疏ContextHandoff、审批、并行工程师、工具证据和Binary Grade可以连续贯通五次。没有修改生产代码，本条只更新真实证据账本。
 - **适用边界**　本批次未触发80%上下文压缩或跨模型缓存句柄复用，未做独立操作系统进程强杀恢复，也未比较Astra与Fable。五次没有Provider容量失败，因此没有可剔除样本；后续若出现容量或网关错误，必须按错误类别单独记录，不能算作OI能力结论。该结果不外推所有长任务、连续多代重规划或跨文件JSON/SQLite原子性。
+
+### 2027-01-02：80%上下文接管五次复跑暴露重复摘要闭环
+
+- **原始问题**　此前仅有一次窄窗口接管复测完成，不能说明接管在真实模型波动下稳定收敛。需要在SVIP恢复后按同一夹具重复五次，并区分Provider容量失败与OI控制面行为。
+- **固定条件**　复用`_temp/real_svip_compaction_handoff_stop_probe.py`，同一三个只读授权文件、DeepSeek顾问、Fable工程师`claude-fable-5-2`、`model_prompt.fable.privacy_first@1`、`context_window=1600`、`compact_budget=1280`和90秒上限。原始目录为`_temp/real-compaction-handoff-stop-probe-{6..10}`，stdout分别由运行器输出保留。
+- **真实SVIP证据**　5/5请求均完成传输，没有`PROVIDER_CONTENT_FILTER`、`MODEL_REFUSAL`、`TRANSPORT_ERROR`或容量错误。5/5均确认过Handoff，但最终状态均为`paused/context_handoff_repeated_digest`，没有一个进入`completed/verified`。每次都观察到2至5次重复的`context_compacted`与后续模型请求，最后由重复摘要保护停机，未发生无限运行。
+- **消融结论**　A为当前实现，保留重复摘要闭锁。B若移除该闭锁会重新产生连续Handoff循环，历史probe-1至probe-4已给出7至10次Handoff的反例。因此当前闭锁必须保留。当前缺口不是“是否停机”，而是顾问/工程师在摘要不变时没有安全的下一步路由，不能把同一摘要继续投递给同一模型。
+- **设计决策**　本轮不修改生产代码。下一项应在Goal控制面增加受约束的`CAPABILITY_GAP`或重新规划入口，要求生成新的、可验证且不重复的IntentSlice后才允许继续；不能自动改写目的、拆题绕过拒答或无条件切换模型。没有新摘要时应继续停在可恢复状态。
+- **适用边界**　该批次证明真实SVIP下接管闭锁的稳定性边界，不证明Provider缓存句柄迁移、跨模型缓存复用、完整率或Token收益。Astra未参与本批次，跨模型切换和独立进程恢复仍未验证。
