@@ -7361,3 +7361,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融结论**　A为把文件存在直接当作成功，可能重复执行或遗漏写入是否完整。B为当前实现，写工具强杀后先保留副作用证据并进入对账闭锁，恢复必须经过合同和任务代次检查。真实证据支持保留B的安全行为。
 - **排除样本**　`post`模式原始目录为`_temp/real-svip-write-kill-post-20270102-122533`，未触发`sqlite_commit_done`钩子，不能证明SQLite提交后的强杀，已排除，不计入能力结论。
 - **适用边界**　本次只验证写工具执行中强杀后的安全停机，不证明人工对账后可以完成恢复，也未覆盖SQLite提交完成后的操作系统级强杀、跨进程并发写入和多次恢复。
+
+### 2027-01-02：空投影检查点对账修复后的真实写工具复验
+
+- **原始问题**　真实写工具夹具曾出现持久化状态和SQLite任务均已完成，但旧的`goal.json`仍保留空`checkpoint_ref`，重启对账把这一隐式初始值误判为冲突，导致完成Goal被降级为失败投影。
+- **最小实现**　复用现有`_reconcile_goal_projection`对账路径，仅在投影检查点为空、持久化Goal和SQLite任务检查点均非空且一致时，将空值视为隐式初始投影。任一非空检查点冲突仍保持`checkpoint_ref_mismatch`闭锁。新增回归覆盖空投影补齐，未改变非空冲突语义。
+- **真实SVIP证据**　固定同一DeepSeek顾问、Astra工程师、写入授权、工具集合和验收标准，运行目录为`_temp/real-write-goal-verified-20270102-r1`至`r5`。5/5均由真实工具写入授权文件，5/5`goal-state.json`和`goal.json`为`completed/done/verified`，5/5 SQLite任务为`completed`，三处检查点均为`7`，结果文件均为`OI_WRITE_AUTHORIZED`。此前v2/v3的输出截断样本没有计入能力结论。
+- **消融结论**　A为保留空投影误判，真实写入完成后会因`checkpoint_ref_mismatch`错误降级；B为只放行一致的隐式空值，五次真实运行均完成且保留非空冲突闭锁。收益来自投影对账修正，不是模型能力或Provider容量变化。
+- **适用边界**　本批次验证同一进程夹具产生的正常写入完成和重启投影对账，不覆盖SQLite提交中间强杀、跨进程同时修复同一投影或Provider缓存句柄迁移。输出截断属于Provider/model运行时样本，单独排除，不能作为OI能力失败。
