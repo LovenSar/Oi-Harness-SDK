@@ -7386,3 +7386,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **消融证据**　A为旧适配器，活动bash不观察运行时取消，工具返回前无法结束。B为当前适配器，新增活动`sleep`取消夹具，验证取消后在5秒内结束、保留`cancel-tail`输出、返回`cancelled`且collector只记录一次。`test_longhaul_transport.py`为20 passed，`py_compile`和`git diff --check`通过。
 - **新增认识**　长程deadline是协作取消信号，不能只在模型请求层实现。工具适配器必须显式接收该信号，否则Goal状态虽最终正确，实际墙钟和资源占用仍可能失控。取消结果单独分桶为`cancelled`，不计为启动失败或无效工具调用。
 - **适用边界**　当前定向实测在Windows完成，POSIX进程组逻辑仅完成代码审查，尚未在Linux运行。该修复尚未重新完成五次或两小时真实SVIP长跑，不能据此宣称长程稳定性已通过。
+
+### 2027-01-02：工具取消修复后的真实SVIP短时复验
+
+- **固定条件**　复用`longhaul_driver.py`的同口径夹具，模型为`deepseek-v4.1-flash-1214`，上下文窗口5000、单次输出上限8192、最小上下文输出512、预灌12000字符、续作上限2次、校准上限90秒。凭据只从SVIP环境变量加载。
+- **真实证据**　原始目录为`_temp/longhaul-threshold512-current-cancelled-20270102`。运行81.977秒，2个beat、12轮、14次工具调用，工具失败0次、无效调用0次；触发9次压缩，其中4次有效；SQLite完整性为`ok`，事件序号连续且无重复调用ID。最终以`runtime_incomplete/length`收口，输入Token总计40258，输出Token总计5510。
+- **新增认识**　修复后真实长程夹具可以在模型输出长度终止前保持工具和压缩链路连续，未再出现此前工具阶段长时间占用后才收口的样本。本轮模型没有发起长时间bash，因此没有直接观测运行时取消中断活动bash。
+- **适用边界**　本条是一次真实SVIP短时复验，不是五次重复或两小时稳定性验收；`length`终止仍未解决，Provider缓存复用、长程完成率和跨模型接管仍未核定。取消行为的直接证据来自Windows离线活动bash测试，POSIX分支未实测。
