@@ -7447,3 +7447,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：恢复仍保持显式参数和默认关闭，不把“未触发恢复”当作失败，也不把校准截止当作任务完成。后续若要评估收益，必须延长固定运行窗口并绑定明确的任务完成判据。
 - 消融证据：低预算同夹具批次在预算门前停止且恢复为0，高预算五次中恢复为2/5。当前只证明预算调整改变了可观察路径，尚未证明恢复提高完成率或降低Token。
 - 适用边界：五次均以`calib_complete`结束，没有两小时长程完成样本，不能外推长程稳定性。原始证据位于`_temp/longhaul-threshold512-incomplete-recovery2-budget120k-20270102*`五个目录。
+
+### 2027-01-02：当前HEAD多进程强杀恢复复验
+
+- 原始问题：Goal/SQLite崩溃恢复虽然已有历史长跑证据，但需要在包含近期截断恢复改动的当前HEAD重新验证。
+- 原有认识：历史强杀夹具曾覆盖多种崩溃点，但不能直接代表当前源码状态。
+- 新增认识：当前HEAD运行`soak_crash.py --mode rehearsal --rounds 60 --crashes 8 --seed 20270102`，60轮全部完成，8次强杀均恢复成功，最终轮次为60、会话状态为`idle`，恢复延迟约0.662至0.712秒。A、B、D走条件复位，C类进入对账后收口。
+- 设计决策：继续复用现有SQLiteRuntimeStore、Journal和恢复入口，不新增第二套崩溃账本。C类不强行伪装成普通复位，保留`needs_reconciliation`并由确定性对账收口。
+- 消融证据：该批次是当前HEAD的恢复复验，未改变生产代码。证据文件为`_temp/goal-crash-rehearsal-20270102/evidence.json`，`blocked=false`，`recovery_ok`为8/8。
+- 适用边界：该夹具使用离线探针工具，不调用真实SVIP模型，不能证明模型请求中断后的业务完成率，也不能证明两小时长程任务成功。
