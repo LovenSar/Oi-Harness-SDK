@@ -7123,3 +7123,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **定向证据**　复核`test_engineer_envelope.py`、`test_web_chat_subagent_async.py`、`test_web_chat_goal_svip.py`及Prompt registry测试，覆盖缺失、篡改、模型错配、模板错配、恢复身份变化和旧Envelope兼容。当前没有发现可由新增生产代码修复的缺口。
 - **设计决策**　本轮不新增Prompt registry、Envelope字段或第二套运行时校验。旧Envelope无profile仍作为显式兼容边界，新的contract-bound engineer runtime已经拒绝缺失profile。`applicable_samples`和`runtime_config_ref`通过profile精确字典匹配参与校验与持久化，不重复增加透传层。
 - **适用边界**　该审计证明离线契约闭环，不等于三模型真实SVIP效果已经重新测量。真实模型性能、拒答分类和Prompt A/B仍需按固定夹具单独验证。
+
+### 2027-01-02：工程师Prompt profile与多Bundle写入真实SVIP五次复测
+
+- **验证目的**　Prompt profile契约审计完成后，复用既有两工程师Web写入夹具，确认真实SVIP运行时确实携带并持久化Astra工程师profile，而不是只在离线对象中通过。
+- **固定口径**　每次使用同一SVIP配置、`model_prompt.astra.authorization_first`版本6、两个互不冲突的新建文件、相同工具白名单和Binary Rubric。每个工程师只允许一次`write_file`，宿主按文件内容和批次Grade验收。
+- **真实证据**　原始日志位于`_temp/continuation-real-svip-20270102-084926/`，共5次。5/5启动成功，5/5批次为`completed`，10/10工程师为`completed`，10/10Grade为`accepted`，10/10文件标记正确，10/10批次子记录保存`model_prompt.astra.authorization_first`、版本`6`及模板SHA-256。5次均有2次人工审批回执，工具均为`write_file`。
+- **新增认识**　Prompt profile的Envelope绑定、子任务运行和批次持久化在真实SVIP路径上闭环可见。该批次只验证两工程师写入与profile落账，不外推到顾问重规划、跨进程接管或长会话上下文切换。
+- **证据边界**　该夹具输出没有完整的输入/输出/总Token字段，因此不报告Token成本或速度收益。日志只作为本批完成率、工具调用和profile持久化证据，Provider容量失败没有样本。
