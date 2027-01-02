@@ -7345,3 +7345,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **验证结果**　预算修订定向回归覆盖持久化失败和恢复启动失败，两条路径均恢复原Goal状态且不启动新任务。`test_process_crashes.py`为3 passed，`test_web_goal_persistence.py -k "budget or recovery"`为2 passed。此前跨进程预算合同审计为9 passed、3 subtests passed，组合证据表明缺失或篡改预算合同会被拒绝。
 - **新增认识**　预算修订必须先保存旧Goal快照，再做一次条件持久化，恢复启动失败时还要回写旧投影。JSON投影、SQLite任务和预算历史不能由任何单独文件充当权威来源。当前离线崩溃与回滚边界已通过，未发现生产缺口。
 - **适用边界**　本条没有真实SVIP请求，也未覆盖Provider请求正在进行时的强杀、预算修订提交中间的操作系统级强杀、跨进程同时修订或连续多次修订。上述边界仍不能写成已验证能力。
+
+### 2027-01-02：真实SVIP工具执行强杀后的安全恢复边界
+
+- **固定条件**　复用`_temp/real_svip_goal_tool_kill.py`，DeepSeek通过SVIP真实发起只读`read_file`，夹具在工具开始后延迟执行并强杀子进程。工作区只包含授权文件，工程师工具和路径白名单保持不变。
+- **真实证据**　原始摘要为`_temp/real-svip-goal-force-kill-20270102-122253/summary.json`。`tool_started=true`、`child_ready=true`、`killed=true`，说明强杀发生在真实工具阶段。重启后Goal为`needs_reconciliation`，恢复返回`ok=true`但保持对账状态，原因包含`task_generation_mismatch`和`pending_task_start_requires_reconciliation`。没有自动继续执行未确认的工具结果。
+- **继续路径**　复用同一夹具加入`continue_after_reconciliation`，原始摘要为`_temp/real-svip-goal-force-kill-20270102-122326/summary.json`。显式确认仍因`reconciliation_binding_mismatch`被拒绝，旧代次工程师合同没有被强行放行。该失败是安全门禁结果，不是Provider容量、模型拒答或工具传输错误。
+- **消融结论**　A为不做恢复门禁时可能继续旧代次工具，存在重复副作用风险。B为当前实现，强杀后先进入`needs_reconciliation`，合同代次不一致时拒绝继续。真实SVIP证据支持保留这一闭锁，不能为了提高恢复率而放宽代次绑定。
+- **适用边界**　本次验证了真实工具阶段强杀和安全停机，没有证明人工生成正确对账证据后可以完成恢复，也未覆盖写工具、Provider请求中断、预算修订中间强杀或跨进程并发恢复。
