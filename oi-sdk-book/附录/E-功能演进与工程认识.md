@@ -7231,3 +7231,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小实现**　允许显式`handoff_replan`经过重复摘要状态，但在提案形成前强制校验每个新Bundle的generation为旧代次加一、Goal目标、授权路径、禁止事项和验收标准完全相同，Intent与Envelope哈希均变化，且ContextHandoff摘要哈希不得复用旧值。失败返回`handoff_replan_same_digest`，不写入proposal。通过后仍只生成`pending`提案，必须走现有审批/CAS采纳，不能直接运行。
 - **消融证据**　A为旧路径，重复摘要请求直接返回`handoff_replan_not_available`。B为当前路径，新增同摘要回归确认无proposal，新摘要Bundle回归确认生成generation=2的pending proposal且`execution_started=false`；未改变`MODEL_REFUSAL`和`PROVIDER_CONTENT_FILTER`在AdvisorPlanService中的拒绝路由。相关Goal Web测试363项通过，`arch_guard.py` 7/7，`git diff --check`通过。
 - **适用边界**　当前只完成离线控制面门禁，未宣称新摘要一定能由真实模型生成或接管后完成。拒答、Provider过滤、任务目的改写、授权扩大、禁止项减少和无条件换模型仍被拒绝；真实SVIP重规划五次验证留待下一轮。
+
+### 2027-01-02：显式重规划真实SVIP五次验收的格式边界
+
+- **真实夹具**　复用`_temp/run_web_goal_handoff_replan_svip_5x.py`，固定DeepSeek顾问、Astra工程师Profile、同一只读授权文件、同一已确认暂停Handoff、同一30k顾问Token预算和HTTP Web入口。原始批次为`_temp/real-web-goal-replan-svip-5x-20270102-103346/summary.json`。
+- **结果**　5/5请求均有真实SVIP响应，均返回`HTTP 400`，没有Provider容量、过滤、拒答或传输错误。五份原始响应都是合法JSON，但均省略顶层`goal_id`，因此被现有严格解析门分类为`FORMAT_ERROR / advisor_plan_schema_invalid`，没有写入proposal，也没有启动工程师执行。
+- **结论**　新`handoff_replan`安全门已被真实请求触达，但这批样本不能证明新摘要能生成或采纳。失败归因是顾问输出协议，不是OI工具调用失败，也不是Provider容量失败。宿主持有当前Goal绑定值，是否能在不放宽目标、授权和代次校验的前提下对缺失回显做确定性补齐，需要单独的A/B实验，不能在本条中推断收益。
+- **适用边界**　本批次未改变生产代码，不计算重规划完成率，不把5次格式失败写成模型能力结论。后续若研究补齐，必须保留原始响应、记录`FORMAT_ERROR`来源，并验证篡改`goal_id`或`generation`仍被拒绝。
