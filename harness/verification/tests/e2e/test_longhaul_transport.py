@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 import pytest
 
 import longhaul_driver as driver
-from oi_core.contracts import ModelRequestContext
+from oi_core.contracts import ModelRequestContext, RunStatus
 from oi_core.errors import ModelErrorKind, ModelRequestError
 
 
@@ -36,17 +36,20 @@ def test_context_window_argument_defaults_and_overrides():
     assert default_args.model_output_tokens == 4096
     assert default_args.minimum_context_output_tokens is None
     assert default_args.max_output_continuations == 2
+    assert default_args.max_incomplete_recoveries == 0
 
     custom_args = driver._parse_args([
         "--run-dir", "unused", "--context-window-tokens", "4096",
         "--model-output-tokens", "8192",
         "--minimum-context-output-tokens", "256",
         "--max-output-continuations", "4",
+        "--max-incomplete-recoveries", "3",
     ])
     assert custom_args.context_window_tokens == 4096
     assert custom_args.model_output_tokens == 8192
     assert custom_args.minimum_context_output_tokens == 256
     assert custom_args.max_output_continuations == 4
+    assert custom_args.max_incomplete_recoveries == 3
 
 
 @pytest.mark.parametrize("value", ["-1", "not-an-int"])
@@ -54,6 +57,13 @@ def test_max_output_continuations_rejects_invalid_values(value):
     with pytest.raises(SystemExit):
         driver._parse_args(["--run-dir", "unused",
                             "--max-output-continuations", value])
+
+
+@pytest.mark.parametrize("value", ["-1", "not-an-int"])
+def test_max_incomplete_recoveries_rejects_invalid_values(value):
+    with pytest.raises(SystemExit):
+        driver._parse_args(["--run-dir", "unused",
+                            "--max-incomplete-recoveries", value])
 
 
 def test_run_driver_passes_continuations_to_parent_and_child_runtimes():
@@ -209,6 +219,131 @@ def _install_responses(monkeypatch, responses):
 
     monkeypatch.setattr(driver.urllib.request, "urlopen", urlopen)
     return requests
+
+
+def _fake_run_result(status, *, error="", error_kind=""):
+    return SimpleNamespace(
+        status=status,
+        turns=1,
+        error=error,
+        error_kind=error_kind,
+        retryable=False,
+        request_attempts=1,
+        run_id=f"run-{status.value}",
+        tool_calls=(),
+        tool_results=(),
+    )
+
+
+def _run_driver_with_fake_results(monkeypatch, tmp_path, results, max_recoveries):
+    result_iter = iter(results)
+    load_calls = []
+
+    def load_messages_for_resume(session_id):
+        load_calls.append(session_id)
+        return [{"role": "system", "content": "persisted"}]
+
+    store = SimpleNamespace(
+        get_session=lambda session_id: None,
+        create_session=lambda *args, **kwargs: None,
+        load_messages_for_resume=load_messages_for_resume,
+        close=lambda: None,
+    )
+    collector = SimpleNamespace(
+        probe_pending=False,
+        probe_text="",
+        current_beat=0,
+        store=None,
+        session_id="",
+        handle_event=lambda *args, **kwargs: None,
+        capture_response=lambda *args, **kwargs: None,
+        finalize_beat=lambda *args, **kwargs: None,
+    )
+
+    class _Runtime:
+        instances = []
+
+        def __init__(self, model, executor, messages, **kwargs):
+            self.messages = messages
+            self.session_id = kwargs["session_id"]
+            self.request_budget = kwargs["request_budget"]
+            self.deadline = kwargs["deadline"]
+            type(self).instances.append(self)
+
+        def run(self):
+            try:
+                return next(result_iter)
+            except StopIteration as exc:
+                raise AssertionError("fake runtime was called too many times") from exc
+
+    def _workspace_factory(root):
+        notes = root / "notes"
+        notes.mkdir(parents=True, exist_ok=True)
+        return {"notes": notes}
+
+    monkeypatch.setattr(driver, "_resolve_svip_config",
+                        lambda args: (TEST_ENDPOINT, TEST_MODEL, TEST_API_KEY))
+    monkeypatch.setattr(driver, "check_endpoint", lambda *args: None)
+    monkeypatch.setattr(driver, "build_workspace", _workspace_factory)
+    monkeypatch.setattr(driver, "SQLiteRuntimeStore", lambda path: store)
+    monkeypatch.setattr(driver, "EventCollector", lambda run_dir: collector)
+    monkeypatch.setattr(driver, "AgentRuntime", _Runtime)
+    monkeypatch.setattr(driver, "LonghaulToolExecutor", lambda *args, **kwargs: object())
+    monkeypatch.setattr(driver, "snapshot_tool_state", lambda: {})
+    monkeypatch.setattr(driver, "_integrity_check", lambda *args: {"ok": True})
+    monkeypatch.setattr(driver, "summarize_run", lambda *args: {"notes": 0})
+    monkeypatch.setattr(driver, "_backfill_note_path", lambda *args: None)
+
+    args = driver._parse_args([
+        "--run-dir", str(tmp_path), "--probe-interval", "100",
+        "--max-incomplete-recoveries", str(max_recoveries),
+    ])
+    code = driver.run_driver(args)
+    termination = json.loads(
+        (tmp_path / "termination.json").read_text(encoding="utf-8"))
+    return code, termination, load_calls, _Runtime.instances
+
+
+def test_incomplete_recovery_stops_after_configured_limit(monkeypatch, tmp_path):
+    results = [
+        _fake_run_result(RunStatus.INCOMPLETE, error="length"),
+        _fake_run_result(RunStatus.INCOMPLETE, error_kind="output_truncated"),
+        _fake_run_result(RunStatus.INCOMPLETE, error="max_tokens"),
+    ]
+    code, termination, load_calls, runtimes = _run_driver_with_fake_results(
+        monkeypatch, tmp_path, results, max_recoveries=2)
+
+    assert code == 3
+    assert termination["reason"] == "runtime_incomplete"
+    assert termination["incomplete_recoveries_used"] == 2
+    assert termination["max_incomplete_recoveries"] == 2
+    assert termination["beat_count"] == 3
+    assert load_calls == ["longhaul-session"] * 3
+    assert len(runtimes) == 3
+    assert len({id(runtime.request_budget) for runtime in runtimes}) == 1
+    assert len({runtime.session_id for runtime in runtimes}) == 1
+    assert len({runtime.deadline for runtime in runtimes}) == 1
+
+
+def test_non_truncated_incomplete_error_does_not_recover(monkeypatch, tmp_path):
+    results = [
+        _fake_run_result(
+            RunStatus.INCOMPLETE,
+            error="provider refused the response",
+            error_kind="MODEL_REFUSAL",
+        ),
+        _fake_run_result(RunStatus.COMPLETED),
+    ]
+    code, termination, load_calls, runtimes = _run_driver_with_fake_results(
+        monkeypatch, tmp_path, results, max_recoveries=2)
+
+    assert code == 3
+    assert termination["reason"] == "runtime_incomplete"
+    assert termination["incomplete_recoveries_used"] == 0
+    assert termination["max_incomplete_recoveries"] == 2
+    assert termination["beat_count"] == 1
+    assert load_calls == ["longhaul-session"]
+    assert len(runtimes) == 1
 
 
 def test_limited_model_call_retries_once_and_reserves_each_request(monkeypatch):

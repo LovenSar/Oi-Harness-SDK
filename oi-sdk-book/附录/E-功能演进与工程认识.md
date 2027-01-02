@@ -7414,3 +7414,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　运行177.54秒后以`runtime_incomplete/length`提前终止，没有达到2小时。期间完成1个beat、11轮、19次工具调用，工具失败0次、无效调用0次；未触发上下文压缩或模型接管。Prompt峰值9986，末首比10.66。SQLite完整性为`ok`，32条会话记录序号连续，无重复调用ID。
 - **新增认识**　当前正式长跑的首要瓶颈是模型输出长度和上下文增长，不是Provider容量、工具执行或SQLite持久化。短时链路虽能连续执行19次工具，但在进入压缩阈值前就因`length`终止，现有80%接管能力没有被触达。
 - **适用边界**　本次是一次正式两小时口径的失败复核，不是稳定性通过；没有Provider容量错误可剔除，也没有证据证明压缩或缓存交接在该任务中工作。下一步应针对输出长度和上下文增长做单因素实验，不能直接放宽Goal完成判定。
+
+### 2027-01-02：长程模型输出截断的有界外层恢复契约
+
+- **原始问题**　正式两小时夹具在177.54秒因`runtime_incomplete/length`终止。内核已经完成单个Runtime内的输出升级和续作，但长程driver在Runtime返回`INCOMPLETE`后立即结束，未把同一SQLite会话交给下一代Runtime继续。
+- **最小实现**　只在`longhaul_driver.py`增加显式参数`--max-incomplete-recoveries`，默认值为0保持旧行为。只有状态为`INCOMPLETE`、错误明确为`length`、`max_tokens`或`output_truncated`、没有未知工具副作用且未到deadline时，才复用同一session、SQLite账本、父预算和deadline进入下一beat。拒答、Provider过滤、传输/模型错误、预算、审批、取消、deadline和未知副作用均不恢复。
+- **消融证据**　新增离线夹具验证恢复上限为2时只启动3个beat、复用同一session和父预算，第三次截断后停止；`MODEL_REFUSAL`样本不恢复。定向测试为24 passed，输出截断相邻回归合计30 passed，架构守卫7/7通过。
+- **新增认识**　输出截断是可受控的模型不完整状态，和拒答、过滤及副作用不确定状态不同。外层恢复必须显式限次并保留同一持久化账本，不能通过无限重试掩盖模型能力缺口。默认关闭恢复，先用真实SVIP单因素验证收益。
+- **适用边界**　本条目前只有离线恢复证据，尚未用`--max-incomplete-recoveries>0`完成真实SVIP五次或两小时复验。恢复后是否能触发压缩、接管并最终完成仍未核定。

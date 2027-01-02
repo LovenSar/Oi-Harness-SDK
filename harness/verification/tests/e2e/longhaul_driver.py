@@ -54,6 +54,7 @@ from oi_core.contracts import (  # noqa: E402
     ModelRequestContext,
     ModelResponse,
     RuntimeEvent,
+    RunStatus,
     ToolCall,
     ToolResult,
 )
@@ -1509,6 +1510,7 @@ def run_driver(args: argparse.Namespace) -> int:
         model_output_tokens = int(args.model_output_tokens)
         minimum_context_output_tokens = args.minimum_context_output_tokens
         max_output_continuations = getattr(args, "max_output_continuations", 2)
+        max_incomplete_recoveries = getattr(args, "max_incomplete_recoveries", 0)
         if context_window_tokens < 1:
             raise RuntimeError("--context-window-tokens must be positive")
         if model_output_tokens < 1 or model_output_tokens > MAX_MODEL_TOKENS:
@@ -1520,6 +1522,10 @@ def run_driver(args: argparse.Namespace) -> int:
                 or max_output_continuations < 0):
             raise RuntimeError(
                 "--max-output-continuations must be a non-negative integer")
+        if (type(max_incomplete_recoveries) is not int
+                or max_incomplete_recoveries < 0):
+            raise RuntimeError(
+                "--max-incomplete-recoveries must be a non-negative integer")
     except RuntimeError as exc:
         print(f"[LONGHAUL] {exc}", file=sys.stderr)
         return 2
@@ -1531,7 +1537,12 @@ def run_driver(args: argparse.Namespace) -> int:
     try:
         check_endpoint(endpoint, model_name, api_key)
     except (ModelRequestError, SystemExit) as exc:
-        termination = {"reason": "endpoint_unavailable", "error": str(exc)}
+        termination = {
+            "reason": "endpoint_unavailable",
+            "error": str(exc),
+            "incomplete_recoveries_used": 0,
+            "max_incomplete_recoveries": max_incomplete_recoveries,
+        }
         if isinstance(exc, ModelRequestError):
             termination.update(error_kind=exc.kind.value, status_code=exc.status_code,
                                retry_after=exc.retry_after)
@@ -1648,6 +1659,7 @@ def run_driver(args: argparse.Namespace) -> int:
 
         beat = 0
         total_turns = 0
+        incomplete_recoveries_used = 0
         termination: dict[str, Any] = {}
         while True:
             if time.monotonic() >= runtime_deadline:
@@ -1697,6 +1709,12 @@ def run_driver(args: argparse.Namespace) -> int:
                 termination = {"reason": deadline_reason, "run_id": result.run_id,
                                "error_kind": "deadline_exceeded"}
                 break
+            if (result.status is RunStatus.INCOMPLETE
+                    and _is_output_truncation_result(result)
+                    and time.monotonic() < runtime_deadline
+                    and incomplete_recoveries_used < max_incomplete_recoveries):
+                incomplete_recoveries_used += 1
+                continue
             if result.status.value not in {"completed", "max_turns"}:
                 termination = {
                     "reason": f"runtime_{result.status.value}",
@@ -1730,6 +1748,8 @@ def run_driver(args: argparse.Namespace) -> int:
             "endpoint": endpoint,
             "context_window_tokens": context_window_tokens,
             "calib_seconds": args.calib_seconds,
+            "incomplete_recoveries_used": incomplete_recoveries_used,
+            "max_incomplete_recoveries": max_incomplete_recoveries,
             "summary": summary,
         })
 
@@ -1782,6 +1802,40 @@ def _non_negative_int(value: str) -> int:
     return parsed
 
 
+_INCOMPLETE_RECOVERY_MARKERS = frozenset({
+    "length", "max_tokens", "output_truncated",
+})
+_INCOMPLETE_RECOVERY_DENY_MARKERS = frozenset({
+    "approval", "budget", "cancel", "connection", "content_filter", "context",
+    "deadline", "model_error", "permission", "refusal", "runtime_error", "server",
+    "side_effect_unknown", "timeout", "transport", "unknown", "window",
+})
+
+
+def _normalize_error_marker(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower()).strip("_")
+
+
+def _is_output_truncation_result(result: Any) -> bool:
+    """Only allow outer recovery for an explicit model output truncation."""
+    status = getattr(result, "status", None)
+    if getattr(status, "value", status) != RunStatus.INCOMPLETE.value:
+        return False
+    if any(getattr(item, "side_effect_unknown", False)
+           for item in (getattr(result, "tool_results", ()) or ())):
+        return False
+
+    error_kind = _normalize_error_marker(getattr(result, "error_kind", ""))
+    error = _normalize_error_marker(getattr(result, "error", ""))
+    if any(marker in error for marker in _INCOMPLETE_RECOVERY_DENY_MARKERS):
+        return False
+    if error_kind:
+        return error_kind in _INCOMPLETE_RECOVERY_MARKERS
+    if error in _INCOMPLETE_RECOVERY_MARKERS:
+        return True
+    return bool(re.match(r"^output(?:_was)?_truncated(?:_|$)", error))
+
+
 def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="LONGHAUL real-model long-run driver")
     parser.add_argument("--run-dir", required=True)
@@ -1817,6 +1871,9 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--max-output-continuations", type=_non_negative_int,
                         default=2,
                         help="每个AgentRuntime允许的截断续作次数；默认2")
+    parser.add_argument("--max-incomplete-recoveries", type=_non_negative_int,
+                        default=0,
+                        help="外层while允许的模型输出截断恢复次数；默认0")
     return parser.parse_args(argv)
 
 
