@@ -11044,7 +11044,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                                      **gap, "recovery": "history_reload"}
                         body = json.dumps(gap_event, ensure_ascii=False).encode("utf-8")
                         if not goal_only or "event_gap" in GOAL_EVENT_KINDS:
-                            event_id = current.hub.event_id(gap["oldest_sequence"]).encode("ascii")
+                            event_id = current.hub.event_id(
+                                gap["oldest_sequence"] - 1).encode("ascii")
                             self.wfile.write(b"id: " + event_id + b"\n")
                             self.wfile.write(b"data: " + body + b"\n\n")
                         self.wfile.flush()

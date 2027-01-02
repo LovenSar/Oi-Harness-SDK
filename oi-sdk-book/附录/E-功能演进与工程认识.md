@@ -7187,3 +7187,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　定向测试`test_ui_event_transaction_kill_does_not_leak_uncommitted_sequence`通过，子进程退出码为137，强杀后读取结果仅含已提交seq1，后续追加返回seq2。`test_web_chat_files.py`完整测试最终为15 passed。`arch_guard.py`与`git diff --check`作为本次交付检查项执行。
 - **新增认识**　SQLite事务回滚边界可以阻止未提交的`ui_events`行进入新连接可见结果，序号由已提交最大值重新计算，不会因事务中间强杀留下seq2空洞。该证据依赖SQLite WAL和现有事务封装，不宣称跨文件原子事务或断电级持久性。
 - **适用边界**　本条覆盖单次OS级进程强杀发生在单个`ui_events`事务中间，尚未覆盖断电或内核崩溃、多个事务同时强杀、网络半断、窗口溢出及更高并发压力。
+
+### 2027-01-02：Goal-only SSE窗口溢出缺口回归
+
+- **原始问题**　Goal-only SSE已有跨进程、重启和并发证据，但尚未验证有界EventHub窗口溢出时，旧游标能否先收到缺口通知，再从最老Goal事件恢复，且普通事件不会混入。
+- **最小实现**　复用现有`gap_info`、`event_gap`和`history_reload`路径，补充`EventHub(limit=2)`夹具并让 synthetic SSE `id`对应`oldest_sequence - 1`，随后从`oldest_sequence`恢复；没有新增事件账本。
+- **离线证据**　定向测试`test_http_goal_sse_window_gap_reloads_history_from_old_cursor`通过。首帧为`kind=event_gap`、`event_gap=true`、`recovery=history_reload`、`oldest_sequence=2`且id为seq1，随后收到id和数据序号均为seq2的Goal事件；追加普通`log`事件后，流中未出现该普通事件。
+- **新增认识**　Goal-only流在有界窗口丢失旧序号时，可以用缺口帧明确要求历史重载，并从窗口最老序号继续投递。普通事件仍由Goal事件类型过滤，不应作为恢复数据交给Goal消费者。
+- **适用边界**　本条是单进程离线窗口溢出回归，未覆盖网络断开后的窗口变化、跨进程高并发写入、历史重载接口本身的完整性，也不宣称跨文件原子事务。

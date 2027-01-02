@@ -529,6 +529,94 @@ class WebChatFileContractTests(unittest.TestCase):
                 second_server.server_close()
                 store.close()
 
+    def test_http_goal_sse_window_gap_reloads_history_from_old_cursor(self):
+        """Goal SSE窗口溢出先报告缺口，再从最老Goal事件恢复。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = str(root / "runtime.sqlite3")
+            session_id = "session-goal-sse-window-gap"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session(session_id, {"kind": "goal-sse-window-gap"})
+            for sequence in range(1, 4):
+                store.append_ui_event(session_id, {
+                    "kind": "goal_state",
+                    "goal": {"goal_id": "window-gap-goal", "status": "running"},
+                    "marker": f"goal-{sequence}",
+                })
+            session = _OfflineSession(root)
+            session.session_id = session_id
+            session.store = store
+            session.hub = EventHub(limit=2)
+            session.hub.bind_store(store, session_id)
+            server = serve(session, "127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            response = None
+
+            def read_event():
+                event_id = event = None
+                while True:
+                    line = response.readline().decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        return event_id, event
+                    if line.startswith("id: "):
+                        event_id = line[4:].strip()
+                    elif line.startswith("data: "):
+                        event = json.loads(line[6:])
+
+            try:
+                old_cursor = session.hub.event_id(0)
+                url = (
+                    f"http://127.0.0.1:{server.server_address[1]}"
+                    f"/api/goal/events?cursor={urllib.parse.quote(old_cursor, safe='')}"
+                )
+                response = urllib.request.urlopen(url, timeout=8)
+                gap_id, gap = read_event()
+                recovered_id, recovered = read_event()
+                self.assertEqual(gap["kind"], "event_gap")
+                self.assertEqual(gap_id, session.hub.event_id(1))
+                self.assertTrue(gap["event_gap"])
+                self.assertEqual(gap["recovery"], "history_reload")
+                self.assertEqual(gap["oldest_sequence"], 2)
+                self.assertEqual(recovered_id, session.hub.event_id(2))
+                self.assertEqual(recovered["kind"], "goal_state")
+                self.assertEqual(recovered["seq"], 2)
+                self.assertEqual(recovered["marker"], "goal-2")
+                self.assertEqual(
+                    [int(gap_id.rsplit(":", 1)[1]),
+                     int(recovered_id.rsplit(":", 1)[1])],
+                    [1, 2],
+                )
+
+                response.fp.raw._sock.settimeout(0.5)
+                store.append_ui_event(session_id, {
+                    "kind": "log",
+                    "marker": "ordinary-must-not-mix",
+                })
+                ordinary = []
+                deadline = time.monotonic() + 1.5
+                while time.monotonic() < deadline:
+                    try:
+                        _, event = read_event()
+                    except TimeoutError:
+                        break
+                    if event is not None:
+                        ordinary.append(event)
+                self.assertTrue(ordinary)
+                self.assertNotIn("ordinary-must-not-mix", {
+                    event.get("marker") for event in ordinary
+                })
+                self.assertTrue(all(event.get("kind") == "goal_state"
+                                    for event in ordinary))
+            finally:
+                if response is not None:
+                    response.close()
+                server.shutdown()
+                server.server_close()
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
+                store.close()
+
 
     def test_http_goal_sse_service_interruption_reconnects_after_external_write(self):
         """模拟服务中断并重启后，旧游标重连首帧为外部进程写入的seq2。"""
