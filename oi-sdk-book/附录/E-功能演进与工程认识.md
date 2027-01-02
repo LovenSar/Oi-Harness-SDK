@@ -7329,3 +7329,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实SVIP证据**　有效批次为`_temp/real-web-goal-replan-svip-5x-20270102-121520/summary.json`。5/5先以`BUDGET_EXCEEDED`安全停止，5/5修订请求成功，5/5恢复后最终为`completed/verified`，Binary Grade均为`accepted`。最终总Token为4923、4970、4874、5068和4947，均有完整预算投影、`budget_revision=1`和预算历史。没有Provider容量、过滤、拒答或传输错误。
 - **消融结论**　A为不增长请求次数的修订，生产门禁拒绝，证明预算修订不会绕过增长约束。B为Token和请求次数同时增长的修订，五次都从失败检查点继续完成，证明Goal状态、合同哈希、证据引用和预算修订记录可以一起恢复。收益来自既有预算修订与恢复链路的真实贯通，没有修改生产代码。
 - **适用边界**　本批次覆盖单次预算耗尽后的同进程恢复，不覆盖进程强杀发生在修订提交中间、跨进程同时修订、连续多次预算修订和长会话跨代累计。Provider容量失败仍必须独立分类，不能计入OI能力失败。
+
+### 2027-01-02：预算修订与跨进程恢复边界审计
+
+- **审计问题**　真实SVIP已经证明同进程预算耗尽后可修订并恢复，但跨进程恢复是否会接受被篡改或缺失的工程师预算合同仍需单独核对。
+- **复用证据**　复用现有`_engineer_batch_budget_mismatch`、终端标记提升和Goal恢复路径，没有新增状态机或账本。定向回归覆盖预算合同不一致、预算合同缺失、终端标记提升保留预算以及跨进程多子任务恢复。
+- **验证结果**　`test_web_chat_goal_svip.py -k "recovery_budget_binding or terminal_marker_promotion or revise_budget or cross_process_multi"`为9 passed、3 subtests passed。`test_goal_durable.py -k "budget or process_exit"`为29 passed。恢复路径在预算合同缺失或篡改时拒绝继续，合法合同才允许完成投影。
+- **新增认识**　预算修订记录与工程师批次合同是两个互相绑定的恢复门。只恢复Goal状态而不校验批次预算，会把旧代次或被篡改的子预算重新放行。当前确定性门禁已被离线测试覆盖，真实SVIP跨进程强杀发生在修订提交中间仍未验证。
+- **适用边界**　本条是离线跨进程与崩溃边界审计，不代表真实Provider调用在进程强杀后可继续。仍需后续验证修订提交中间强杀、重启后的预算历史完整性和连续多次修订。
