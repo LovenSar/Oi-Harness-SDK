@@ -7378,3 +7378,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **设计决策**　在`goal_bridge.py`仅新增`PROVIDER_CAPACITY`稳定字符串，将`rate_limit`和`quota_exhausted`路由到`provider_capacity/wait_for_provider_capacity`，不改`ModelErrorKind`和通用持久化协议；在`server.py`补齐安全允许集合、工程师失败投影和优先级，并禁止该分类进入重规划请求。
 - **消融证据**　A为旧映射，`rate_limit`会落到`TRANSPORT_ERROR`且`quota_exhausted`无法形成容量路由；B为本轮定向回归，365个Web Goal本地测试全部通过，覆盖两种容量错误的暂停状态、原始错误码、`run_finished`/Goal route、零模型切换/重试、工程师批次安全投影及投影和durable state恢复；架构守卫7/7通过。
 - **适用边界**　本修复只改变 Web Goal 的稳定分类和安全路由，不改变内核枚举或其他领域响应分类。当前尚未触发真实Provider容量错误，外部容量等待调度和恢复时延仍未验证，仍需由外部等待机制提供。
+
+### 2027-01-02：长程运行时工具取消及时收口
+
+- **原始问题**　真实SVIP长程校准中，运行时90秒deadline已经触发，但正在执行的bash仍按自己的工具时限继续运行，单次工具阶段耗时约316秒，导致deadline只能在工具返回后收口。该现象不是Provider容量错误，而是长程验证适配器没有实现`execute_with_cancel`。
+- **最小实现**　仅在`harness/verification/tests/e2e/longhaul_driver.py`补齐`LonghaulToolExecutor.execute_with_cancel`，把取消句柄传入bash轮询。取消时终止命令树、关闭管道、保留尾部输出并返回`status=cancelled`。普通`execute`、`timeout`和`idle_timeout`语义保持不变；POSIX分支使用独立进程组，Windows继续使用`taskkill /T`路径。
+- **消融证据**　A为旧适配器，活动bash不观察运行时取消，工具返回前无法结束。B为当前适配器，新增活动`sleep`取消夹具，验证取消后在5秒内结束、保留`cancel-tail`输出、返回`cancelled`且collector只记录一次。`test_longhaul_transport.py`为20 passed，`py_compile`和`git diff --check`通过。
+- **新增认识**　长程deadline是协作取消信号，不能只在模型请求层实现。工具适配器必须显式接收该信号，否则Goal状态虽最终正确，实际墙钟和资源占用仍可能失控。取消结果单独分桶为`cancelled`，不计为启动失败或无效工具调用。
+- **适用边界**　当前定向实测在Windows完成，POSIX进程组逻辑仅完成代码审查，尚未在Linux运行。该修复尚未重新完成五次或两小时真实SVIP长跑，不能据此宣称长程稳定性已通过。

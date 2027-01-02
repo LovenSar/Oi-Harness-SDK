@@ -6,6 +6,7 @@ import inspect
 from io import BytesIO
 import json
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -106,6 +107,61 @@ def test_bash_timeout_kills_process_tree_without_hanging(tmp_path):
     assert result.status == "failed"
     assert "timeout" in result.output.lower()
     assert elapsed < 5
+
+
+def test_bash_cancel_stops_active_process_and_preserves_tail(tmp_path):
+    script = tmp_path / "sleep_and_tail.py"
+    script.write_text(
+        "import time\n"
+        "print('cancel-tail', flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+
+    class _Collector:
+        def __init__(self):
+            self.bash = []
+            self.categories = []
+
+        def record_bash(self, *args):
+            self.bash.append(args)
+
+        def record_category(self, *args):
+            self.categories.append(args)
+
+    collector = _Collector()
+    executor = driver.LonghaulToolExecutor(tmp_path, None, collector)
+    cancel_event = threading.Event()
+    call = driver.ToolCall(
+        "cancel-call", "bash",
+        {"command": f'"{sys.executable}" "{script}"',
+         "timeout": 20, "idle_timeout": 20},
+    )
+    result_holder = {}
+
+    def run():
+        result_holder["result"] = executor.execute_with_cancel(call, cancel_event)
+
+    worker = threading.Thread(target=run, daemon=True)
+    started = time.monotonic()
+    worker.start()
+    try:
+        time.sleep(0.4)
+        cancel_event.set()
+        worker.join(timeout=5)
+        elapsed = time.monotonic() - started
+        assert not worker.is_alive()
+        result = result_holder["result"]
+        assert result.status == "cancelled"
+        assert "cancel-tail" in result.output
+        assert elapsed < 5
+        assert len(collector.bash) == 1
+        assert collector.bash[0][3] == "cancelled"
+        assert len(collector.categories) == 1
+        assert collector.categories[0][2] == "cancelled"
+    finally:
+        cancel_event.set()
+        worker.join(timeout=1)
 
 
 def test_context_window_argument_rejects_non_positive(monkeypatch, tmp_path):

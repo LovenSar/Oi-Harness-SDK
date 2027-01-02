@@ -314,12 +314,22 @@ def _kill_tree(proc: subprocess.Popen) -> None:
                 pass
         return
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        pgid = os.getpgid(proc.pid)
+        # 只有独立进程组才能安全地整组终止；异常情况下只杀子进程，
+        # 避免误杀当前进程所在的进程组。
+        if pgid != os.getpgrp():
+            os.killpg(pgid, signal.SIGKILL)
+        else:
+            proc.kill()
     except OSError:
         try:
             proc.kill()
         except OSError:
             pass
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def _clean_env() -> dict[str, str]:
@@ -621,12 +631,19 @@ class LonghaulToolExecutor:
         self._dispatch_count = 0
 
     def execute(self, call: ToolCall) -> ToolResult:
+        return self._execute(call, None)
+
+    def execute_with_cancel(self, call: ToolCall, cancel_event: Any) -> ToolResult:
+        return self._execute(call, cancel_event)
+
+    def _execute(self, call: ToolCall, cancel_event: Any = None) -> ToolResult:
         if call.name == "read_file":
             result = self._read(call)
         elif call.name == "write_file":
             result = self._write(call)
         elif call.name == "bash":
-            result = self._bash(call)
+            result = (self._bash(call, cancel_event)
+                      if cancel_event is not None else self._bash(call))
         elif call.name == "subagent":
             result = self._dispatch(call)
         else:
@@ -646,6 +663,8 @@ class LonghaulToolExecutor:
         launch_failure / path_escape。后四类计入无效调用。"""
         if result.status == "completed":
             return "completed"
+        if result.status == "cancelled":
+            return "cancelled"
         if result.status == "rejected":
             return "rejected"
         out = f"{result.output or ''} {result.error or ''}"
@@ -716,7 +735,7 @@ class LonghaulToolExecutor:
         return ToolResult(call.id, call.name, f"written {target.name}",
                           status="completed", side_effect_unknown=False)
 
-    def _bash(self, call: ToolCall) -> ToolResult:
+    def _bash(self, call: ToolCall, cancel_event: Any = None) -> ToolResult:
         """跑一条 shell 命令，卡死判定看静默时长而不是总时长。
 
         契约：还在持续输出的命令不算卡死，哪怕已经跑过默认时限；只有静默超过
@@ -740,11 +759,21 @@ class LonghaulToolExecutor:
         idle_timeout = int(idle_timeout)
         shell = _shell_argv() + [command]
         started = time.monotonic()
+        popen_kwargs: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+            "cwd": str(self._workspace),
+            "env": _clean_env(),
+        }
+        if sys.platform != "win32":
+            # POSIX 上创建独立会话，保证后续 killpg 只影响当前命令树。
+            popen_kwargs["start_new_session"] = True
         try:
-            proc = subprocess.Popen(
-                shell, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=1,
-                cwd=str(self._workspace), env=_clean_env())
+            proc = subprocess.Popen(shell, **popen_kwargs)
         except OSError as exc:
             return ToolResult(call.id, call.name, f"Error: {exc}",
                               status="failed", side_effect_unknown=False)
@@ -781,6 +810,10 @@ class LonghaulToolExecutor:
             now = time.monotonic()
             with lock:
                 silent_for = now - state["last_output"]
+            if cancel_event is not None and cancel_event.is_set():
+                outcome = "cancelled"
+                decided_at = now - started
+                break
             if now - started >= total_timeout:
                 outcome = "total"
                 decided_at = now - started
@@ -789,7 +822,11 @@ class LonghaulToolExecutor:
                 outcome = "idle"
                 decided_at = now - started
                 break
-            time.sleep(0.25)
+            wait = getattr(cancel_event, "wait", None) if cancel_event is not None else None
+            if callable(wait):
+                wait(0.25)
+            else:
+                time.sleep(0.25)
         elapsed = time.monotonic() - started
         if outcome != "completed":
             _kill_tree(proc)
@@ -804,23 +841,28 @@ class LonghaulToolExecutor:
             text = "".join(chunks)
             last_age = time.monotonic() - state["last_output"]
         exit_code = proc.poll()
-        if outcome in {"total", "idle"}:
+        if outcome in {"total", "idle", "cancelled"}:
             tail = text[-4000:] if text else ""
             # 判定时刻与清理耗时分开写：杀进程要收尾，别把清理时间算成命令自己的运行时间。
             if outcome == "total":
                 reason = (f"Error: hit total timeout {total_timeout}s after {decided_at:.0f}s"
                           f" (output_lines={len(chunks)},"
                           f" last_output_age={last_age:.0f}s)")
-            else:
+            elif outcome == "idle":
                 reason = (f"Error: no output for {idle_timeout}s, killed at {decided_at:.0f}s"
                           f" (output_lines={len(chunks)}, total_timeout={total_timeout}s)")
+            else:
+                reason = (f"Error: command cancelled after {decided_at:.3f}s"
+                          f" (output_lines={len(chunks)},"
+                          f" last_output_age={last_age:.3f}s)")
+            status = "cancelled" if outcome == "cancelled" else "failed"
             if self._collector is not None:
                 self._collector.record_bash(
-                    call.id, command, None, "failed", elapsed,
+                    call.id, command, None, status, elapsed,
                     bool(_URL_RE.search(command)), tail, reason, classify_sleep(command))
             return ToolResult(call.id, call.name,
                               reason + (f"\n--- tail ---\n{tail}" if tail else ""),
-                              status="failed", side_effect_unknown=False, exit_code=None)
+                              status=status, side_effect_unknown=False, exit_code=None)
         output = text
         if len(output) > 8000:
             # 长日志留尾部：判断进度和错误靠尾部，头部多半是环境噪音。
