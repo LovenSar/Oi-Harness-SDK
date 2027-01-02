@@ -7529,3 +7529,13 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：复用现有`EventHub`和SSE事件路径，只增加安全投影的可观察性，不放开Shell，不新增权限状态机。事件不包含路径、命令、参数或凭据。
 - 消融证据：新增定向测试验证带路径白名单的工程师只收到`read_file`，事件准确记录移除`bash`、`job`；无路径白名单的请求不产生该事件。`test_subagent_async_bridge.py`通过32个测试及12个子测试。
 - 适用边界：该变更不改变工具授权、执行顺序或模型行为，也未证明真实SVIP任务完成率提升。跨进程SSE是否已消费该事件仍需在后续真实Web夹具中验证。
+
+### 2027-01-02：工程师Prompt profile恢复后的真实SVIP复测
+
+- 原始问题：上一轮旧、新工程师Prompt profile的真实A/B已形成可判别闭环，但需要在SVIP恢复后按同一夹具重新取得完整五次对五次证据。
+- 固定条件：复用`_temp/run_real_prompt_profile_runtime_facts_ab.py`，模型为`deepseek-v4.1-flash-1214`，输入为授权的`notes/seed.txt`，工具白名单为`read_file`，旧模板只移除四条宿主环境事实，新模板使用`model_prompt.deepseek.execution@2`，两组各运行5次。
+- 真实结果：旧模板5/5、新模板5/5均`completed`，每次均产生`read_file`成功事件。两组均未出现Provider容量错误、内容过滤、传输错误或拒答分类。原始证据为`_temp/real-svip-prompt-profile-runtime-facts-ab-20270102-160308/summary.json`及同目录逐次JSON。
+- 成本与耗时：旧模板Token为2520、2504、2492、2505、2505，均值2505.2；新模板为2617、2604、2584、2580、2599，均值2596.8，增加约3.7%。旧模板墙钟均值9.787秒，新模板7.751秒，降低约20.8%，但样本只有5次且波动明显。
+- 消融判断：本轮只支持“新模板在该只读夹具下没有损失工具成功率，Token略增，墙钟均值更低”。不能把耗时下降归因于Prompt本身，也不能外推到Shell、写入或长程任务。
+- 设计决策：保留三个模型专属profile和既有版本/哈希契约，不把宿主环境事实复制到通用Prompt。后续若要缩减模板，必须在同一真实工具夹具下证明误用率不升且成本收益稳定。
+- 适用边界：这是DeepSeek工程师只读工具的十次真实SVIP证据，不覆盖Astra/Fable、Provider缓存迁移、上下文80%自动接管或多小时Goal完成率。Provider容量失败不计入OI能力结论，本批无此类失败。
