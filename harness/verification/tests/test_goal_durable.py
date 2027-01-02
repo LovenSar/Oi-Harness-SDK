@@ -69,6 +69,36 @@ def _hard_exit_before_goal_snapshot(db_path: str) -> None:
     os._exit(0)
 
 
+def _resume_unconfirmed_handoff_process(root: str, db_path: str,
+                                        output_queue) -> None:
+    """Resume a persisted, unconfirmed ContextHandoff in a new process."""
+    store = SQLiteRuntimeStore(db_path)
+    adapter = _ConfirmingDurableAdapter(missing=True)
+    try:
+        controller = GoalController(
+            Path(root) / "goal.json",
+            GoalSpec(
+                goal_id="goal-1", objective="完成目标", acceptance="有证据",
+                max_beats=3, contract_bundle=_handoff_bundle(),
+            ),
+            adapter,
+        )
+        result = _runner(controller, store).run(resume=True)
+        state = controller.load_state()
+        output_queue.put({
+            "result": result,
+            "status": state.status,
+            "phase": state.phase,
+            "handoff_confirmed": state.handoff_confirmed,
+            "reason": state.reason,
+            "build_count": adapter.build_count,
+            "result_count": adapter.result_count,
+            "confirmation_flags": list(adapter.confirmation_flags),
+        })
+    finally:
+        store.close()
+
+
 def _hard_exit_after_task_update(db_path: str, revision: int = 2,
                                  status: str = "running",
                                  checkpoint_ref: str = "crashed") -> None:
@@ -1085,6 +1115,54 @@ def test_durable_runtime_events_create_and_persist_context_handoff(
     assert task["status"] == "running"
     assert adapter.engineer_context is not None
     assert adapter.handle_result_calls == 0
+
+
+def test_unconfirmed_context_handoff_survives_cross_process_resume(
+        tmp_path: Path, runtime_store: SQLiteRuntimeStore):
+    """A restarted process must still await handoff confirmation."""
+    digest_text = "[COMPACTED CONTEXT]\n已完成授权读取，下一步检查证据。"
+    adapter = _CompactingDurableAdapter({
+        "original_estimated_request_tokens": 900,
+        "context_window_tokens": 1000,
+        "summary_sha256": hashlib.sha256(
+            digest_text.encode("utf-8")).hexdigest(),
+        "context_digest_text": digest_text,
+    })
+    bundle = _handoff_bundle()
+    controller = GoalController(
+        tmp_path / "goal.json",
+        GoalSpec(
+            goal_id="goal-1", objective="完成目标", acceptance="有证据",
+            max_beats=3, stagnation_limit=1, contract_bundle=bundle,
+        ),
+        adapter,
+    )
+    first = _runner(controller, runtime_store).run(resume=False)
+    assert first["phase"] == "context_handoff"
+    assert controller.load_state().handoff_confirmed is False
+
+    context = multiprocessing.get_context("spawn")
+    output_queue = context.Queue()
+    worker = context.Process(
+        target=_resume_unconfirmed_handoff_process,
+        args=(str(tmp_path), str(tmp_path / "runtime.sqlite3"), output_queue),
+    )
+    worker.start()
+    try:
+        worker.join(20)
+        assert worker.exitcode == 0
+    finally:
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(2)
+    resumed = output_queue.get(timeout=5)
+
+    assert resumed["phase"] == "context_handoff"
+    assert resumed["handoff_confirmed"] is False
+    assert resumed["status"] in {"paused", "needs_reconciliation", "running"}
+    assert resumed["result_count"] == 1
+    assert resumed["confirmation_flags"] == [True]
+    assert resumed["result"]["phase"] == "context_handoff"
 
 
 def test_durable_repeated_context_digest_preserves_block_reason(

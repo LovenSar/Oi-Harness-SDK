@@ -7131,3 +7131,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **真实证据**　原始日志位于`_temp/continuation-real-svip-20270102-084926/`，共5次。5/5启动成功，5/5批次为`completed`，10/10工程师为`completed`，10/10Grade为`accepted`，10/10文件标记正确，10/10批次子记录保存`model_prompt.astra.authorization_first`、版本`6`及模板SHA-256。5次均有2次人工审批回执，工具均为`write_file`。
 - **新增认识**　Prompt profile的Envelope绑定、子任务运行和批次持久化在真实SVIP路径上闭环可见。该批次只验证两工程师写入与profile落账，不外推到顾问重规划、跨进程接管或长会话上下文切换。
 - **证据边界**　该夹具输出没有完整的输入/输出/总Token字段，因此不报告Token成本或速度收益。日志只作为本批完成率、工具调用和profile持久化证据，Provider容量失败没有样本。
+
+### 2027-01-02：跨进程ContextHandoff确认门恢复回归
+
+- **原始问题**　同进程测试已经证明80%上下文阈值会持久化`ContextHandoff`并暂停Goal，但没有证明进程在“已写入handoff、尚未确认”窗口退出后，新进程仍会保留确认门。
+- **最小实现**　新增`test_unconfirmed_context_handoff_survives_cross_process_resume`。首进程用压缩夹具写入未确认handoff，Windows `multiprocessing spawn`恢复进程从同一SQLite和Goal文件加载，并使用`handoff_confirmation_required=True`的适配器检查恢复结果。没有改生产逻辑、账本或交接格式。
+- **离线证据**　新测试通过，handoff、快照、崩溃和恢复筛选共38 passed。恢复后仍为`phase=context_handoff`，`handoff_confirmed=false`，适配器收到确认要求，未重新构建执行runtime。`result_count=1`是已有结果重放，不是工具执行。测试连续重复3次通过，超时子进程有显式清理。
+- **新增认识**　ContextHandoff的确认门不仅在同一进程有效，持久化后跨进程恢复仍然阻止未确认的工程师上下文直接执行。恢复可以重放已有结果，但不能把重放当作新工具副作用。
+- **适用边界**　本条是离线跨进程证据，尚未覆盖真实SVIP在上下文达到80%后的自动交接，也没有证明Provider内部KV Cache可以跨进程迁移。Provider缓存仍按句柄不可持久化、恢复降级到回放的既定边界处理。
