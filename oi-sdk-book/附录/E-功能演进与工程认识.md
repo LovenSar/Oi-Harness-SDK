@@ -7456,3 +7456,12 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - 设计决策：继续复用现有SQLiteRuntimeStore、Journal和恢复入口，不新增第二套崩溃账本。C类不强行伪装成普通复位，保留`needs_reconciliation`并由确定性对账收口。
 - 消融证据：该批次是当前HEAD的恢复复验，未改变生产代码。证据文件为`_temp/goal-crash-rehearsal-20270102/evidence.json`，`blocked=false`，`recovery_ok`为8/8。
 - 适用边界：该夹具使用离线探针工具，不调用真实SVIP模型，不能证明模型请求中断后的业务完成率，也不能证明两小时长程任务成功。
+
+### 2027-01-02：300秒真实SVIP长程恢复边界
+
+- 原始问题：90秒复测只观察到短窗口恢复，无法判断多次恢复是否能连续工作。
+- 原有认识：有界恢复路径可触发，但长程预算和多次恢复的交互尚未测量。
+- 新增认识：固定同一夹具、`deepseek-v4.1-flash-1214`、`max_model_tokens=120000`、`max_incomplete_recoveries=2`并把校准窗口提高到300秒后，真实运行持续190.4秒，触发2次恢复并用尽上限。共31次工具调用，29次完成、2次命令非零，27次压缩、17次有效，SQLite完整性为`ok`。
+- 设计决策：保持恢复次数上限和预算门同时生效。恢复可以连续执行，但不能绕过Goal级Token预算，也不能把预算停止改判为Provider容量失败。
+- 消融证据：与90秒同夹具5次复测相比，本次窗口让恢复从最多1次扩展到2次，随后以`runtime_budget_exceeded`停止。事件中未出现Provider容量、内容过滤或传输错误。
+- 适用边界：本次仍未达到两小时，也没有业务完成判据，只能证明多次恢复和压缩在真实SVIP中可连续落盘。原始证据位于`_temp/longhaul-threshold512-incomplete-recovery2-budget120k-calib300-20270102/`。
