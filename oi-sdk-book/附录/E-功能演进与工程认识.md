@@ -7291,3 +7291,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **最小实现**　删除`WebToolExecutor.write_file_view`中的锁外普通文件检查，复用`FileVersionManager.write()`已有的跨进程文件锁、版本读取和原子替换。对稳定目录路径，捕获底层`PermissionError`并保持原有`ValueError("path is not a file")`语义。没有修改版本协议、权限范围或冲突判定。
 - **消融证据**　A为锁外检查，跨进程夹具可复现`ValueError: path is not a file`；B为复用持锁校验，跨进程竞争测试连续3轮均为1个成功、7个`FileConflictError`，目录路径回归和完整`test_web_chat_files.py`为16 passed，`arch_guard.py`为7/7，`git diff --check`通过。
 - **适用边界**　本修复覆盖同一工作区文件的多进程条件写入，不宣称跨机器文件系统锁语义，也不改变模型必须先读取版本参数的前置条件。
+
+### 2027-01-02：真实重规划接管的Token预算强制复验
+
+- **原始问题**　此前重规划端到端五次成功批次的Goal投影没有装配执行预算，`budget_enforced=false`，只能证明工具闭环，不能证明Token或请求次数门禁生效。
+- **固定条件**　同一`run_web_goal_handoff_engineer_e2e_svip_5x.py`夹具、DeepSeek顾问、Astra工程师、同一授权文件和同一重规划流程，给Goal执行阶段显式注入`max_tokens=30000`、`max_attempts=1`。
+- **真实SVIP证据**　批次为`_temp/real-web-goal-replan-svip-5x-20270102-113106/summary.json`。5/5最终投影均为`budget_enforced=true`，5/5都有完整用量字段，输入Token为1706、1725、1750、1706、1688，输出Token为230、271、256、281、252，剩余Token均为正。4/5以`budget_exceeded/request_attempts`安全停止，1/5因`checkpoint_ref_mismatch`进入`needs_reconciliation`，没有Provider容量、过滤或拒答错误。
+- **结论**　这批真实证据证明Goal执行预算已进入实际运行链路，`max_attempts=1`会在工具后需要下一次模型请求时阻止继续，且投影保留预算和用量。它不是完成率批次，不能把预算拒止样本算作模型或工具失败，也不能据此声称长任务已经完成。
+- **后续边界**　需要另做`max_attempts>=2`且Token上限足够的配对实验，分别验证预算内成功、Token超限和请求次数超限三条路径，并保留当前严格停止语义。
