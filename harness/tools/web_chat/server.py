@@ -447,6 +447,24 @@ class EventHub:
 
     _EXTERNAL_POLL_INTERVAL = 0.1
 
+    @staticmethod
+    def _stable_generation(store: Any, session_id: str) -> str | None:
+        """Derive a non-sensitive cursor generation from one durable session."""
+        getter = getattr(store, "get_session", None)
+        if not callable(getter):
+            return None
+        try:
+            record = getter(session_id)
+            created_at = (
+                record.get("created_at")
+                if isinstance(record, Mapping) else None)
+            if not isinstance(created_at, (int, float)) or not math.isfinite(created_at):
+                return None
+            material = f"{session_id}\0{created_at:.17g}".encode("utf-8")
+            return hashlib.sha256(material).hexdigest()[:32]
+        except Exception:
+            return None
+
     def __init__(self, limit: int = 6000, *, store: Any | None = None,
                  session_id: str = "") -> None:
         self._items: deque[dict[str, Any]] = deque(maxlen=limit)
@@ -454,6 +472,10 @@ class EventHub:
         self.generation = uuid4().hex
         self._store = store
         self._session_id = str(session_id or "")
+        stable = (self._stable_generation(store, self._session_id)
+                  if store is not None and self._session_id else None)
+        if stable is not None:
+            self.generation = stable
         self._condition = threading.Condition()
 
     def bind_store(self, store: Any, session_id: str) -> None:
@@ -464,6 +486,9 @@ class EventHub:
         with self._condition:
             self._store = store
             self._session_id = session
+            stable = self._stable_generation(store, session)
+            if stable is not None:
+                self.generation = stable
             try:
                 latest = int(store.latest_ui_event_sequence(session))
                 hydrate_limit = min(self._items.maxlen or 2000, 2000)

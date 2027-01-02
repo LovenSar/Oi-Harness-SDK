@@ -340,6 +340,101 @@ class WebChatFileContractTests(unittest.TestCase):
                 server.server_close()
                 store.close()
 
+    def test_http_goal_sse_restart_resumes_after_last_event_id(self):
+        """Goal SSE重启后使用Last-Event-ID只投递未消费事件。"""
+        context = multiprocessing.get_context("spawn")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path = str(root / "runtime.sqlite3")
+            session_id = "session-goal-sse-restart"
+            store = SQLiteRuntimeStore(db_path)
+            store.create_session(session_id, {"kind": "goal-sse-restart"})
+            store.append_ui_event(session_id, {
+                "kind": "goal_state",
+                "goal": {"goal_id": "restart-goal", "status": "running"},
+                "marker": "before-restart",
+            })
+            session = _OfflineSession(root)
+            session.session_id = session_id
+            session.store = store
+            session.hub = EventHub()
+            session.hub.bind_store(store, session_id)
+            first_server = serve(session, "127.0.0.1", 0)
+            first_thread = threading.Thread(
+                target=first_server.serve_forever, daemon=True)
+            first_thread.start()
+            first_response = None
+            second_server = None
+            second_response = None
+            writer = None
+
+            def read_event(response):
+                event_id = data = None
+                while True:
+                    line = response.readline().decode("utf-8").rstrip("\r\n")
+                    if not line:
+                        return event_id, data
+                    if line.startswith("id: "):
+                        event_id = line[4:].strip()
+                    elif line.startswith("data: "):
+                        data = json.loads(line[6:])
+
+            try:
+                first_url = (
+                    f"http://127.0.0.1:{first_server.server_address[1]}"
+                    f"/api/goal/events?cursor="
+                    f"{urllib.parse.quote(session.hub.event_id(0), safe='')}"
+                )
+                first_response = urllib.request.urlopen(first_url, timeout=8)
+                first_id, first_event = read_event(first_response)
+                self.assertEqual(first_event["marker"], "before-restart")
+                self.assertEqual(first_event["seq"], 1)
+                self.assertTrue(first_id and first_id.endswith(":1"))
+            finally:
+                if first_response is not None:
+                    first_response.close()
+                first_server.shutdown()
+                first_server.server_close()
+
+            restarted = _OfflineSession(root)
+            restarted.session_id = session_id
+            restarted.store = store
+            restarted.hub = EventHub()
+            restarted.hub.bind_store(store, session_id)
+            second_server = serve(restarted, "127.0.0.1", 0)
+            second_thread = threading.Thread(
+                target=second_server.serve_forever, daemon=True)
+            second_thread.start()
+            try:
+                second_url = (
+                    f"http://127.0.0.1:{second_server.server_address[1]}"
+                    "/api/goal/events"
+                )
+                request = urllib.request.Request(
+                    second_url, headers={"Last-Event-ID": first_id})
+                second_response = urllib.request.urlopen(request, timeout=8)
+                writer = context.Process(
+                    target=_goal_event_append_worker,
+                    args=(db_path, session_id),
+                )
+                writer.start()
+                second_id, second_event = read_event(second_response)
+                self.assertEqual(second_event["marker"], "from-goal-process-a")
+                self.assertEqual(second_event["seq"], 2)
+                self.assertTrue(second_id and second_id.endswith(":2"))
+            finally:
+                if second_response is not None:
+                    second_response.close()
+                if writer is not None:
+                    writer.join(8)
+                    if writer.is_alive():
+                        writer.terminate()
+                        writer.join(2)
+                second_server.shutdown()
+                second_server.server_close()
+                store.close()
+
+
     def test_http_files_reads_writes_conflicts_session_and_event(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

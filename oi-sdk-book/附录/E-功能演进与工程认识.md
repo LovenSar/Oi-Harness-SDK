@@ -7099,3 +7099,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **离线证据**　Goal-only测试与通用跨进程SSE、EventHub轮询共3 passed。同文件完整测试10 passed，`git diff --check`通过。目标事件由`GOAL_EVENT_KINDS`过滤后送达，普通事件没有被误当成Goal事件。
 - **新增认识**　Goal专用SSE已经复用通用SQLite序号源和跨进程轮询路径，外部进程写入后无需重建服务端EventHub即可收到事件。当前证据覆盖单事件跨进程到达和游标，不代表高并发连续事件或窗口溢出压力已验证。
 - **适用边界**　尚未覆盖连续Goal事件乱序、进程强杀后的重连、跨进程事件间隙恢复和高并发SSE压力。
+
+### 2027-01-02：持久Goal SSE重启游标修复
+
+- **原始问题**　Goal-only SSE跨进程单事件已经可达，但服务端重启后旧`Last-Event-ID`携带的内存generation会失效，`EventHub`把同一持久session误判为新代并从seq0重放第一条Goal事件。新增重启夹具先复现了这一红灯。
+- **最小修复**　有SQLite session时，EventHub用`session_id`和持久`created_at`派生稳定的32位SHA-256游标generation。无store或无法读取持久创建时间时仍使用原有随机UUID。事件序号、SQLite账本、跨session隔离和gap语义没有改动。
+- **消融证据**　修复前`test_http_goal_sse_restart_resumes_after_last_event_id`在重启后收到`before-restart` seq1。修复后同一持久session重启并带旧`Last-Event-ID`只收到第二条Goal事件，序号为2。Goal重启、Goal跨进程和普通跨进程SSE共4 passed，`test_web_chat_files.py`完整11 passed，Web SSE/EventHub/cursor筛选30 passed。
+- **新增认识**　内存generation适合区分无账本的进程生命周期，持久session的SSE游标必须绑定持久会话身份，否则重启恢复会重复投递。使用创建时间参与派生可以避免修改现有SQLite schema，同时保持删除后重新创建同名session获得新generation。
+- **适用边界**　当前覆盖单条重启续传和跨进程到达，尚未覆盖连续高并发事件、强杀发生在事件提交中间、游标窗口溢出后的Goal重连。
