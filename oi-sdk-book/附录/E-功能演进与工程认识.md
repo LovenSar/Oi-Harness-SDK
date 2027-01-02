@@ -7261,3 +7261,10 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **复用与位置取舍**　只修改DeepSeek顾问Prompt，不放宽解析器或服务器合同校验。Prompt版本由6升为7，明确顶层字段白名单，并要求合同字段逐字出现在每个step内。
 - **消融证据**　A为旧Prompt，真实两批各5次均为3/5 accepted、2/5 Schema失败。B为新Prompt，离线模板断言和意图规划回归用于锁定顶层/step字段位置；真实SVIP复验留待下一批，不能提前声称成功率提升。
 - **适用边界**　本项只修正Prompt与既有Schema的表达不一致，不改变目标、授权、禁止事项、验收标准或拒答路由。任何顶层多余字段、step字段缺失或合同内容改写仍必须拒绝。
+
+### 真实SVIP复验：Schema对齐后的五次结果
+
+- 使用同一`run_web_goal_handoff_replan_svip_5x.py`夹具和DeepSeek模型，当前Prompt版本7的原始摘要为`_temp/real-web-goal-replan-svip-5x-20270102-105008/summary.json`。
+- 5/5请求生成accepted计划，5/5 HTTP 200，5/5 pending proposal，5/5重启后审批通过。没有Provider容量、过滤、拒答或传输错误。
+- 输入Token每次1540，输出Token为891、2445、890、757、1419，墙钟为8.766、13.797、7.179、8.739、9.734秒。五次均保持严格合同校验，没有放宽解析器或授权边界。
+- 与Prompt版本6同夹具两批合计10次6/10 accepted相比，版本7本批次5/5 accepted，支持“顶层字段白名单与step字段位置说明”是直接有效因素；样本仍只有一批五次，不外推长期稳定性或所有任务完成率。
