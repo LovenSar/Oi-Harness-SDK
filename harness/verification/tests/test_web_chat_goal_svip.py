@@ -18490,6 +18490,36 @@ class GoalWebContractTests(unittest.TestCase):
             finally:
                 session.close()
 
+    def test_multi_bundle_completion_accepts_runtime_task_generation_advance(self):
+        with TemporaryDirectory() as tmp:
+            session, parent_task_id, parent_grade = (
+                self._completed_multi_bundle_goal_fixture(tmp))
+            try:
+                renewed = session.store.renew_task_generation(
+                    parent_task_id, status="running")
+                self.assertEqual(renewed["generation"], 2)
+                snapshot = session.store.get_goal_snapshot(parent_task_id)
+                state = GoalState.from_dict(snapshot["state"])
+                state.task_generation = 2
+                state.revision += 1
+                self.assertTrue(
+                    session.store.commit_task_turn_with_goal_snapshot(
+                        parent_task_id, 2, "running", "cp-parent",
+                        state.to_dict()))
+
+                self.assertTrue(session._finalize_verified_engineer_goal())
+                final_snapshot = session.store.get_goal_snapshot(parent_task_id)
+                final_state = GoalState.from_dict(final_snapshot["state"])
+                self.assertEqual(final_state.status, "completed")
+                self.assertEqual(final_state.reason, "verified")
+                self.assertEqual(final_state.task_generation, 2)
+                self.assertEqual(final_state.last_grade.to_dict(),
+                                 parent_grade.to_dict())
+                self.assertEqual(
+                    session.store.get_task(parent_task_id)["generation"], 2)
+            finally:
+                session.close()
+
     def test_multi_bundle_completion_retries_failed_projection_after_commit(self):
         with TemporaryDirectory() as tmp:
             session, parent_task_id, _parent_grade = (

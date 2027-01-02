@@ -7067,3 +7067,11 @@ untime_config_ref，旧profile JSON继续可读，扩展profile会进入Envelope
 - **新增认识**　混合读写批次的工程师执行、路径隔离和子级BinaryGrade在真实SVIP上可复现，但父级Goal自动合并不是稳定的5/5。失败样本不是Provider容量失败，也不是子任务工具失败，而是父级任务代次竞态或持久化绑定不一致。立即`recover`有时早于后台父线程落账，等待后台空闲也不能修复代次不一致样本。
 - **取舍与后续**　本轮不放宽代次校验、不复制子级Grade冒充父级Grade，也不把手动调用内部finalizer算作通过。下一步只针对“父任务代次1提案在启动后变为2，但批次已完成”的最小状态转换补离线回归，再用同一夹具复测5次。Provider容量失败若出现，只单独标记为环境失败，不写入OI能力分数。
 - **适用边界**　这是5次真实SVIP、一个父任务加三个写工程师的Web混合批次，尚未覆盖跨进程Goal恢复、上下文80%接管、Provider缓存句柄复用和长时压力。临时夹具及原始日志保留在`_temp`，不进入提交。
+
+### 2027-01-02：多Bundle父级运行代次与合同代次解耦
+
+- **原始问题**　真实混合读写五次复测中，子任务15/15通过且文件结果正确，但2次父Goal停在`awaiting_engineer_batch`。原始SQLite证据显示父任务和GoalState已推进到运行代次2，而`EngineerEnvelope`仍绑定Intent代次1。多Bundle对账把这两个不同语义的代次强制相等，拒绝了合法父级合并。
+- **最小修复**　`harness/tools/web_chat/server.py`的多Bundle对账改为使用SQLite任务运行代次作为父级提交代次，只要求SQLite任务、Goal快照和`GoalState`三者一致。`IntentSlice/EngineerEnvelope`代次仍用于合同、子工程师回执和哈希绑定，未放宽Goal身份、任务身份、Intent哈希、Envelope哈希、handoff或证据门。拒绝型Grade仍按合同代次校验。
+- **消融证据**　新增`test_multi_bundle_completion_accepts_runtime_task_generation_advance`，先把任务和状态从代次1推进到2，再保留代次1的Bundle和父级Grade。旧实现无法完成，修复后仅在三方运行代次一致且批次证据完整时完成。相关多Bundle回归为27 passed、33个子测试，完整Goal套件为360 passed、164个子测试。
+- **新增认识**　Goal意图代次和任务运行代次是两个独立维度。前者标记合同和意图版本，后者标记SQLite中的执行租约/恢复推进，不能用相等关系代替绑定关系。后续真实SVIP复测必须确认该修复不会让旧任务代次或错误快照进入父级完成状态。
+- **适用边界**　当前只覆盖同一任务从代次1推进到2的多Bundle父级合并，尚未覆盖跨进程恢复、上下文接管、三次以上连续续跑和Provider缓存句柄迁移。

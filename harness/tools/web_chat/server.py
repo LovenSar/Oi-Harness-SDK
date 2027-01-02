@@ -5542,12 +5542,16 @@ class ChatSession:
             state = GoalState.from_dict(snapshot["state"])
         except (KeyError, TypeError, ValueError):
             return None
-        generation = envelope.generation
+        contract_generation = envelope.generation
+        task_generation = task.get("generation")
+        if (type(task_generation) is not int or task_generation < 1):
+            return None
+        generation = task_generation
         if (state.goal_id != goal_id
                 or state.task_id != task_id
-                or state.task_generation != generation
-                or snapshot.get("generation") != generation
-                or task.get("generation") != generation
+                or state.task_generation != task_generation
+                or snapshot.get("generation") != task_generation
+                or task.get("generation") != task_generation
                 or snapshot.get("revision") != state.revision
                 or state.intent_hash != bundle.intent_hash
                 or state.envelope_hash != bundle.envelope_hash
@@ -5621,7 +5625,7 @@ class ChatSession:
                 and parent_grade.to_dict() == expected_rejected.to_dict()
                 and parent_grade.goal_id == goal_id
                 and parent_grade.task_id == task_id
-                and parent_grade.generation == generation
+                and parent_grade.generation == contract_generation
                 and parent_grade.envelope_hash == bundle.envelope_hash
             )
         if completed_state and not parent_grade_matches:
